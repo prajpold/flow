@@ -22,11 +22,15 @@ const (
 	TestsTail       = "tests-tail.txt"
 	AgentLog        = "agent.log"
 	AgentJSONL      = "agent.jsonl"
+	NotesFile       = "notes.json"
+	PlanNotesFile   = "plan-notes.md"
+	HintFile        = "hint.md"
 )
 
 var artifacts = []string{
 	StateFile, ConfigDir, TaskFile, PlanFile, ReviewFile,
 	HumanReviewFile, TestsLog, TestsTail, AgentLog, AgentJSONL,
+	NotesFile, PlanNotesFile, HintFile,
 }
 
 type Store struct{ Root string }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -83,6 +84,7 @@ type State struct {
 	LoopCount     int     `json:"loop_count"`
 	MaxLoops      int     `json:"max_loops"`
 	LastVerdict   Verdict `json:"last_verdict"`
+	LastTests     Verdict `json:"last_tests,omitempty"`
 	Blocked       *Block  `json:"blocked"`
 
 	Repos []Repo `json:"repos"`
@@ -93,6 +95,9 @@ type State struct {
 	Run          Run          `json:"run"`
 	Devcontainer Devcontainer `json:"devcontainer"`
 	UpdatedAt    time.Time    `json:"updated_at"`
+
+	StageSince time.Time     `json:"stage_since,omitzero"`
+	StageTimes map[Stage]int `json:"stage_times,omitempty"`
 }
 
 type Repo struct {
@@ -164,6 +169,7 @@ type Devcontainer struct {
 
 func (s State) Clone() State {
 	s.Repos = slices.Clone(s.Repos)
+	s.StageTimes = maps.Clone(s.StageTimes)
 	return s
 }
 
@@ -228,6 +234,7 @@ const (
 	ActResume     Action = "resume"
 	ActResetLoops Action = "reset-loops"
 	ActReset      Action = "reset"
+	ActReplan     Action = "replan"
 	ActClean      Action = "clean"
 )
 
@@ -236,7 +243,7 @@ func (s State) Allowed() []Action {
 	case Idle:
 		return []Action{ActPlan, ActReset, ActClean}
 	case PlanReview:
-		return []Action{ActApprove, ActEditPlan, ActPlan, ActReset}
+		return []Action{ActApprove, ActEditPlan, ActReplan, ActPlan, ActReset}
 	case HumanReview:
 		return []Action{ActReview, ActRework, ActVerify, ActDone, ActReset}
 	case Done:

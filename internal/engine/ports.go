@@ -106,12 +106,16 @@ type CallRepo struct{ Name, Dir string }
 
 type PlanRequest struct {
 	Call
-	Task string
+	Task     string
+	Previous string
+	Notes    string
+	Hint     string
 }
 
 type ImplementRequest struct {
 	Call
 	Plan string
+	Hint string
 }
 
 type ReviewRequest struct {

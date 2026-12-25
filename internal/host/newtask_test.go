@@ -539,7 +539,7 @@ func TestThirdTaskWaits(t *testing.T) {
 	if st.LoopCount != 0 || st.Run.Queued || st.Blocked.ResumePhase != state.Plan {
 		t.Fatalf("%+v", st)
 	}
-	go func() { results[2] <- tasks[2].Resume(context.Background()) }()
+	go func() { results[2] <- tasks[2].Resume(context.Background(), "") }()
 	wait(tasks[2], "queue after resume", func(st state.State) bool { return st.Run.Queued })
 	close(l.block)
 	for i, c := range tasks {

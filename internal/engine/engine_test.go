@@ -99,7 +99,7 @@ func TestLoopLimit(t *testing.T) {
 			if st.LoopCount != st.MaxLoops || st.Step != state.StepFix {
 				t.Fatalf("state: %+v", st)
 			}
-			wantCode(t, e.Resume(t.Context()), 2)
+			wantCode(t, e.Resume(t.Context(), ""), 2)
 			wantCode(t, e.Verify(t.Context()), 2)
 			w.wantCalls(want...)
 		})
@@ -117,7 +117,7 @@ func TestResetLoopsThenResume(t *testing.T) {
 		t.Fatalf("state: %+v", st)
 	}
 	w.calls = nil
-	must(t, e.Resume(t.Context()))
+	must(t, e.Resume(t.Context(), ""))
 	w.wantCalls("fix", "tests", "review")
 	w.wantPhase(e, state.HumanReview)
 }
@@ -196,7 +196,7 @@ func TestUsageLimitKeepsIteration(t *testing.T) {
 		t.Fatalf("state: %+v %+v", st, st.Blocked)
 	}
 	w.onReview, w.calls = nil, nil
-	must(t, e.Resume(t.Context()))
+	must(t, e.Resume(t.Context(), ""))
 	w.wantCalls("review")
 	w.wantPhase(e, state.HumanReview)
 }
@@ -208,7 +208,7 @@ func TestResumeReviewRepeatsTestsAfterEdit(t *testing.T) {
 	w.wantBlocked(e, e.Approve(t.Context()), state.ClaudeError)
 	w.humanCommit("by hand")
 	w.onReview, w.calls = nil, nil
-	must(t, e.Resume(t.Context()))
+	must(t, e.Resume(t.Context(), ""))
 	w.wantCalls("tests", "review")
 }
 
@@ -265,7 +265,7 @@ func TestWorkspaceModified(t *testing.T) {
 			t.Fatalf("state: %+v", st)
 		}
 		w.onReview, w.calls = nil, nil
-		must(t, e.Resume(t.Context()))
+		must(t, e.Resume(t.Context(), ""))
 		w.wantCalls("tests", "review")
 	})
 }
@@ -275,7 +275,7 @@ func TestPlanMissingAndNoChanges(t *testing.T) {
 	w.onPlan = func(context.Context) (string, error) { return "", ErrNoOutput }
 	w.wantBlocked(e, e.Plan(t.Context(), "x"), state.PlanMissing)
 	w.onPlan = nil
-	must(t, e.Resume(t.Context()))
+	must(t, e.Resume(t.Context(), ""))
 	w.wantPhase(e, state.PlanReview)
 	w.onImplement = func(context.Context) error { return nil }
 	w.wantBlocked(e, e.Approve(t.Context()), state.NoChanges)
@@ -291,9 +291,9 @@ func TestTrustChangedByAgent(t *testing.T) {
 	w.planned(e)
 	w.wantBlocked(e, e.Approve(t.Context()), state.TrustChanged)
 	w.wantCalls("plan", "implement")
-	wantCode(t, e.Resume(t.Context()), 2)
+	wantCode(t, e.Resume(t.Context(), ""), 2)
 	w.trustErr = nil
-	must(t, e.Resume(t.Context()))
+	must(t, e.Resume(t.Context(), ""))
 	w.wantPhase(e, state.HumanReview)
 }
 
@@ -338,7 +338,7 @@ func TestDivergedHistoryKeepsBranch(t *testing.T) {
 		t.Fatalf("branch %s, state %+v", w.head[branch], st)
 	}
 	w.calls = nil
-	w.wantBlocked(e, e.Resume(t.Context()), state.GitImportFailed)
+	w.wantBlocked(e, e.Resume(t.Context(), ""), state.GitImportFailed)
 	w.wantCalls()
 }
 
@@ -469,7 +469,7 @@ func TestLockAndCancel(t *testing.T) {
 	w.wantBlocked(e, err, state.Interrupted)
 	w.onPlan = nil
 	must(t, e.Store.Task(slug).Write(cancelFile, nil))
-	must(t, e.Resume(t.Context()))
+	must(t, e.Resume(t.Context(), ""))
 }
 
 func TestInterrupt(t *testing.T) {
@@ -493,7 +493,7 @@ func TestInterrupt(t *testing.T) {
 			t.Fatalf("commits not imported: %+v", st)
 		}
 		w.onImplement = nil
-		must(t, e.Resume(t.Context()))
+		must(t, e.Resume(t.Context(), ""))
 		w.wantPhase(e, state.HumanReview)
 		if w.impls[0].Partial || !w.impls[1].Partial {
 			t.Fatal("resume does not warn the agent about partial work")
@@ -528,7 +528,7 @@ func TestTimeoutEscalatesToContainerStop(t *testing.T) {
 		w.branch, w.work = branch, "part"
 
 		w.onImplement = nil
-		must(t, e.Resume(t.Context()))
+		must(t, e.Resume(t.Context(), ""))
 		w.wantPhase(e, state.HumanReview)
 		if n, _ := (fakeRepo{w.gitWorld}).CountCommits(t.Context(), "c0", w.head[branch]); n != 3 {
 			t.Fatalf("commits on the host: %d", n)
@@ -576,12 +576,12 @@ func TestOrphanProcessBlocksNextCommand(t *testing.T) {
 	if st := w.state(e); st.Phase != state.Blocked || !st.Run.Active || st.Blocked.Reason != state.ContainerError {
 		t.Fatalf("state: %+v", st)
 	}
-	if err := e.Resume(t.Context()); ExitCode(err) != 1 {
+	if err := e.Resume(t.Context(), ""); ExitCode(err) != 1 {
 		t.Fatal(err)
 	}
 	w.wantCalls("plan", "implement")
 	w.aliveErr, w.stopErr, w.onImplement = nil, nil, nil
-	must(t, e.Resume(t.Context()))
+	must(t, e.Resume(t.Context(), ""))
 	w.wantPhase(e, state.HumanReview)
 }
 
@@ -616,7 +616,7 @@ func TestRecoveryAfterKill(t *testing.T) {
 	if st.Blocked.Reason != state.Interrupted || st.LoopCount != 0 || w.alive {
 		t.Fatalf("state: %+v %+v", st, st.Blocked)
 	}
-	must(t, e.Resume(t.Context()))
+	must(t, e.Resume(t.Context(), ""))
 	w.wantCalls("review")
 	w.wantPhase(e, state.HumanReview)
 }

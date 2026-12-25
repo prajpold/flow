@@ -59,6 +59,13 @@ func (p *prompt) repos(call engine.Call, note string) {
 	p.text(b.String())
 }
 
+func (p *prompt) hint(text string) {
+	if strings.TrimSpace(text) != "" {
+		p.text("The previous attempt stopped and the human left a hint. Follow it.")
+		p.data("human's hint", text)
+	}
+}
+
 func rules(call engine.Call) string {
 	if len(call.Repos) < 2 {
 		return commitRules
@@ -77,7 +84,15 @@ Always write the plan in English, even when the task description is in another l
 
 Return the whole plan as Markdown in the plan_markdown field.`)
 	p.repos(req.Call, "Read the rules and code of each repository the task concerns. For every step of the plan, say which repository it changes.")
+	if strings.TrimSpace(req.Notes) != "" {
+		p.text("The human sent the previous plan back with notes. Write the whole plan again and carry out every note. Line numbers in the notes refer to the previous plan.")
+	}
+	p.hint(req.Hint)
 	p.data("task", req.Task)
+	if strings.TrimSpace(req.Notes) != "" {
+		p.data("previous plan", req.Previous)
+		p.data("human's notes", req.Notes)
+	}
 	return p.String()
 }
 
@@ -88,6 +103,7 @@ func implementPrompt(req engine.ImplementRequest) string {
 	if req.Partial {
 		p.text(partialNote)
 	}
+	p.hint(req.Hint)
 	p.data("plan", req.Plan)
 	return p.String()
 }

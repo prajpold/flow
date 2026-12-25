@@ -55,6 +55,10 @@ func (a *app) addCommands(root *cobra.Command) {
 		command("down", "stops the container", 0, 0, a.down),
 		plan,
 		command("edit-plan", "opens the plan in an editor", 0, 0, a.editPlan),
+		command(`replan ["<notes>"]`, "sends the plan back with your notes", 0, 1,
+			func(ctx context.Context, args []string) error {
+				return a.work(ctx, state.ActReplan, func(e *engine.Engine) error { return e.Replan(ctx, strings.Join(args, "")) })
+			}),
 		command("approve", "accepts the plan: implementation, tests, review and fixes", 0, 0,
 			func(ctx context.Context, _ []string) error {
 				return a.work(ctx, state.ActApprove, func(e *engine.Engine) error { return e.Approve(ctx) })
@@ -70,9 +74,9 @@ func (a *app) addCommands(root *cobra.Command) {
 			}),
 		done,
 		command("merge", "merges the approved code into the main branch", 0, 0, a.merge),
-		command("resume", "resumes stopped work", 0, 0,
-			func(ctx context.Context, _ []string) error {
-				return a.work(ctx, state.ActResume, func(e *engine.Engine) error { return e.Resume(ctx) })
+		command(`resume ["<hint>"]`, "resumes stopped work, with an optional hint for the agent", 0, 1,
+			func(ctx context.Context, args []string) error {
+				return a.work(ctx, state.ActResume, func(e *engine.Engine) error { return e.Resume(ctx, strings.Join(args, "")) })
 			}),
 		command("cancel", "interrupts running work, also from another terminal", 0, 0, a.cancel),
 		command("reset-loops", "gives the task a new fix limit", 0, 0, a.resetLoops),

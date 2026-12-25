@@ -35,6 +35,7 @@ type session struct {
 	cfg     []config.Repo
 	partial bool
 	orphan  bool
+	sent    bool
 }
 
 func (e *Engine) open(ctx context.Context) (_ context.Context, _ *session, err error) {
@@ -157,6 +158,7 @@ func (s *session) update(change func(*state.State)) error {
 	}
 	next.SchemaVersion = state.SchemaVersion
 	next.UpdatedAt = time.Now().UTC()
+	next.Clock(s.st, next.UpdatedAt)
 	if err := s.task.Save(next); err != nil {
 		return fmt.Errorf("saving the state: %w", err)
 	}
@@ -301,8 +303,43 @@ func (e *Engine) Approve(ctx context.Context) error {
 		if err := s.requireAllClean(ctx); err != nil {
 			return err
 		}
+		s.sent = true
 		return s.start(ctx, func(st *state.State) { st.Phase = state.Implement })
 	})
+}
+
+func (e *Engine) Replan(ctx context.Context, notes string) error {
+	return e.withTask(ctx, state.ActReplan, func(ctx context.Context, s *session) error {
+		saved, err := s.task.Notes()
+		if err != nil {
+			return err
+		}
+		all := joinNotes(state.NotesText(saved, false), notes)
+		if all == "" {
+			return usage("no notes; use flow replan \"<notes>\"")
+		}
+		if err := s.checkTrust(ctx); err != nil {
+			return err
+		}
+		if err := s.requireAllClean(ctx); err != nil {
+			return err
+		}
+		if err := s.task.Write(state.PlanNotesFile, []byte(all+"\n")); err != nil {
+			return err
+		}
+		s.sent = true
+		return s.start(ctx, func(st *state.State) { st.Phase = state.Plan })
+	})
+}
+
+func joinNotes(parts ...string) string {
+	all := ""
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" && !strings.Contains(all, p) {
+			all = strings.TrimSpace(all + "\n\n" + p)
+		}
+	}
+	return all
 }
 
 func (e *Engine) Verify(ctx context.Context) error {
@@ -370,7 +407,11 @@ func (e *Engine) Rework(ctx context.Context, notes string) error {
 		if err != nil {
 			return err
 		}
-		all := strings.TrimSpace(strings.TrimSpace(saved) + "\n\n" + strings.TrimSpace(notes))
+		lines, err := s.task.Notes()
+		if err != nil {
+			return err
+		}
+		all := joinNotes(saved, state.NotesText(lines, true), notes)
 		if all == "" {
 			return usage("no notes; use flow review or flow rework \"<notes>\"")
 		}
@@ -380,6 +421,7 @@ func (e *Engine) Rework(ctx context.Context, notes string) error {
 		if err := s.task.Write(state.HumanReviewFile, []byte(all+"\n")); err != nil {
 			return err
 		}
+		s.sent = true
 		return s.start(ctx, func(st *state.State) {
 			newRound(st)
 			st.HumanNotes = true
@@ -398,8 +440,29 @@ func (s *session) beforeHumanRound(ctx context.Context) error {
 	return s.requireAllClean(ctx)
 }
 
-func (e *Engine) Resume(ctx context.Context) error {
-	return e.withTask(ctx, state.ActResume, func(ctx context.Context, s *session) error {
+func (e *Engine) Resume(ctx context.Context, hint string) error {
+	return e.resume(ctx, state.ActResume, hint)
+}
+
+func (e *Engine) Retry(ctx context.Context, hint string) error {
+	st, err := e.current()
+	if err != nil {
+		return err
+	}
+	action := state.ActResume
+	if !st.Allows(action) && st.Allows(state.ActResetLoops) {
+		action = state.ActResetLoops
+	}
+	return e.resume(ctx, action, hint)
+}
+
+func (e *Engine) resume(ctx context.Context, action state.Action, hint string) error {
+	if st, err := e.current(); err != nil {
+		return err
+	} else if strings.TrimSpace(hint) != "" && st.Blocked != nil && st.Blocked.ResumePhase == state.AutoReview {
+		return e.Rework(ctx, hint)
+	}
+	return e.withTask(ctx, action, func(ctx context.Context, s *session) error {
 		if err := s.checkTrust(ctx); err != nil {
 			return err
 		}
@@ -424,8 +487,16 @@ func (e *Engine) Resume(ctx context.Context) error {
 				step = state.StepTests
 			}
 		}
+		if strings.TrimSpace(hint) != "" {
+			if err := s.task.Write(state.HintFile, []byte(strings.TrimSpace(hint)+"\n")); err != nil {
+				return err
+			}
+		}
 		s.partial = true
 		return s.start(ctx, func(st *state.State) {
+			if action == state.ActResetLoops {
+				newRound(st)
+			}
 			st.Phase, st.Step = st.Blocked.ResumePhase, step
 		})
 	})
@@ -467,35 +538,41 @@ func (e *Engine) Reset(ctx context.Context, force bool) error {
 
 func (e *Engine) Done(ctx context.Context, force bool) error {
 	return e.withTask(ctx, state.ActDone, func(ctx context.Context, s *session) error {
-		if err := s.requireAllClean(ctx); err != nil {
-			return err
-		}
-		heads := make([]string, len(s.st.Repos))
-		err := s.each(func(i int, r state.Repo, git Repo) (err error) {
-			if heads[i], err = git.Head(ctx); err != nil {
-				return err
-			}
-			tree, err := git.CommitTree(ctx, heads[i])
-			if err != nil {
-				return err
-			}
-			if tree != r.VerifiedTree && !force {
-				return usage("the code changed after the last check, run: flow verify")
-			}
-			return nil
-		})
+		approved, err := s.approved(ctx, force)
 		if err != nil {
 			return err
 		}
-		return s.update(func(st *state.State) {
-			st.Phase = state.Done
-			for i := range st.Repos {
-				if r := &st.Repos[i]; r.ApprovedCommit != heads[i] {
-					r.ApprovedCommit, r.MergeCommit = heads[i], ""
-				}
-			}
-		})
+		return s.approve(approved)
 	})
+}
+
+func (s *session) approved(ctx context.Context, force bool) ([]state.Repo, error) {
+	if err := s.requireAllClean(ctx); err != nil {
+		return nil, err
+	}
+	repos := slices.Clone(s.st.Repos)
+	err := s.each(func(i int, r state.Repo, git Repo) error {
+		head, err := git.Head(ctx)
+		if err != nil {
+			return err
+		}
+		tree, err := git.CommitTree(ctx, head)
+		if err != nil {
+			return err
+		}
+		if tree != r.VerifiedTree && !force {
+			return usage("the code changed after the last check, run: flow verify")
+		}
+		if r.ApprovedCommit != head {
+			repos[i].ApprovedCommit, repos[i].MergeCommit = head, ""
+		}
+		return nil
+	})
+	return repos, err
+}
+
+func (s *session) approve(repos []state.Repo) error {
+	return s.update(func(st *state.State) { st.Phase, st.Repos = state.Done, repos })
 }
 
 func newRound(st *state.State) {

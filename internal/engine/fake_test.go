@@ -73,6 +73,7 @@ type world struct {
 	fixes       []FixRequest
 	reviews     []ReviewRequest
 	impls       []ImplementRequest
+	plans       []PlanRequest
 
 	authErr error
 }
@@ -335,7 +336,8 @@ func (f fakeRepo) Merge(_ context.Context, base, baseHead, commit, _ string) (st
 
 type fakeClaude struct{ w *world }
 
-func (f fakeClaude) Plan(ctx context.Context, _ PlanRequest) (string, error) {
+func (f fakeClaude) Plan(ctx context.Context, r PlanRequest) (string, error) {
+	f.w.plans = append(f.w.plans, r)
 	f.w.calls = append(f.w.calls, "plan")
 	if f.w.onPlan != nil {
 		return f.w.onPlan(ctx)

@@ -31,7 +31,15 @@ type Merged struct{ Name, Base, Commit string }
 
 func (e *Engine) MergePreview(ctx context.Context) (info MergeInfo, err error) {
 	err = e.withTask(ctx, state.ActMerge, func(ctx context.Context, s *session) error {
-		info, err = s.mergeInfo(ctx)
+		info, err = s.mergeInfo(ctx, s.st.Repos)
+		return err
+	})
+	return info, err
+}
+
+func (e *Engine) AcceptPreview(ctx context.Context) (info MergeInfo, err error) {
+	err = e.accepting(ctx, func(ctx context.Context, s *session, repos []state.Repo) error {
+		info, err = s.mergeInfo(ctx, repos)
 		return err
 	})
 	return info, err
@@ -39,29 +47,66 @@ func (e *Engine) MergePreview(ctx context.Context) (info MergeInfo, err error) {
 
 func (e *Engine) Merge(ctx context.Context, confirmed MergeInfo) (done []Merged, err error) {
 	err = e.withTask(ctx, state.ActMerge, func(ctx context.Context, s *session) error {
-		info, err := s.mergeInfo(ctx)
+		done, err = s.merge(ctx, confirmed, s.st.Repos, func() error { return nil })
+		return err
+	})
+	return done, err
+}
+
+func (e *Engine) AcceptAndMerge(ctx context.Context, confirmed MergeInfo) (done []Merged, err error) {
+	err = e.accepting(ctx, func(ctx context.Context, s *session, repos []state.Repo) error {
+		before := s.st.Clone()
+		done, err = s.merge(ctx, confirmed, repos, func() error { return s.approve(repos) })
+		if errors.Is(err, ErrMergeConflict) && len(done) == 0 && before.Phase == state.HumanReview {
+			err = errors.Join(err, s.update(func(st *state.State) { *st = before }))
+		}
+		return err
+	})
+	return done, err
+}
+
+func (e *Engine) accepting(ctx context.Context, fn func(context.Context, *session, []state.Repo) error) error {
+	st, err := e.current()
+	if err != nil {
+		return err
+	}
+	if st.Phase == state.Done {
+		return e.withTask(ctx, state.ActMerge, func(ctx context.Context, s *session) error { return fn(ctx, s, s.st.Repos) })
+	}
+	return e.withTask(ctx, state.ActDone, func(ctx context.Context, s *session) error {
+		repos, err := s.approved(ctx, false)
 		if err != nil {
 			return err
 		}
-		if !slices.EqualFunc(info.Repos, confirmed.Repos, func(a, b RepoMerge) bool {
-			return a.Name == b.Name && a.Commit == b.Commit && a.Base == b.Base && a.BaseHead == b.BaseHead
-		}) {
-			return usage("branch %s or the main branch changed after confirmation, run flow merge again", info.Branch)
-		}
-		for _, m := range info.Repos {
-			i := slices.IndexFunc(s.st.Repos, func(r state.Repo) bool { return r.Name == m.Name })
-			commit, err := s.mergeRepo(ctx, i, m)
-			if err != nil {
-				if len(done) > 0 {
-					err = fmt.Errorf("%w; already merged: %s, flow merge will finish the rest", err, names(done))
-				}
-				return s.named(i, err)
-			}
-			done = append(done, Merged{Name: m.Name, Base: m.Base, Commit: commit})
-		}
-		return nil
+		return fn(ctx, s, repos)
 	})
-	return done, err
+}
+
+func (s *session) merge(ctx context.Context, confirmed MergeInfo, repos []state.Repo, approve func() error) (done []Merged, err error) {
+	info, err := s.mergeInfo(ctx, repos)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.EqualFunc(info.Repos, confirmed.Repos, func(a, b RepoMerge) bool {
+		return a.Name == b.Name && a.Commit == b.Commit && a.Base == b.Base && a.BaseHead == b.BaseHead
+	}) {
+		return nil, usage("branch %s or the main branch changed after confirmation, confirm the merge again", info.Branch)
+	}
+	if err := approve(); err != nil {
+		return nil, err
+	}
+	for _, m := range info.Repos {
+		i := slices.IndexFunc(s.st.Repos, func(r state.Repo) bool { return r.Name == m.Name })
+		commit, err := s.mergeRepo(ctx, i, m)
+		if err != nil {
+			if len(done) > 0 {
+				err = fmt.Errorf("%w; already merged: %s, flow merge will finish the rest", err, names(done))
+			}
+			return done, s.named(i, err)
+		}
+		done = append(done, Merged{Name: m.Name, Base: m.Base, Commit: commit})
+	}
+	return done, nil
 }
 
 func names(done []Merged) string {
@@ -99,9 +144,10 @@ func (s *session) conflict(base string, err error) error {
 		err, base, s.st.Branch)
 }
 
-func (s *session) mergeInfo(ctx context.Context) (MergeInfo, error) {
+func (s *session) mergeInfo(ctx context.Context, repos []state.Repo) (MergeInfo, error) {
 	info := MergeInfo{Branch: s.st.Branch}
-	err := s.each(func(i int, r state.Repo, git Repo) error {
+	err := s.each(func(i int, _ state.Repo, git Repo) error {
+		r := repos[i]
 		if !r.ToMerge() {
 			return nil
 		}

@@ -31,6 +31,11 @@ func (s *session) start(ctx context.Context, change func(*state.State)) error {
 	if err != nil {
 		return err
 	}
+	if s.sent {
+		if err := s.task.Archive(time.Now(), state.NotesFile); err != nil {
+			return s.block(asHalt(err))
+		}
+	}
 	if s.Slots > 0 {
 		slot, err := s.Store.Slot(ctx, s.Slots, func() error {
 			return s.update(func(st *state.State) { st.Run.Queued = true })

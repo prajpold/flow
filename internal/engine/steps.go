@@ -27,7 +27,7 @@ func (s *session) plan(ctx context.Context) error {
 	if err := s.prepareAgentRepos(ctx); err != nil {
 		return err
 	}
-	task, err := s.task.Read(state.TaskFile)
+	req, err := s.planRequest()
 	if err != nil {
 		return err
 	}
@@ -38,7 +38,8 @@ func (s *session) plan(ctx context.Context) error {
 	var plan string
 	err = s.claude(ctx, s.Timeouts.Plan, func(ctx context.Context, call Call) error {
 		var err error
-		plan, err = s.Claude.Plan(ctx, PlanRequest{Call: call, Task: task})
+		req.Call = call
+		plan, err = s.Claude.Plan(ctx, req)
 		if errors.Is(err, ErrNoOutput) {
 			plan, err = "", nil
 		}
@@ -60,7 +61,24 @@ func (s *session) plan(ctx context.Context) error {
 	if err := s.task.Write(state.PlanFile, []byte(plan)); err != nil {
 		return err
 	}
-	return s.update(func(st *state.State) { st.Phase = state.PlanReview })
+	if err := s.update(func(st *state.State) { st.Phase = state.PlanReview }); err != nil {
+		return err
+	}
+	return s.task.Archive(time.Now(), state.PlanNotesFile, state.HintFile)
+}
+
+func (s *session) planRequest() (req PlanRequest, err error) {
+	if req.Task, err = s.task.Read(state.TaskFile); err != nil {
+		return req, err
+	}
+	if req.Hint, err = s.task.Read(state.HintFile); err != nil {
+		return req, err
+	}
+	if req.Notes, err = s.task.Read(state.PlanNotesFile); err != nil || req.Notes == "" {
+		return req, err
+	}
+	req.Previous, err = s.task.Read(state.PlanFile)
+	return req, err
 }
 
 func (s *session) implement(ctx context.Context) error {
@@ -71,8 +89,12 @@ func (s *session) implement(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	hint, err := s.task.Read(state.HintFile)
+	if err != nil {
+		return err
+	}
 	err = s.agentWork(ctx, "implement", s.Timeouts.Implement, func(ctx context.Context, call Call) error {
-		return s.Claude.Implement(ctx, ImplementRequest{Call: call, Plan: plan})
+		return s.Claude.Implement(ctx, ImplementRequest{Call: call, Plan: plan, Hint: hint})
 	})
 	if err != nil {
 		return err
@@ -93,10 +115,14 @@ func (s *session) implement(ctx context.Context) error {
 	if !changed {
 		return stop(state.NoChanges, "the implementation did not change the code")
 	}
-	return s.update(func(st *state.State) {
+	err = s.update(func(st *state.State) {
 		st.Phase, st.Step = state.AutoReview, state.StepTests
 		st.LoopCount = 0
 	})
+	if err != nil {
+		return err
+	}
+	return s.task.Archive(time.Now(), state.HintFile)
 }
 
 func (s *session) trees(ctx context.Context) ([]string, error) {
@@ -239,13 +265,13 @@ func (s *session) review(ctx context.Context) error {
 			Reason: state.MaxLoops, Message: "max review/fix loops reached", ResumePhase: state.AutoReview,
 		}
 		return s.update(func(st *state.State) {
-			st.LoopCount, st.LastVerdict = count, verdict
+			st.LoopCount, st.LastVerdict, st.LastTests = count, verdict, testsVerdict(it)
 			st.Phase, st.Step, st.Iteration, st.Blocked = state.Blocked, state.StepFix, nil, b
 		})
 	}
 	notesUsed := verdict == state.Pass && s.st.HumanNotes
 	err = s.update(func(st *state.State) {
-		st.LoopCount, st.LastVerdict, st.Iteration = count, verdict, nil
+		st.LoopCount, st.LastVerdict, st.LastTests, st.Iteration = count, verdict, testsVerdict(it), nil
 		if verdict == state.Fail {
 			st.Step = state.StepFix
 			return
@@ -350,6 +376,13 @@ func valid(r Review) bool {
 		}
 	}
 	return true
+}
+
+func testsVerdict(it state.Iteration) state.Verdict {
+	if it.TestsPassed() {
+		return state.Pass
+	}
+	return state.Fail
 }
 
 func judge(it state.Iteration, r Review) state.Verdict {

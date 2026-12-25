@@ -91,7 +91,7 @@ func TestImportErrorInOneRepo(t *testing.T) {
 	panel.importErr = nil
 	w.importErr = errors.New("must not be called")
 	w.onImplement = func(context.Context) error { w.importErr = nil; return nil }
-	must(t, e.Resume(t.Context()))
+	must(t, e.Resume(t.Context(), ""))
 	if panel.trees[panel.head[branch]] != "panel-impl" {
 		t.Fatal("the panel commits were lost")
 	}
@@ -244,17 +244,17 @@ func TestPlanningNeedsCleanDirectories(t *testing.T) {
 	refused(func() error { return e.Plan(t.Context(), "again") }, state.PlanReview)
 	w.onPlan = func(context.Context) (string, error) { return "", nil }
 	w.wantBlocked(e, e.Plan(t.Context(), "again"), state.PlanMissing)
-	refused(func() error { return e.Resume(t.Context()) }, state.Blocked)
+	refused(func() error { return e.Resume(t.Context(), "") }, state.Blocked)
 
 	w.onPlan = nil
-	if err := e.Resume(t.Context()); err != nil {
+	if err := e.Resume(t.Context(), ""); err != nil {
 		t.Fatal(err)
 	}
 	w.onImplement = func(context.Context) error { return &ClaudeFailure{Reason: state.ClaudeError, Message: "x"} }
 	w.wantBlocked(e, e.Approve(t.Context()), state.ClaudeError)
 	panel.work = "half done"
 	w.onImplement = nil
-	if err := e.Resume(t.Context()); ExitCode(err) == 2 {
+	if err := e.Resume(t.Context(), ""); ExitCode(err) == 2 {
 		t.Fatal("implementation needs a clean directory:", err)
 	}
 }
