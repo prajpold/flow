@@ -50,7 +50,7 @@ func newHost(t *testing.T) *host {
 	h.env = Env{
 		Interactive: true,
 		Config:      func() (config.User, error) { return h.user, nil },
-		Engine:      func(context.Context) (*engine.Engine, error) { return h.engine(), nil },
+		Engine:      func(context.Context, string) (*engine.Engine, error) { return h.engine(), nil },
 		Tokens:      h,
 	}
 	return h

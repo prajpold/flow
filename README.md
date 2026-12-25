@@ -16,6 +16,7 @@ Działa cała droga w terminalu: plan, implementacja, testy, review, poprawki, z
 | `internal/trust` | zatwierdzanie konfiguracji projektu i kontenera (`flow trust`) |
 | `internal/devcontainer` | kontener i osobne repozytorium agenta |
 | `internal/claude` | wywołania Claude Code, podanie tokenu, odczyt strumienia zdarzeń, prompty |
+| `internal/repos` | lista znanych repozytoriów i stany ich zadań |
 | `internal/cli` | komendy, potwierdzenia człowieka, wypisywanie stanu |
 | `internal/termtext` | usuwa z logów sekwencje sterujące terminala |
 
@@ -27,6 +28,8 @@ Potrzebne są: Go 1.25, git 2.38, Docker i [devcontainer CLI](https://github.com
 go build -o flow ./cmd/flow
 ./flow --help
 ```
+
+Komendy działają na repozytorium z bieżącego katalogu albo z podanego przez `--repo <ścieżka>`. `flow status --all` pokazuje zadania ze wszystkich repozytoriów, w których był wykonany `flow trust`, i działa z dowolnego katalogu.
 
 Kody wyjścia: 0 sukces, 1 błąd albo zatrzymana praca, 2 złe użycie, 3 w katalogu działa już inny proces flow, 130 przerwane przez użytkownika.
 

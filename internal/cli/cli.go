@@ -14,10 +14,12 @@ import (
 	"syscall"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/prajpold/flow/internal/auth"
 	"github.com/prajpold/flow/internal/config"
 	"github.com/prajpold/flow/internal/engine"
+	"github.com/prajpold/flow/internal/repos"
 	"github.com/prajpold/flow/internal/termtext"
 )
 
@@ -33,14 +35,18 @@ type Env struct {
 
 	Tokens auth.TokenStore
 	Config func() (config.User, error)
-	Engine func(ctx context.Context) (*engine.Engine, error)
+	// Engine buduje silnik dla repozytorium z katalogu dir. Pusty dir to
+	// bieżący katalog.
+	Engine func(ctx context.Context, dir string) (*engine.Engine, error)
+	Repos  repos.Index
 }
 
 type app struct {
 	Env
-	out  io.Writer // stdout bez sekwencji sterujących
-	err  io.Writer // stderr bez sekwencji sterujących
-	logs io.Writer // logi agenta i testów; osobny, bo mogą się urwać w pół sekwencji
+	out  io.Writer   // stdout bez sekwencji sterujących
+	err  io.Writer   // stderr bez sekwencji sterujących
+	logs io.Writer   // logi agenta i testów; osobny, bo mogą się urwać w pół sekwencji
+	repo *pflag.Flag // --repo
 	// started: argumenty były poprawne i komenda ruszyła.
 	started bool
 	// child: terminal należy do edytora albo narzędzia do review.
@@ -150,6 +156,8 @@ func (a *app) root() *cobra.Command {
 	}
 	root.SetUsageTemplate(usageTemplate)
 	root.PersistentFlags().BoolP("help", "h", false, "pokazuje pomoc")
+	root.PersistentFlags().String("repo", "", "działa na repozytorium z podanego katalogu zamiast z bieżącego")
+	a.repo = root.PersistentFlags().Lookup("repo")
 	root.SetFlagErrorFunc(func(c *cobra.Command, err error) error {
 		return fmt.Errorf("złe opcje (%w), pomoc: %s --help", err, c.CommandPath())
 	})
@@ -166,6 +174,15 @@ func (a *app) root() *cobra.Command {
 	cobra.EnableCommandSorting = false
 	a.addCommands(root)
 	return root
+}
+
+// engine buduje silnik dla repozytorium z --repo albo z bieżącego katalogu.
+func (a *app) engine(ctx context.Context) (*engine.Engine, error) {
+	dir := a.repo.Value.String()
+	if a.repo.Changed && dir == "" {
+		return nil, &engine.UsageError{Message: "--repo wymaga ścieżki"}
+	}
+	return a.Engine(ctx, dir)
 }
 
 // command buduje komendę z najwyżej max argumentami i co najmniej min.

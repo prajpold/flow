@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/prajpold/flow/internal/engine"
+	"github.com/prajpold/flow/internal/repos"
 	"github.com/prajpold/flow/internal/state"
 )
 
@@ -20,7 +22,7 @@ type statusJSON struct {
 }
 
 func (a *app) status(ctx context.Context, asJSON bool) error {
-	e, err := a.Engine(ctx)
+	e, err := a.engine(ctx)
 	if err != nil {
 		return err
 	}
@@ -36,15 +38,84 @@ func (a *app) status(ctx context.Context, asJSON bool) error {
 	if !running {
 		out.Allowed = append(out.Allowed, st.Allowed()...)
 	}
+	return a.writeJSON(out)
+}
+
+func (a *app) writeJSON(v any) error {
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	enc.SetIndent("", "  ")
-	if err := enc.Encode(out); err != nil {
+	if err := enc.Encode(v); err != nil {
 		return err
 	}
-	_, err = a.Stdout.Write(escapeControls(b.Bytes()))
+	_, err := a.Stdout.Write(escapeControls(b.Bytes()))
 	return err
 }
+
+// statusAll pokazuje zadania ze wszystkich repozytoriów. Nie potrzebuje
+// bieżącego repozytorium.
+func (a *app) statusAll(asJSON bool) error {
+	if a.repo.Changed {
+		return &engine.UsageError{Message: "--all i --repo wykluczają się"}
+	}
+	all, err := a.Repos.Collect(time.Now())
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return a.writeJSON(all)
+	}
+	fmt.Fprint(a.out, describeAll(all))
+	return nil
+}
+
+func describeAll(all repos.Overview) string {
+	var b strings.Builder
+	line := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
+	if len(all.Repos) == 0 {
+		line("flow nie zna jeszcze żadnego repozytorium. Doda je: flow trust")
+	}
+	if !all.LimitUntil.IsZero() {
+		line("Limit subskrypcji jest wyczerpany, wspólnie dla wszystkich zadań. Spróbuj ponownie po: %s\n", localTime(all.LimitUntil))
+	}
+	for i, r := range all.Repos {
+		if i > 0 {
+			line("")
+		}
+		line("%s (%s)", r.Label, r.Path)
+		if !r.Available {
+			line("  Niedostępne: katalog repozytorium zniknął. Stan zadań został.")
+		}
+		for _, err := range r.Errors {
+			line("  Błąd: %s", err)
+		}
+		if len(r.Tasks) == 0 && len(r.Errors) == 0 {
+			line("  Brak zadań.")
+		}
+		for _, t := range r.Tasks {
+			line("  %s %s", t.State.Label(), t.State.Branch)
+			if folder := t.State.Devcontainer.WorkspaceFolder; folder != r.Path {
+				line("    Katalog: %s", folder)
+			}
+			switch {
+			case !r.Available:
+			case t.WorkspaceMissing:
+				line("    Katalog zadania zniknął.")
+			case t.Running:
+				line("    Praca trwa.")
+			case t.State.Phase.Working():
+				line("    Poprzedni proces flow został zabity. Dalej: flow resume")
+			default:
+				if n := next(t.State); n != "" {
+					line("    Dalej: %s", n)
+				}
+			}
+		}
+	}
+	return b.String()
+}
+
+func localTime(t time.Time) string { return t.Local().Format("2006-01-02 15:04") }
 
 // escapeControls zapisuje jako \uXXXX znaki sterujące, które encoding/json
 // zostawia bez zmian (C1 i znaki kierunku pisma). Dane się nie zmieniają.
@@ -85,7 +156,7 @@ func describe(st state.State, running bool) string {
 	if st.Phase == state.Blocked {
 		line("Powód: %s", st.Blocked.Message)
 		if t := st.Blocked.RetryAfter; !t.IsZero() {
-			line("Spróbuj ponownie po: %s", t.Local().Format("2006-01-02 15:04"))
+			line("Spróbuj ponownie po: %s", localTime(t))
 		}
 	}
 	if st.MergeCommit != "" {

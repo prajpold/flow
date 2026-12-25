@@ -15,6 +15,7 @@ import (
 	"github.com/prajpold/flow/internal/devcontainer"
 	"github.com/prajpold/flow/internal/engine"
 	"github.com/prajpold/flow/internal/gitx"
+	"github.com/prajpold/flow/internal/repos"
 	"github.com/prajpold/flow/internal/state"
 	"github.com/prajpold/flow/internal/trust"
 )
@@ -35,8 +36,9 @@ func Main() int {
 		ReadToken:   readToken,
 		Tokens:      tokens,
 		Config:      loadConfig,
-		Engine: func(ctx context.Context) (*engine.Engine, error) {
-			return hostEngine(ctx, home, loadConfig, tokens)
+		Repos:       repos.Index{Root: stateRoot(home)},
+		Engine: func(ctx context.Context, dir string) (*engine.Engine, error) {
+			return hostEngine(ctx, home, dir, loadConfig, tokens)
 		},
 	}, os.Args[1:])
 }
@@ -45,7 +47,8 @@ func Main() int {
 func stateRoot(home string) string  { return filepath.Join(home, ".local", "state", "flow") }
 func configRoot(home string) string { return filepath.Join(home, ".config", "flow") }
 
-func hostEngine(ctx context.Context, home string, loadConfig func() (config.User, error), tokens auth.SecretStore) (*engine.Engine, error) {
+// hostEngine buduje silnik dla repozytorium z podanego katalogu.
+func hostEngine(ctx context.Context, home, dir string, loadConfig func() (config.User, error), tokens auth.SecretStore) (*engine.Engine, error) {
 	user, err := loadConfig()
 	if err != nil {
 		return nil, err
@@ -54,9 +57,11 @@ func hostEngine(ctx context.Context, home string, loadConfig func() (config.User
 	if err != nil {
 		return nil, err
 	}
-	dir, err := os.Getwd()
-	if err != nil {
+	if dir, err = filepath.Abs(dir); err != nil { // pusty to bieżący katalog
 		return nil, err
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return nil, &engine.UsageError{Message: "nie ma katalogu " + dir}
 	}
 	repo, err := gitx.Find(ctx, dir)
 	if errors.Is(err, gitx.ErrNotRepo) {

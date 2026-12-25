@@ -15,15 +15,23 @@ import (
 
 	"github.com/prajpold/flow/internal/auth"
 	"github.com/prajpold/flow/internal/engine"
+	"github.com/prajpold/flow/internal/gitx"
+	"github.com/prajpold/flow/internal/repos"
 	"github.com/prajpold/flow/internal/state"
 	"github.com/prajpold/flow/internal/trust"
 )
 
 func (a *app) addCommands(root *cobra.Command) {
-	var asJSON, forceDone, forceReset bool
+	var asJSON, all, forceDone, forceReset bool
 
-	status := command("status [--json]", "pokazuje stan zadania i następny krok", 0, 0,
-		func(ctx context.Context, _ []string) error { return a.status(ctx, asJSON) })
+	status := command("status [--all] [--json]", "pokazuje stan zadania i następny krok", 0, 0,
+		func(ctx context.Context, _ []string) error {
+			if all {
+				return a.statusAll(asJSON)
+			}
+			return a.status(ctx, asJSON)
+		})
+	status.Flags().BoolVar(&all, "all", false, "pokazuje zadania ze wszystkich znanych repozytoriów")
 	status.Flags().BoolVar(&asJSON, "json", false, "wypisuje stan jako JSON")
 
 	done := command("done [--force]", "zapisuje Twoją zgodę na kod, bez merge", 0, 0,
@@ -79,7 +87,7 @@ func (a *app) notBuilt(name string) func(context.Context, []string) error {
 
 // work prowadzi komendę, w której pracuje agent, i pokazuje wynik.
 func (a *app) work(ctx context.Context, name string, fn func(*engine.Engine) error) error {
-	e, err := a.Engine(ctx)
+	e, err := a.engine(ctx)
 	if err != nil {
 		return err
 	}
@@ -149,7 +157,7 @@ func (a *app) editPlan(ctx context.Context, _ []string) error {
 	if err != nil {
 		return err
 	}
-	e, err := a.Engine(ctx)
+	e, err := a.engine(ctx)
 	if err != nil {
 		return err
 	}
@@ -176,7 +184,7 @@ func (a *app) review(ctx context.Context, _ []string) error {
 	if err != nil {
 		return err
 	}
-	e, err := a.Engine(ctx)
+	e, err := a.engine(ctx)
 	if err != nil {
 		return err
 	}
@@ -246,7 +254,7 @@ func (a *app) done(ctx context.Context, force bool) error {
 	if err := a.needTerminal("done"); err != nil {
 		return err
 	}
-	e, err := a.Engine(ctx)
+	e, err := a.engine(ctx)
 	if err != nil {
 		return err
 	}
@@ -274,7 +282,7 @@ func (a *app) merge(ctx context.Context, _ []string) error {
 	if err := a.needTerminal("merge"); err != nil {
 		return err
 	}
-	e, err := a.Engine(ctx)
+	e, err := a.engine(ctx)
 	if err != nil {
 		return err
 	}
@@ -308,7 +316,7 @@ func (a *app) merge(ctx context.Context, _ []string) error {
 }
 
 func (a *app) cancel(ctx context.Context, _ []string) error {
-	e, err := a.Engine(ctx)
+	e, err := a.engine(ctx)
 	if err != nil {
 		return err
 	}
@@ -320,7 +328,7 @@ func (a *app) cancel(ctx context.Context, _ []string) error {
 }
 
 func (a *app) resetLoops(ctx context.Context, _ []string) error {
-	e, err := a.Engine(ctx)
+	e, err := a.engine(ctx)
 	if err != nil {
 		return err
 	}
@@ -336,7 +344,7 @@ func (a *app) reset(ctx context.Context, force bool) error {
 			return err
 		}
 	}
-	e, err := a.Engine(ctx)
+	e, err := a.engine(ctx)
 	if err != nil {
 		return err
 	}
@@ -378,7 +386,7 @@ func (a *app) showProgress(e *engine.Engine) {
 }
 
 func (a *app) up(ctx context.Context, _ []string) error {
-	e, err := a.Engine(ctx)
+	e, err := a.engine(ctx)
 	if err != nil {
 		return err
 	}
@@ -391,7 +399,7 @@ func (a *app) up(ctx context.Context, _ []string) error {
 }
 
 func (a *app) down(ctx context.Context, _ []string) error {
-	e, err := a.Engine(ctx)
+	e, err := a.engine(ctx)
 	if err != nil {
 		return err
 	}
@@ -406,7 +414,7 @@ func (a *app) trust(ctx context.Context, _ []string) error {
 	if err := a.needTerminal("trust"); err != nil {
 		return err
 	}
-	e, err := a.Engine(ctx)
+	e, err := a.engine(ctx)
 	if err != nil {
 		return err
 	}
@@ -424,7 +432,7 @@ func (a *app) trust(ctx context.Context, _ []string) error {
 	}
 	if old != nil && old.Fingerprint() == now.Fingerprint() {
 		fmt.Fprintln(a.out, "Konfiguracja jest już zatwierdzona i się nie zmieniła.")
-		return nil
+		return a.remember(ctx, e)
 	}
 	diff, err := trust.Diff(ctx, old, now)
 	if err != nil {
@@ -452,6 +460,18 @@ func (a *app) trust(ctx context.Context, _ []string) error {
 		return err
 	}
 	fmt.Fprintln(a.out, "Zatwierdzone.")
+	return a.remember(ctx, e)
+}
+
+// remember dopisuje repozytorium do listy dla flow status --all.
+func (a *app) remember(ctx context.Context, e *engine.Engine) error {
+	repo, ok := e.Repo.(gitx.Repo)
+	if !ok {
+		return errors.New("brak modułu Gita")
+	}
+	if err := a.Repos.Add(ctx, repos.Of(repo)); err != nil {
+		return fmt.Errorf("konfiguracja jest zatwierdzona, ale flow status --all nie pokaże tego repozytorium: %w", err)
+	}
 	return nil
 }
 

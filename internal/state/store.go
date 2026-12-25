@@ -38,8 +38,8 @@ func (s Store) Task(slug string) Task {
 	return Task{Dir: filepath.Join(s.Root, "tasks", slug)}
 }
 
-// States wczytuje stany wszystkich zadań repozytorium.
-func (s Store) States() ([]State, error) {
+// Slugs zwraca nazwy katalogów wszystkich zadań, także zakończonych.
+func (s Store) Slugs() ([]string, error) {
 	entries, err := os.ReadDir(filepath.Join(s.Root, "tasks"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -47,12 +47,24 @@ func (s Store) States() ([]State, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []State
+	var out []string
 	for _, e := range entries {
-		if !e.IsDir() {
-			continue
+		if e.IsDir() {
+			out = append(out, e.Name())
 		}
-		st, err := s.Task(e.Name()).Load()
+	}
+	return out, nil
+}
+
+// States wczytuje stany wszystkich zadań repozytorium.
+func (s Store) States() ([]State, error) {
+	slugs, err := s.Slugs()
+	if err != nil {
+		return nil, err
+	}
+	var out []State
+	for _, slug := range slugs {
+		st, err := s.Task(slug).Load()
 		if err != nil {
 			return nil, err
 		}

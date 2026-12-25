@@ -2,14 +2,17 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prajpold/flow/internal/config"
 	"github.com/prajpold/flow/internal/engine"
+	"github.com/prajpold/flow/internal/repos"
 	"github.com/prajpold/flow/internal/state"
 )
 
@@ -48,10 +51,11 @@ func project(t *testing.T) (h *host, dir string, run func(args ...string)) {
 	t.Chdir(dir)
 	h = newHost(t)
 	home := os.Getenv("HOME")
-	h.env.Engine = func(ctx context.Context) (*engine.Engine, error) {
-		return hostEngine(ctx, home, h.env.Config, h)
+	h.env.Engine = func(ctx context.Context, dir string) (*engine.Engine, error) {
+		return hostEngine(ctx, home, dir, h.env.Config, h)
 	}
-	e, err := h.env.Engine(t.Context())
+	h.env.Repos = repos.Index{Root: stateRoot(home)}
+	e, err := h.env.Engine(t.Context(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +89,7 @@ func TestHostStateCommands(t *testing.T) {
 // Zgoda i merge na prawdziwym repozytorium.
 func TestHostDoneAndMerge(t *testing.T) {
 	h, dir, run := project(t)
-	e, _ := h.env.Engine(t.Context())
+	e, _ := h.env.Engine(t.Context(), "")
 	base, err := e.Repo.Head(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -140,6 +144,58 @@ func TestHostTrust(t *testing.T) {
 	h.want(2, "", "up")
 	h.env.Interactive = false
 	h.want(2, "tak\n", "trust")
+}
+
+// Zadania z kilku repozytoriów widać z dowolnego katalogu.
+func TestStatusAll(t *testing.T) {
+	h, dir, run := project(t)
+	outside := t.TempDir()
+	h.want(0, "", "status", "--all")
+	h.contains(&h.stdout, "nie zna jeszcze")
+
+	os.Mkdir(filepath.Join(dir, ".devcontainer"), 0o700)
+	os.WriteFile(filepath.Join(dir, ".devcontainer", "devcontainer.json"), []byte(`{"image":"x"}`), 0o600)
+	run("worktree", "add", "-q", "-b", "feat/y", dir+"-y")
+	t.Chdir(outside)
+	h.want(2, "", "status")
+	h.want(2, "", "--repo", "", "status")
+	h.want(2, "", "status", "--repo", outside)
+	h.want(2, "", "status", "--repo", filepath.Join(outside, "nie-ma"))
+	h.want(2, "", "status", "--all", "--repo", dir)
+	h.want(0, "tak\n", "trust", "--repo", dir)
+	h.want(0, "", "trust", "--repo", dir) // drugi raz nie dubluje wpisu
+	h.want(0, "", "status", "--repo", dir)
+	h.contains(&h.stdout, "[IDLE] feat/x")
+	h.want(0, "", "status", "--repo", dir+"-y")
+	h.contains(&h.stdout, "[IDLE] feat/y")
+
+	until := time.Now().Add(time.Hour)
+	for branch, st := range map[string]state.State{
+		"feat/x": {Phase: state.PlanReview, Devcontainer: state.Devcontainer{WorkspaceFolder: dir}},
+		"feat/y": {Phase: state.Blocked, Blocked: &state.Block{Reason: state.UsageLimit, ResumePhase: state.Implement, RetryAfter: until},
+			Devcontainer: state.Devcontainer{WorkspaceFolder: dir + "-y"}},
+	} {
+		st.SchemaVersion, st.Branch = state.SchemaVersion, branch
+		if err := (state.Store{Root: h.root}).Task(state.Slug(branch)).Save(st); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.want(0, "", "status", "--all")
+	h.contains(&h.stdout, "projekt ("+dir+")", "[PLAN_REVIEW] feat/x\n    Dalej: flow approve", "[BLOCKED usage_limit] feat/y\n    Katalog: "+dir+"-y")
+	if n := strings.Count(h.stdout.String(), localTime(until)); n != 1 {
+		t.Fatalf("limit pokazany %d razy:\n%s", n, &h.stdout)
+	}
+	h.want(0, "", "status", "--all", "--json")
+	var got repos.Overview
+	if err := json.Unmarshal(h.stdout.Bytes(), &got); err != nil || len(got.Repos) != 1 || len(got.Repos[0].Tasks) != 2 || !got.LimitUntil.Equal(until) {
+		t.Fatal(err, &h.stdout)
+	}
+	os.RemoveAll(dir + "-y")
+	h.want(0, "", "status", "--all")
+	h.contains(&h.stdout, "Katalog zadania zniknął")
+	os.Rename(dir, dir+"-przeniesiony")
+	h.want(0, "", "status", "--all")
+	h.contains(&h.stdout, "Niedostępne", "feat/x")
 }
 
 func TestUpAndDown(t *testing.T) {

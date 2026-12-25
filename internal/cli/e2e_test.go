@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/prajpold/flow/internal/engine"
+	"github.com/prajpold/flow/internal/repos"
 	"github.com/prajpold/flow/internal/state"
 )
 
@@ -111,10 +112,11 @@ func TestE2E(t *testing.T) {
 	t.Chdir(dir)
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", e2eToken) // Keychain zostaje nietknięty
 	h := newHost(t)
-	h.env.Engine = func(ctx context.Context) (*engine.Engine, error) {
-		return hostEngine(ctx, home, h.env.Config, h)
+	h.env.Engine = func(ctx context.Context, dir string) (*engine.Engine, error) {
+		return hostEngine(ctx, home, dir, h.env.Config, h)
 	}
-	e, err := h.env.Engine(t.Context())
+	h.env.Repos = repos.Index{Root: stateRoot(home)}
+	e, err := h.env.Engine(t.Context(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
