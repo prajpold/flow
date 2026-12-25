@@ -279,8 +279,8 @@ func TestCodeNotes(t *testing.T) {
 	u.keys("enter")
 	want := []state.Note{
 		{Repo: "aml-service", File: "internal/mail/send.go", Old: true, Line: 6, Quote: "    return post(to)", Text: "why"},
-		{Repo: "aml-service", File: "internal/mail/send.go", Line: 6, Quote: `    body := "zażółć 日本"`, Text: "text"},
-		{Repo: "aml-panel", File: "internal/mail/form.go", Line: 6, Quote: `    body := "zażółć 日本"`, Text: "panel"},
+		{Repo: "aml-service", File: "internal/mail/send.go", Line: 6, Quote: `    body := "crème 日本"`, Text: "text"},
+		{Repo: "aml-panel", File: "internal/mail/form.go", Line: 6, Quote: `    body := "crème 日本"`, Text: "panel"},
 	}
 	if got := u.b.notes["mail"]; fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("%+v", got)
@@ -429,7 +429,7 @@ func TestHeldNoticeAndErrors(t *testing.T) {
 }
 
 func TestUnusualDiffs(t *testing.T) {
-	files := parseDiff("diff --git \"a/za\\305\\274.txt\" \"b/za\\305\\274.txt\"\nold mode 100644\nnew mode 100755\n" +
+	files := parseDiff("diff --git \"a/caf\\303\\251.txt\" \"b/caf\\303\\251.txt\"\nold mode 100644\nnew mode 100755\n" +
 		"diff --git a/a b.txt b/c d.txt\nsimilarity index 90%\nrename from a b.txt\nrename to c d.txt\n--- a/a b.txt\t\n+++ b/c d.txt\t\n@@ -1 +1 @@\n--- x\n+++ y\n\\ No newline at end of file\n" +
 		"diff --git a/old b/old\ndeleted file mode 100644\n--- a/old\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone\n" +
 		"diff --git a/img.png b/img.png\nBinary files a/img.png and b/img.png differ\n")
@@ -437,7 +437,7 @@ func TestUnusualDiffs(t *testing.T) {
 	for _, f := range files {
 		got = append(got, f.from+">"+f.name+fmt.Sprint(len(f.lines)))
 	}
-	if s := strings.Join(got, "|"); s != "zaż.txt>zaż.txt2|a b.txt>c d.txt6|old>old3|img.png>img.png1" {
+	if s := strings.Join(got, "|"); s != "café.txt>café.txt2|a b.txt>c d.txt6|old>old3|img.png>img.png1" {
 		t.Fatal(s)
 	}
 	if l := files[1].lines[3]; l.kind != '-' || l.text != "-- x" || l.old != 1 {

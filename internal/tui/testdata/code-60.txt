@@ -1,4 +1,4 @@
-  Zażółć gęślą jaźń 日本語 in message titles         +6 −2
+  Déjà vu crème brûlée 日本語 in message titles      +6 −2
   aml-service aml-panel  feat/mail
   ✓ tests  ✗ review
 
@@ -6,7 +6,7 @@
   @@ -5,3 +5,4 @@ package mail
     func Send(to string) error {
   -     return post(to)
-  +     body := "zażółć 日本"
+  +     body := "crème 日本"
     │ move this text to a template
   +     return post(to, body)
     }

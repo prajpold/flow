@@ -1,4 +1,4 @@
-  Zażółć gęślą jaźń 日本語 in message titles                                       +6 −2
+  Déjà vu crème brûlée 日本語 in message titles                                    +6 −2
   aml-service aml-panel  feat/mail
   ✓ tests  ✗ review
 

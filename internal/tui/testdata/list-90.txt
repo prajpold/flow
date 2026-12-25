@@ -4,7 +4,7 @@
   Waiting for you
   ● Reset a forgotten password by email
     ━━━ ━━━ ━━━ ━━━  review plan  aml-service  feat/reset
-  ● Zażółć gęślą jaźń 日本語 in message titles
+  ● Déjà vu crème brûlée 日本語 in message titles
     ━━━ ━━━ ━━━ ━━━  review code  aml-service +1  feat/mail
   ✗ Export the report to CSV
     ━━━ ━━━ ━━━ ━━━  stuck  aml-service  feat/export

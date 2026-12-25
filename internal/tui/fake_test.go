@@ -38,7 +38,7 @@ index 1..2 100644
 @@ -5,3 +5,4 @@ package mail
  func Send(to string) error {
 -	return post(to)
-+	body := "zażółć 日本"
++	body := "crème 日本"
 +	return post(to, body)
  }
 diff --git a/migrations/002.sql b/migrations/002.sql
@@ -185,7 +185,7 @@ func task(slug, name string, phase state.Phase, change func(*Item)) Item {
 func samples() []Item {
 	return []Item{
 		task("reset", "Reset a forgotten password by email", state.PlanReview, nil),
-		task("mail", "Zażółć gęślą jaźń 日本語 in message titles", state.HumanReview, func(it *Item) {
+		task("mail", "Déjà vu crème brûlée 日本語 in message titles", state.HumanReview, func(it *Item) {
 			it.State.LastTests, it.State.LastReview = state.Pass, state.Fail
 			it.State.Repos = append(it.State.Repos, state.Repo{ID: "panel", Name: "aml-panel", BaseBranch: "main"})
 			it.State.UpdatedAt = clock.Add(-time.Hour)
