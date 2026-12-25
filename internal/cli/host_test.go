@@ -230,6 +230,11 @@ func TestReviewWithoutTool(t *testing.T) {
 
 func TestPlanInNewWorktree(t *testing.T) {
 	h, dir, run := project(t)
+	docker := h.script("exit 0\n")
+	if err := os.Rename(docker, filepath.Join(filepath.Dir(docker), "docker")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Dir(docker)+":"+os.Getenv("PATH"))
 	h.user.WorktreeRoot = filepath.Join(filepath.Dir(dir), "worktrees")
 	real := h.env.New
 	h.env.New = func(ctx context.Context, n host.NewTask) (*host.Created, error) {

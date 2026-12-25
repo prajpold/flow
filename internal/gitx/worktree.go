@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -81,7 +82,21 @@ func (r Repo) AddWorktree(ctx context.Context, path, branch, commit string) (Rep
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return Repo{}, err
 	}
-	created, err := Repo{}, error(nil)
+	path, err := realParent(path)
+	if err != nil {
+		return Repo{}, err
+	}
+	if _, err := os.Lstat(path); err == nil {
+		return Repo{}, fmt.Errorf("%s already exists", path)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return Repo{}, err
+	}
+	if list, err := r.worktrees(ctx); err != nil {
+		return Repo{}, err
+	} else if slices.ContainsFunc(list, func(w worktree) bool { return w.path == path }) {
+		return Repo{}, fmt.Errorf("%s is already registered as a worktree, although the directory is gone", path)
+	}
+	var created Repo
 	if _, err = r.bare().run(ctx, "worktree", "add", "--quiet", "--no-track", "-b", branch, "--", path, commit); err == nil {
 		created, err = Find(ctx, path)
 	}
@@ -92,19 +107,67 @@ func (r Repo) AddWorktree(ctx context.Context, path, branch, commit string) (Rep
 }
 
 func (r Repo) DropWorktree(ctx context.Context, path, branch, commit string) error {
-	bare := r.bare()
-	if _, err := os.Lstat(path); err == nil {
-		if _, err := bare.run(ctx, "worktree", "remove", "--force", "--", path); err != nil {
+	path, err := realParent(path)
+	if errors.Is(err, os.ErrNotExist) {
+		path = filepath.Clean(path)
+	} else if err != nil {
+		return err
+	}
+	list, err := r.worktrees(ctx)
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(list, func(w worktree) bool { return w.path == path && w.branch == branch }) {
+		if _, err := r.bare().run(ctx, "worktree", "remove", "--force", "--force", "--", path); err != nil {
 			return err
 		}
-	} else if _, err := bare.run(ctx, "worktree", "prune"); err != nil {
+	}
+	if ok, err := r.bare().refExists(ctx, "refs/heads/"+branch); err != nil || !ok {
 		return err
 	}
-	if ok, err := bare.refExists(ctx, "refs/heads/"+branch); err != nil || !ok {
+	if other, err := r.openIn(ctx, branch); err != nil || other != "" {
 		return err
 	}
-	_, err := bare.run(ctx, "update-ref", "-d", "refs/heads/"+branch, commit)
+	_, err = r.bare().run(ctx, "update-ref", "-d", "refs/heads/"+branch, commit)
 	return err
+}
+
+func realParent(path string) (string, error) {
+	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		return path, err
+	}
+	return filepath.Join(dir, filepath.Base(path)), nil
+}
+
+type worktree struct {
+	path, branch string
+	gone         bool
+}
+
+func (r Repo) worktrees(ctx context.Context) ([]worktree, error) {
+	out, err := r.bare().run(ctx, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return nil, err
+	}
+	var list []worktree
+	for _, entry := range strings.Split(out, "\x00\x00") {
+		var w worktree
+		for _, line := range strings.Split(entry, "\x00") {
+			switch key, value, _ := strings.Cut(line, " "); key {
+			case "worktree":
+				w.path = value
+			case "branch":
+				w.branch = strings.TrimPrefix(value, "refs/heads/")
+			case "prunable":
+				w.gone = true
+			}
+		}
+		if w.path != "" {
+			list = append(list, w)
+		}
+	}
+	return list, nil
 }
 
 func (r Repo) Ignored(ctx context.Context, path string) (bool, error) {

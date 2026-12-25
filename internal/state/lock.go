@@ -13,6 +13,11 @@ import (
 	"time"
 )
 
+const (
+	probeRetries = 20
+	probeDelay   = 5 * time.Millisecond
+)
+
 type LockedError struct{ PID int }
 
 func (e *LockedError) Error() string {
@@ -35,7 +40,12 @@ func (s Store) Lock(name string) (*Lock, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := flock(f, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	err = flock(f, syscall.LOCK_EX|syscall.LOCK_NB)
+	for i := 0; i < probeRetries && errors.Is(err, syscall.EWOULDBLOCK); i++ {
+		time.Sleep(probeDelay)
+		err = flock(f, syscall.LOCK_EX|syscall.LOCK_NB)
+	}
+	if err != nil {
 		defer f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
 			return nil, &LockedError{PID: readPID(f)}

@@ -124,28 +124,13 @@ func (r Repo) RemoveWorktree(ctx context.Context) error {
 }
 
 func (r Repo) openIn(ctx context.Context, branch string) (string, error) {
-	out, err := r.run(ctx, "worktree", "list", "--porcelain", "-z")
-	if err != nil {
-		return "", err
-	}
-	for _, entry := range strings.Split(out, "\x00\x00") {
-		var path string
-		var match, gone bool
-		for _, line := range strings.Split(entry, "\x00") {
-			switch key, value, _ := strings.Cut(line, " "); key {
-			case "worktree":
-				path = value
-			case "branch":
-				match = value == "refs/heads/"+branch
-			case "prunable":
-				gone = true
-			}
-		}
-		if match && !gone {
-			return path, nil
+	list, err := r.worktrees(ctx)
+	for _, w := range list {
+		if w.branch == branch && !w.gone {
+			return w.path, err
 		}
 	}
-	return "", nil
+	return "", err
 }
 
 func needVersion(ctx context.Context, major, minor int) error {

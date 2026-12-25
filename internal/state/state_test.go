@@ -143,3 +143,28 @@ func TestAllowedAfterLimit(t *testing.T) {
 		t.Fatal(done.Allowed())
 	}
 }
+
+func TestLockWhileOthersCheckOwner(t *testing.T) {
+	s := Store{Root: t.TempDir()}
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				s.LockOwner("x")
+			}
+		}
+	}()
+	for range 300 {
+		lock, err := s.Lock("x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		lock.Release()
+	}
+	close(stop)
+	<-done
+}
