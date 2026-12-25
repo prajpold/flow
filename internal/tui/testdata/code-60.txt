@@ -1,0 +1,30 @@
+  Zażółć gęślą jaźń 日本語 in message titles         +6 −2
+  aml-service aml-panel  feat/mail
+  ✓ tests  ✗ review
+
+  aml-service  internal/mail/send.go
+  @@ -5,3 +5,4 @@ package mail
+    func Send(to string) error {
+  -     return post(to)
+  +     body := "zażółć 日本"
+    │ move this text to a template
+  +     return post(to, body)
+    }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+   a  accept    s  send back (1)    i  note    J K  file
+   h  back
+
+  ~/worktrees/mail/aml-service     2/3  4:7  ! 3  ~ 1  ✓ 1

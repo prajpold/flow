@@ -329,10 +329,11 @@ func TestLogin(t *testing.T) {
 	h.contains(&h.stdout, "takes precedence")
 }
 
-func TestTUINotBuilt(t *testing.T) {
+func TestTUINeedsTerminal(t *testing.T) {
 	h := newHost(t)
-	h.want(1, "", "tui")
-	h.contains(&h.stderr, "next stage")
+	h.env.Interactive = false
+	h.want(2, "", "tui")
+	h.contains(&h.stderr, "interactive terminal")
 }
 
 func TestQuote(t *testing.T) {

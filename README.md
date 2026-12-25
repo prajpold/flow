@@ -4,7 +4,7 @@ A terminal tool in Go that takes Claude Code through a plan, implementation, tes
 
 ## Status
 
-The whole path works in the terminal: plan, implementation, tests, review, fixes, human approval and merge. It has been checked with a fake Claude in a real container, also with two repositories at once, but not with the real Claude yet. The TUI is missing.
+The whole path works from the full-screen interface (`flow tui`) and from single commands: plan, implementation, tests, review, fixes, human approval and merge. It has been checked with a fake Claude in a real container, also with two repositories at once, but not with the real Claude yet.
 
 | Package | What it does |
 |---|---|
@@ -19,6 +19,7 @@ The whole path works in the terminal: plan, implementation, tests, review, fixes
 | `internal/repos` | the list of known repositories and the state of their tasks |
 | `internal/host` | connects the engine to the real Git, Docker and Claude |
 | `internal/cli` | commands, human confirmations, printing the state |
+| `internal/tui` | the full-screen interface |
 | `internal/termtext` | removes terminal control sequences from logs |
 
 ## Running
@@ -30,7 +31,26 @@ go build -o flow ./cmd/flow
 ./flow --help
 ```
 
-### A task
+### The interface
+
+`flow tui` works from any directory and shows tasks from all known repositories. A repository becomes known after `flow trust`. You act in three places: the prompt, the plan and the code. Everything in between runs on its own, for several tasks at once.
+
+| Keys | What they do |
+|---|---|
+| `j` `k`, `gg` `G`, `^d` `^u` | move |
+| `l` or Enter, `h` or Esc | open, go back |
+| `o` | new task; Tab switches between the prompt and the repositories, Space selects |
+| `a` | approve the plan, or accept the code and merge it after one question |
+| `i`, `dd` | add or change a note on a line, delete it |
+| `s` | send the plan or the code back with your notes |
+| `J` `K` | next, previous file |
+| `r`, `i` | retry stopped work, or retry it with a hint |
+| `x`, `L` | interrupt the work, show its log |
+| `?`, `q` | shortcuts, back or quit |
+
+Work runs in the process that started it, so quitting interrupts it. flow asks first, saves the state, and `r` resumes the task later. Notes on lines are saved in the task at once.
+
+### Single commands
 
 Commit `.flow/config.json` and `.devcontainer/devcontainer.json` to the main branch and run `flow trust` there. Then:
 
@@ -42,6 +62,8 @@ flow done
 flow merge
 flow clean
 ```
+
+`flow replan "<notes>"` sends the plan back, `flow rework "<notes>"` the code, and `flow resume "<hint>"` resumes stopped work with a hint.
 
 `flow plan` starts from the local main branch, without a fetch, and creates a branch and a worktree in `~/worktrees/<task>/<repository>`. Uncommitted changes in your own directory stay there and do not enter the task. The branch name comes from the first words of the description or from `--branch`; when it is taken, it gets the next number. `flow plan --here` works on the current branch of the current directory instead.
 

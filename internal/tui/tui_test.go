@@ -1,0 +1,468 @@
+package tui
+
+import (
+	"bytes"
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/prajpold/flow/internal/engine"
+	"github.com/prajpold/flow/internal/state"
+)
+
+var (
+	update  = flag.Bool("update", false, "writes new snapshots")
+	preview = flag.String("preview", "", "writes all 120x30 screens to this file")
+)
+
+var scenes = []struct {
+	name string
+	run  func(u *ui)
+}{
+	{"list", func(*ui) {}},
+	{"new", func(u *ui) {
+		u.keys("o")
+		u.typed("Reset a forgotten password")
+		u.keys("tab", "l", "space")
+	}},
+	{"plan", func(u *ui) {
+		u.open("reset")
+		u.keys("j", "j", "i")
+		u.typed("limit it also per address")
+		u.keys("enter")
+	}},
+	{"plan-note", func(u *ui) {
+		u.open("reset")
+		u.keys("j", "i")
+		u.typed("use the table we already have")
+	}},
+	{"progress", func(u *ui) {
+		u.b.log = "ok   internal/mail\nok   internal/auth\nrunning internal/api"
+		u.open("audit")
+		u.keys("L")
+	}},
+	{"queued", func(u *ui) { u.open("limits") }},
+	{"code", func(u *ui) {
+		u.open("mail")
+		u.keys("J", "j", "j", "i")
+		u.typed("move this text to a template")
+		u.keys("enter")
+	}},
+	{"merge", func(u *ui) {
+		u.open("mail")
+		u.keys("a")
+	}},
+	{"stuck", func(u *ui) { u.open("export") }},
+	{"hint", func(u *ui) {
+		u.open("export")
+		u.keys("i")
+		u.typed("start with the tests")
+	}},
+	{"shortcuts", func(u *ui) { u.keys("?") }},
+	{"quit", func(u *ui) {
+		u.m.jobs["audit"] = job{cancel: func() {}}
+		u.keys("q")
+	}},
+}
+
+func TestMain(m *testing.M) {
+	time.Local = time.UTC
+	os.Exit(m.Run())
+}
+
+func TestSnapshots(t *testing.T) {
+	var all strings.Builder
+	for _, s := range scenes {
+		for _, w := range []int{60, 90, 120} {
+			u := newUI(t, w, 30)
+			s.run(u)
+			got := u.text() + "\n"
+			path := filepath.Join("testdata", fmt.Sprintf("%s-%d.txt", s.name, w))
+			if *update {
+				if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != string(want) {
+				t.Errorf("%s differs, got:\n%s", path, got)
+			}
+			if w == 120 {
+				fmt.Fprintf(&all, "=== %s ===\n%s\n", s.name, got)
+			}
+		}
+	}
+	if *preview != "" {
+		if err := os.WriteFile(*preview, []byte(all.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestEveryScreenFitsAnySize(t *testing.T) {
+	for _, s := range scenes {
+		u := newUI(t, 100, 30)
+		s.run(u)
+		for w := 1; w <= 130; w += 7 {
+			for h := 1; h <= 34; h += 3 {
+				u.send(tea.WindowSizeMsg{Width: w, Height: h})
+				u.text()
+				u.keys("ctrl+d", "ctrl+u")
+				u.text()
+			}
+		}
+	}
+}
+
+func TestListMovesAndKeepsSelection(t *testing.T) {
+	u := newUI(t, 120, 30)
+	if u.m.sel != "reset" {
+		t.Fatal(u.m.sel)
+	}
+	u.keys("j", "down", "k")
+	if u.m.sel != "mail" {
+		t.Fatal(u.m.sel)
+	}
+	u.b.change("mail", func(it *Item) { it.State.Phase, it.Running = state.AutoReview, true })
+	u.sync()
+	if u.m.sel != "mail" {
+		t.Fatal(u.m.sel)
+	}
+	u.keys("G")
+	if u.m.sel != "old" {
+		t.Fatal(u.m.sel)
+	}
+	u.keys("g", "g")
+	if u.m.sel != "reset" {
+		t.Fatal(u.m.sel)
+	}
+	u.keys("ctrl+d")
+	if u.m.sel == "reset" {
+		t.Fatal("ctrl+d did not move")
+	}
+	u.keys("ctrl+u")
+	if u.m.sel != "reset" {
+		t.Fatal(u.m.sel)
+	}
+	u.keys("q")
+	if !u.quit {
+		t.Fatal("did not quit")
+	}
+}
+
+func TestMessageWhenWorkEnds(t *testing.T) {
+	u := newUI(t, 120, 30)
+	u.b.change("audit", func(it *Item) { it.State.Phase, it.Running = state.HumanReview, false })
+	u.sync()
+	u.shows("● Audit log for logins: review code")
+	u.m.now = func() time.Time { return clock.Add(time.Minute) }
+	u.hides("● Audit log for logins: review code")
+}
+
+func TestNewTask(t *testing.T) {
+	u := newUI(t, 90, 30)
+	u.keys("o")
+	u.shows("New task", "◆ aml-service", "○ aml-panel")
+	u.send(tea.PasteMsg{Content: "Fix it \x1b[31mnow\x1b[0m\r\nsecond line"})
+	u.shows("Fix it now", "second line", "~/worktrees/Fix/aml-service")
+	u.keys("esc")
+	u.shows("Waiting for you")
+	u.keys("o")
+	u.shows("Fix it now")
+	u.keys("tab", "l", "space", "h", "space")
+	u.shows("○ aml-service", "◆ aml-panel", "~/worktrees/Fix/aml-panel")
+	u.keys("space")
+	u.shows("● aml-service", "◆ aml-panel")
+	u.b.err = errBusy
+	u.keys("enter")
+	u.shows("busy")
+	if got := u.b.called(); got != "create /src/aml-panel,/src/aml-service Fix it now\nsecond line" {
+		t.Fatal(got)
+	}
+	u.keys("o")
+	u.shows("Fix it now", "second line")
+	u.b.err = nil
+	u.keys("enter")
+	if !strings.HasSuffix(u.b.called(), "\nplan") || strings.Join(u.b.last, " ") != "panel service" {
+		t.Fatal(u.b.called(), u.b.last)
+	}
+	u.keys("o")
+	if got := u.m.draft.Value(); got != "" {
+		t.Fatal(got)
+	}
+}
+
+func TestNewTaskNeedsRepository(t *testing.T) {
+	u := newUI(t, 90, 30)
+	u.keys("o", "enter", "tab", "space", "tab", "x", "enter")
+	u.shows("Choose a repository first")
+	if got := u.b.called(); got != "" {
+		t.Fatal(got)
+	}
+}
+
+func TestPlanNotes(t *testing.T) {
+	u := newUI(t, 120, 30)
+	u.open("reset")
+	u.keys("i")
+	u.typed("drop h j k")
+	u.keys("esc")
+	if len(u.b.notes["reset"]) != 0 {
+		t.Fatal("a cancelled note was saved")
+	}
+	u.keys("j", "enter")
+	u.typed("hash with sha256")
+	u.keys("enter")
+	notes := u.b.notes["reset"]
+	if len(notes) != 1 || notes[0].Line != 7 || !strings.HasPrefix(notes[0].Quote, "1. Add a table") {
+		t.Fatalf("%+v", notes)
+	}
+	u.shows("│ hash with sha256", "send back (1)")
+	u.keys("h", "l")
+	u.shows("│ hash with sha256")
+	u.keys("j", "i")
+	u.typed("!")
+	u.keys("enter")
+	if got := u.b.notes["reset"][0].Text; got != "hash with sha256!" {
+		t.Fatal(got)
+	}
+	u.keys("a")
+	u.shows("approve plan? y/n", "1 note not sent")
+	u.keys("n", "s")
+	if got := u.b.called(); got != "act reset replan " {
+		t.Fatal(got)
+	}
+	u.keys("d", "d")
+	if len(u.b.notes["reset"]) != 0 {
+		t.Fatal(u.b.notes)
+	}
+	u.keys("s")
+	u.shows("Notes")
+	u.typed("shorter")
+	u.keys("enter", "a")
+	if got := u.b.called(); !strings.HasSuffix(got, "act reset replan shorter\nact reset approve ") {
+		t.Fatal(got)
+	}
+}
+
+func TestOutdatedNote(t *testing.T) {
+	u := newUI(t, 120, 30)
+	u.b.notes["reset"] = []state.Note{{Line: 7, Quote: "1. Old step", Text: "why?"}}
+	u.b.notes["mail"] = []state.Note{{Repo: "aml-service", File: "gone.go", Line: 3, Quote: "x", Text: "keep"}}
+	u.open("reset")
+	u.shows("│ outdated: 1. Old step", "│ why?")
+	u.open("mail")
+	u.shows("outdated, gone.go: x", "│ keep")
+}
+
+func TestCodeNotes(t *testing.T) {
+	u := newUI(t, 120, 30)
+	u.open("mail")
+	u.shows("! 002.sql", "send.go", "form.go", "aml-panel", "+6", "−2", "✓ tests", "✗ review", "1/3", "container ●")
+	u.keys("J", "j", "i")
+	u.typed("why")
+	u.keys("enter", "j", "i")
+	u.typed("text")
+	u.keys("enter", "J", "j", "j", "i")
+	u.typed("panel")
+	u.keys("enter")
+	want := []state.Note{
+		{Repo: "aml-service", File: "internal/mail/send.go", Old: true, Line: 6, Quote: "    return post(to)", Text: "why"},
+		{Repo: "aml-service", File: "internal/mail/send.go", Line: 6, Quote: `    body := "zażółć 日本"`, Text: "text"},
+		{Repo: "aml-panel", File: "internal/mail/form.go", Line: 6, Quote: `    body := "zażółć 日本"`, Text: "panel"},
+	}
+	if got := u.b.notes["mail"]; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("%+v", got)
+	}
+	u.shows("send back (3)", "3/3")
+	u.keys("J", "K", "K")
+	u.shows("1/3")
+	u.keys("s")
+	if got := u.b.called(); got != "act mail rework " {
+		t.Fatal(got)
+	}
+}
+
+func TestAccept(t *testing.T) {
+	u := newUI(t, 120, 30)
+	u.open("mail")
+	u.keys("a")
+	u.shows("merge aml-service → master, aml-panel → main? y/n", "aml-service master moved", "aml-panel main is behind origin", "1 critical file")
+	u.keys("n", "a", "y")
+	if got := u.b.called(); got != "preview mail\npreview mail\nmerge mail" {
+		t.Fatal(got)
+	}
+	u.shows("Waiting for you", "→ master, main")
+
+	u = newUI(t, 120, 30)
+	u.open("mail")
+	u.b.err = fmt.Errorf("%w: merge master into feat/mail", engine.ErrMergeConflict)
+	u.keys("a")
+	u.shows("merge master into feat/mail")
+	u.b.err = nil
+	u.b.info.Repos[1].Commit = "other"
+	u.keys("a")
+	u.shows("The code changed since you opened it")
+	u.hides("y/n")
+}
+
+func TestStuck(t *testing.T) {
+	u := newUI(t, 120, 30)
+	u.open("export")
+	u.shows("✗ The subscription limit is used up, it renews at 14:00.")
+	u.keys("l")
+	u.shows("002.sql")
+	u.hides("accept", "send back")
+	u.keys("h")
+	u.shows("✗ The subscription")
+	u.keys("i")
+	u.typed("try again")
+	u.keys("enter", "r")
+	if got := u.b.called(); got != "act export resume try again\nact export resume " {
+		t.Fatal(got)
+	}
+	for r, want := range map[state.Reason][]string{
+		state.MaxLoops:     {"after 3 rounds"},
+		state.AuthError:    {"flow login"},
+		state.TrustChanged: {"flow trust"},
+		state.TestCmdError: {"The command failed."},
+	} {
+		u.b.change("export", func(it *Item) {
+			it.State.Blocked = &state.Block{Reason: r, Message: "the \x1b[2Jcommand failed", ResumePhase: state.AutoReview}
+		})
+		u.sync()
+		u.shows(want...)
+	}
+	u.b.change("export", func(it *Item) { it.State.Phase, it.State.Blocked, it.Running = state.Implement, nil, false })
+	u.sync()
+	u.shows("The flow process that did this work was killed", "retry")
+}
+
+func TestProgressOfAnotherProcess(t *testing.T) {
+	u := newUI(t, 90, 30)
+	u.open("audit")
+	u.shows("✓ plan    2m", "✓ code    12m", "tests   3m", "○ review")
+	u.hides("tests.log")
+	u.b.log = "\x1b[31mred\x1b[0m"
+	u.keys("L")
+	u.shows("tests.log", "red")
+	u.keys("x")
+	if got := u.b.called(); got != "cancel audit" {
+		t.Fatal(got)
+	}
+	u.b.change("audit", func(it *Item) { it.State.Step = state.StepFix })
+	u.sync()
+	u.shows("fixes", "agent.log", "○ tests")
+	u.open("limits")
+	u.shows("○ code    queued")
+}
+
+func TestTwoTasksAndQuit(t *testing.T) {
+	u := newUI(t, 120, 30)
+	u.b.block = true
+	u.open("reset")
+	u.keys("a")
+	<-u.b.started
+	u.open("export")
+	u.keys("r")
+	<-u.b.started
+	u.sync()
+	u.m.back()
+	u.shows("running 3", "queued 1")
+	u.keys("ctrl+c")
+	u.shows("Quit? y/n", "2 tasks will be interrupted")
+	u.keys("n")
+	if u.quit || len(u.m.jobs) != 2 {
+		t.Fatal("quit without consent")
+	}
+	u.keys("q", "y")
+	u.shows("Saving the state")
+	u.m.wg.Wait()
+	if len(u.b.stopped) != 2 {
+		t.Fatal(u.b.stopped)
+	}
+	for _, slug := range u.b.stopped {
+		if u.quit {
+			t.Fatal("quit before the state was saved")
+		}
+		u.send(workMsg{key: slug, err: context.Canceled})
+	}
+	if !u.quit {
+		t.Fatal("still running")
+	}
+}
+
+func TestInterruptOwnWork(t *testing.T) {
+	u := newUI(t, 120, 30)
+	u.b.block = true
+	u.open("reset")
+	u.keys("a")
+	<-u.b.started
+	u.sync()
+	u.shows("interrupt")
+	u.keys("x")
+	u.m.wg.Wait()
+	u.send(workMsg{key: "reset", err: context.Canceled})
+	u.shows("The work was interrupted.")
+}
+
+func TestHeldNoticeAndErrors(t *testing.T) {
+	u := newUI(t, 60, 30)
+	u.b.failAct = errBusy
+	u.open("reset")
+	u.keys("a")
+	u.shows("busy")
+	u.b.over.Errors = []string{"corrupted file \x1b]0;x\x07state.json"}
+	u.sync()
+	u.shows("corrupted file state.json")
+}
+
+func TestUnusualDiffs(t *testing.T) {
+	files := parseDiff("diff --git \"a/za\\305\\274.txt\" \"b/za\\305\\274.txt\"\nold mode 100644\nnew mode 100755\n" +
+		"diff --git a/a b.txt b/c d.txt\nsimilarity index 90%\nrename from a b.txt\nrename to c d.txt\n--- a/a b.txt\t\n+++ b/c d.txt\t\n@@ -1 +1 @@\n--- x\n+++ y\n\\ No newline at end of file\n" +
+		"diff --git a/old b/old\ndeleted file mode 100644\n--- a/old\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone\n" +
+		"diff --git a/img.png b/img.png\nBinary files a/img.png and b/img.png differ\n")
+	var got []string
+	for _, f := range files {
+		got = append(got, f.from+">"+f.name+fmt.Sprint(len(f.lines)))
+	}
+	if s := strings.Join(got, "|"); s != "zaż.txt>zaż.txt2|a b.txt>c d.txt6|old>old3|img.png>img.png1" {
+		t.Fatal(s)
+	}
+	if l := files[1].lines[3]; l.kind != '-' || l.text != "-- x" || l.old != 1 {
+		t.Fatalf("%+v", l)
+	}
+	if files := parseDiff(""); len(files) != 0 {
+		t.Fatal(files)
+	}
+}
+
+func TestRunStopsWithContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	r, w := io.Pipe()
+	defer w.Close()
+	var out bytes.Buffer
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, newUI(t, 80, 24).b, "", r, &out) }()
+	time.Sleep(200 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("still running")
+	}
+}

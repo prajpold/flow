@@ -1,0 +1,30 @@
+  Zażółć gęślą jaźń 日本語 in message titles         +6 −2
+  aml-service aml-panel  feat/mail
+  ✓ tests  ✗ review
+
+  ! aml-service  migrations/002.sql
+  new file mode 100644
+  @@ -0,0 +1,2 @@
+  + CREATE TABLE reset_tokens (hash text PRIMARY KEY);
+  + -- expires after an hour
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  merge aml-service → master, aml-panel → main? y/n
+  aml-service master moved since the task started
+  aml-panel main is behind origin   1 critical file
+
+   y  yes    n  no
+
+  ~/worktrees/mail/aml-service     1/3  3:4  ! 3  ~ 1  ✓ 1

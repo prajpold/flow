@@ -37,6 +37,7 @@ type Env struct {
 	New    func(ctx context.Context, n host.NewTask) (*host.Created, error)
 	Trust  func(state.Repo) trust.Store
 	Repos  repos.Index
+	TUI    func(ctx context.Context) error
 }
 
 type app struct {

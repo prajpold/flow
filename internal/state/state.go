@@ -85,6 +85,7 @@ type State struct {
 	MaxLoops      int     `json:"max_loops"`
 	LastVerdict   Verdict `json:"last_verdict"`
 	LastTests     Verdict `json:"last_tests,omitempty"`
+	LastReview    Verdict `json:"last_review,omitempty"`
 	Blocked       *Block  `json:"blocked"`
 
 	Repos []Repo `json:"repos"`

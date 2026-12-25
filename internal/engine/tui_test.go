@@ -54,7 +54,7 @@ func TestHints(t *testing.T) {
 		t.Fatal(got)
 	}
 	st := w.state(e)
-	if st.LastTests != state.Pass || st.LastVerdict != state.Fail || st.StageTimes == nil {
+	if st.LastTests != state.Pass || st.LastReview != state.Fail || st.StageTimes == nil {
 		t.Fatalf("%+v", st)
 	}
 	must(t, e.Retry(ctx, "rename it"))

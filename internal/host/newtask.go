@@ -14,6 +14,7 @@ import (
 	"github.com/prajpold/flow/internal/config"
 	"github.com/prajpold/flow/internal/engine"
 	"github.com/prajpold/flow/internal/gitx"
+	"github.com/prajpold/flow/internal/repos"
 	"github.com/prajpold/flow/internal/state"
 	"github.com/prajpold/flow/internal/trust"
 )
@@ -41,6 +42,21 @@ type source struct {
 	files  trust.Snapshot
 	path   string
 	added  bool
+}
+
+func (h Host) PlannedDir(r repos.Repo, description string) (string, error) {
+	user, err := h.Config()
+	if err != nil {
+		return "", err
+	}
+	root := user.WorktreeRoot
+	if rest, ok := strings.CutPrefix(root, "~/"); ok {
+		root = filepath.Join(h.Home, rest)
+	}
+	if strings.TrimSpace(description) == "" {
+		return root, nil
+	}
+	return filepath.Join(root, state.Slug(r.ID, branchName(description)), r.Name), nil
 }
 
 func usage(format string, args ...any) error {

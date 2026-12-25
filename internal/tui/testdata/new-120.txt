@@ -1,0 +1,30 @@
+  New task
+
+
+  Reset a forgotten password
+
+
+
+
+
+
+
+
+  ◆ aml-service   ● aml-panel   ○ aml-docs
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+   h l  move    space  select    tab  prompt    enter  order plan    esc  back
+
+  ~/worktrees/Reset/aml-service                                                 waiting 3  running 1  queued 1  done 1

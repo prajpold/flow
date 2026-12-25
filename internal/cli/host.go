@@ -13,6 +13,7 @@ import (
 	"github.com/prajpold/flow/internal/gitx"
 	"github.com/prajpold/flow/internal/host"
 	"github.com/prajpold/flow/internal/repos"
+	"github.com/prajpold/flow/internal/tui"
 )
 
 func Main() int {
@@ -25,16 +26,20 @@ func Main() int {
 	loadConfig := func() (config.User, error) { return config.LoadUser(filepath.Join(configDir, "config.json")) }
 	tokens := auth.HostStore(configDir)
 	h := host.Host{Home: home, Config: loadConfig, Tokens: tokens}
+	index := repos.Index{Root: host.StateDir(home)}
 	return Run(context.Background(), Env{
 		Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
 		Interactive: term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())),
 		ReadToken:   readToken,
 		Tokens:      tokens,
 		Config:      loadConfig,
-		Repos:       repos.Index{Root: host.StateDir(home)},
+		Repos:       index,
 		Engine:      h.Engine,
 		New:         h.NewTask,
 		Trust:       h.Trust,
+		TUI: func(ctx context.Context) error {
+			return tui.Run(ctx, tui.Real{Host: h, Index: index}, home, os.Stdin, os.Stdout)
+		},
 	}, os.Args[1:])
 }
 

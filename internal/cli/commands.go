@@ -83,14 +83,18 @@ func (a *app) addCommands(root *cobra.Command) {
 		reset,
 		command("clean", "removes the container and worktree of a merged or reset task", 0, 0, a.clean),
 		status,
-		command("tui", "opens the full-screen interface", 0, 0, a.notBuilt("tui")),
+		command("tui", "opens the full-screen interface", 0, 0, a.tui),
 	)
 }
 
-func (a *app) notBuilt(name string) func(context.Context, []string) error {
-	return func(context.Context, []string) error {
-		return fmt.Errorf("flow %s does not work yet, it comes in the next stage", name)
+func (a *app) tui(ctx context.Context, _ []string) error {
+	if err := a.needTerminal("tui"); err != nil {
+		return err
 	}
+	if _, err := a.Config(); err != nil {
+		return err
+	}
+	return a.TUI(ctx)
 }
 
 func (a *app) plan(ctx context.Context, description, branch string, here bool) error {

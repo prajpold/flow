@@ -265,13 +265,14 @@ func (s *session) review(ctx context.Context) error {
 			Reason: state.MaxLoops, Message: "max review/fix loops reached", ResumePhase: state.AutoReview,
 		}
 		return s.update(func(st *state.State) {
-			st.LoopCount, st.LastVerdict, st.LastTests = count, verdict, testsVerdict(it)
+			st.LoopCount, st.LastVerdict, st.LastTests, st.LastReview = count, verdict, testsVerdict(it), reviewVerdict(rev)
 			st.Phase, st.Step, st.Iteration, st.Blocked = state.Blocked, state.StepFix, nil, b
 		})
 	}
 	notesUsed := verdict == state.Pass && s.st.HumanNotes
 	err = s.update(func(st *state.State) {
-		st.LoopCount, st.LastVerdict, st.LastTests, st.Iteration = count, verdict, testsVerdict(it), nil
+		st.LoopCount, st.LastVerdict, st.LastTests, st.LastReview = count, verdict, testsVerdict(it), reviewVerdict(rev)
+		st.Iteration = nil
 		if verdict == state.Fail {
 			st.Step = state.StepFix
 			return
@@ -386,7 +387,14 @@ func testsVerdict(it state.Iteration) state.Verdict {
 }
 
 func judge(it state.Iteration, r Review) state.Verdict {
-	if !it.TestsPassed() || r.Verdict != state.Pass {
+	if !it.TestsPassed() {
+		return state.Fail
+	}
+	return reviewVerdict(r)
+}
+
+func reviewVerdict(r Review) state.Verdict {
+	if r.Verdict != state.Pass {
 		return state.Fail
 	}
 	for _, f := range r.Findings {

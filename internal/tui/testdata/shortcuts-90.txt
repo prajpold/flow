@@ -1,0 +1,30 @@
+  Shortcuts
+
+
+  j k       down, up                  a         approve plan, accept code
+  gg G      first, last               i enter   add or change note
+  ^d ^u     half a page               dd        delete note
+  l enter   open                      s         send back
+  h esc     back                      J K       next, previous file
+  o         new task                  r         retry
+  q         back or quit              x         interrupt
+  ?         shortcuts                 L         log
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+   esc  back
+
+  ~/worktrees/reset/aml-service                   waiting 3  running 1  queued 1  done 1
