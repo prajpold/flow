@@ -464,7 +464,7 @@ func TestLockAndCancel(t *testing.T) {
 	defer signal.Stop(sig)
 	w.onPlan = func(context.Context) (string, error) {
 		var l *state.LockedError
-		err := w.engine().Reset(context.Background())
+		err := w.engine().Reset(context.Background(), false)
 		if !errors.As(err, &l) || l.PID != os.Getpid() || ExitCode(err) != 3 {
 			t.Errorf("druga komenda: %v", err)
 		}
@@ -641,7 +641,7 @@ func TestResetKeepsCodeAndArchives(t *testing.T) {
 	w, e := newWorld(t)
 	w.reviewed(e)
 	head := w.head[branch]
-	must(t, e.Reset(t.Context()))
+	must(t, e.Reset(t.Context(), false))
 	w.wantPhase(e, state.Idle)
 	if w.head[branch] != head || w.work != "impl-2" {
 		t.Fatal("reset zmienił kod")
@@ -650,6 +650,34 @@ func TestResetKeepsCodeAndArchives(t *testing.T) {
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("archiwum: %v %v", entries, err)
 	}
+}
+
+func TestResetSavesPendingCommits(t *testing.T) {
+	setup := func(t *testing.T) (*world, *Engine) {
+		w, e := newWorld(t)
+		w.planned(e)
+		w.importErr = errors.New("odrzucone")
+		w.wantBlocked(e, e.Approve(t.Context()), state.GitImportFailed)
+		return w, e
+	}
+	t.Run("przenosi", func(t *testing.T) {
+		w, e := setup(t)
+		w.importErr = nil
+		must(t, e.Reset(t.Context(), false))
+		w.wantPhase(e, state.Idle)
+		if w.trees[w.head[branch]] != "impl-2" {
+			t.Fatal("commity agenta zginęły")
+		}
+	})
+	t.Run("odmawia bez zgody", func(t *testing.T) {
+		w, e := setup(t)
+		wantCode(t, e.Reset(t.Context(), false), 2)
+		if st := w.wantPhase(e, state.Blocked); !st.ImportPending {
+			t.Fatal("zniknęła informacja o commitach")
+		}
+		must(t, e.Reset(t.Context(), true))
+		w.wantPhase(e, state.Idle)
+	})
 }
 
 func TestReviewRequest(t *testing.T) {

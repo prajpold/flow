@@ -441,9 +441,24 @@ func (e *Engine) ResetLoops(ctx context.Context) error {
 	})
 }
 
-// Reset archiwizuje artefakty i wraca do IDLE. Kodu i commitów nie zmienia.
-func (e *Engine) Reset(ctx context.Context) error {
+// Reset archiwizuje artefakty i wraca do IDLE. Kodu nie zmienia. Najpierw
+// przenosi na hosta zaległe commity agenta, a gdy się nie da, odmawia.
+// force pomija przeniesienie i porzuca te commity, więc wymaga wyraźnej zgody
+// człowieka.
+func (e *Engine) Reset(ctx context.Context, force bool) error {
 	return e.withTask(ctx, state.ActReset, func(s *session) error {
+		if s.st.ImportPending && !force {
+			err := s.up(ctx)
+			if err == nil {
+				err = s.importCommits(ctx)
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err != nil {
+				return usage("agent zostawił commity, których nie udało się przenieść (%v); flow reset --force je porzuci", err)
+			}
+		}
 		return s.task.Archive(time.Now())
 	})
 }
