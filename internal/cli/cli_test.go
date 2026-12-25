@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -333,18 +332,8 @@ func TestLogin(t *testing.T) {
 	h.contains(&h.stdout, "ma pierwszeństwo")
 }
 
-func TestMissingModules(t *testing.T) {
+func TestTUINotBuilt(t *testing.T) {
 	h := newHost(t)
-	h.env.Missing = errMissing
-	h.env.Engine = func(context.Context) (*engine.Engine, error) {
-		return nil, errors.New("silnik nie powinien ruszyć")
-	}
-	for _, args := range [][]string{
-		{"plan", "x"}, {"approve"}, {"verify"}, {"rework", "x"}, {"resume"},
-	} {
-		h.want(1, "tak\n", args...)
-		h.contains(&h.stderr, "czeka na moduł")
-	}
 	h.want(1, "", "tui")
 	h.contains(&h.stderr, "następnym etapie")
 }

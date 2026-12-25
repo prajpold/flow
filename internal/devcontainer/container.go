@@ -306,39 +306,55 @@ func checkClaude(version string) error {
 // runScript zapisuje PID grupy, zanim ruszy komenda. Plik .cancel zostawia
 // Alive, gdy sprawdza komendę, która jeszcze nie zdążyła wystartować.
 const runScript = `
-f=/tmp/flow-$1
+f=/tmp/flow-$1; shift
 exec setsid -w sh -c '
-echo $$ >"$1.pid"
-[ ! -e "$1.cancel" ] || exit 130
-sh -c "$2"
+f=$1 script=$2; shift 2
+echo $$ >"$f.pid"
+[ ! -e "$f.cancel" ] || exit 130
+sh -c "$script" flow "$@"
 c=$?
-echo $c >"$1.exit"
-exit $c' flow "$f" "$2" </dev/null 2>&1
+echo $c >"$f.exit"
+exit $c' flow "$f" "$@"
 `
 
-func (c *Container) RunTests(ctx context.Context, runID, cmd string, out io.Writer) (int, error) {
+// Exec uruchamia skrypt sh w osobnej grupie procesów i zwraca jego kod
+// wyjścia. Błąd oznacza, że kodu nie udało się poznać. Treść stderr trafia
+// tylko do errOut, bo może zawierać sekret.
+func (c *Container) Exec(ctx context.Context, runID, script string, args []string, in io.Reader, out, errOut io.Writer) (int, error) {
 	if err := validRunID(runID); err != nil {
 		return 0, err
 	}
-	runErr := c.script(ctx, nil, out, runScript, runID, cmd)
+	runErr := c.sh(ctx, in, out, errOut, runScript, append([]string{runID, script}, args...)...)
 	if ctx.Err() != nil {
 		return 0, ctx.Err()
 	}
-	// Kod wyjścia devcontainer exec nie rozróżnia nieudanych testów od
+	// Kod wyjścia devcontainer exec nie rozróżnia nieudanej komendy od
 	// kontenera, który zniknął, więc prawdziwy kod jest w pliku.
 	var text bytes.Buffer
 	err := c.script(ctx, nil, &text, `f=/tmp/flow-$1; cat "$f.exit" && rm -f "$f.exit" "$f.pid"`, runID)
 	if err != nil {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
 		if runErr == nil {
 			runErr = err
 		}
-		return 0, fmt.Errorf("%w: nie wiadomo, jak skończyły się testy: %v", engine.ErrContainer, runErr)
+		return 0, fmt.Errorf("%w: nie wiadomo, jak skończyła się komenda: %v", engine.ErrContainer, runErr)
 	}
 	code, err := strconv.Atoi(strings.TrimSpace(text.String()))
 	if err != nil {
-		return 0, fmt.Errorf("%w: zły kod wyjścia testów: %.40q", engine.ErrContainer, text.String())
+		return 0, fmt.Errorf("%w: zły kod wyjścia komendy: %.40q", engine.ErrContainer, text.String())
 	}
 	return code, nil
+}
+
+func (c *Container) RunTests(ctx context.Context, runID, cmd string, out io.Writer) (int, error) {
+	errOut := &tail{max: 2 << 10}
+	code, err := c.Exec(ctx, runID, `exec sh -c "$1" </dev/null 2>&1`, []string{cmd}, nil, out, errOut)
+	if errors.Is(err, engine.ErrContainer) && errOut.String() != "" {
+		err = fmt.Errorf("%w: %s", err, errOut)
+	}
+	return code, err
 }
 
 const groupScript = shellHelpers + `
@@ -432,8 +448,11 @@ func (c *Container) command(ctx context.Context, name string, args ...string) pr
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = c.Home
 	for _, kv := range os.Environ() {
-		// Token trafia do kontenera tylko przez stdin fazy Claude'a.
-		if !strings.HasPrefix(kv, "CLAUDE_CODE_OAUTH_TOKEN=") {
+		// Sekret trafia do kontenera tylko przez stdin fazy Claude'a. Bez tego
+		// ${localEnv:...} w devcontainer.json wpisałoby go do docker inspect.
+		switch name, _, _ := strings.Cut(kv, "="); name {
+		case "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN":
+		default:
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}
@@ -463,8 +482,7 @@ if [ -d .git ]; then linked=0 gd=$PWD/.git; else linked=1 gd=` + linkedGit + `; 
 // script uruchamia skrypt sh w katalogu projektu w kontenerze.
 func (c *Container) script(ctx context.Context, in io.Reader, out io.Writer, script string, args ...string) error {
 	errOut := &tail{max: 8 << 10}
-	argv := append(append(c.args("exec"), "sh", "-c", script, "flow"), args...)
-	err := c.command(ctx, "devcontainer", argv...).run(in, out, errOut)
+	err := c.sh(ctx, in, out, errOut, script, args...)
 	if err == nil {
 		return nil
 	}
@@ -478,6 +496,11 @@ func (c *Container) script(ctx context.Context, in io.Reader, out io.Writer, scr
 		}
 	}
 	return fmt.Errorf("%w: %w: %s", engine.ErrContainer, err, errOut)
+}
+
+func (c *Container) sh(ctx context.Context, in io.Reader, out, errOut io.Writer, script string, args ...string) error {
+	argv := append(append(c.args("exec"), "sh", "-c", script, "flow"), args...)
+	return c.command(ctx, "devcontainer", argv...).run(in, out, errOut)
 }
 
 // tail pamięta koniec tekstu, na przykład długiego logu.

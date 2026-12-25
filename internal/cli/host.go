@@ -10,6 +10,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/prajpold/flow/internal/auth"
+	"github.com/prajpold/flow/internal/claude"
 	"github.com/prajpold/flow/internal/config"
 	"github.com/prajpold/flow/internal/devcontainer"
 	"github.com/prajpold/flow/internal/engine"
@@ -17,9 +18,6 @@ import (
 	"github.com/prajpold/flow/internal/state"
 	"github.com/prajpold/flow/internal/trust"
 )
-
-// errMissing znika, gdy powstanie moduł Claude'a.
-var errMissing = errors.New("ta komenda czeka na moduł Claude'a, którego flow jeszcze nie ma; stan zadania się nie zmienił")
 
 // Main uruchamia flow na prawdziwym hoście.
 func Main() int {
@@ -37,7 +35,6 @@ func Main() int {
 		ReadToken:   readToken,
 		Tokens:      tokens,
 		Config:      loadConfig,
-		Missing:     errMissing,
 		Engine: func(ctx context.Context) (*engine.Engine, error) {
 			return hostEngine(ctx, home, loadConfig, tokens)
 		},
@@ -78,7 +75,8 @@ func hostEngine(ctx context.Context, home string, loadConfig func() (config.User
 		Store:     state.Store{Root: stateDir},
 		Workspace: repo.Root, GitDir: repo.GitDir, Timeouts: user.Timeouts,
 		Container: box, AgentRepo: devcontainer.AgentRepo{Box: box}, Repo: repo,
-		Claude: missing{}, Trust: approved, Auth: provider,
+		Claude: &claude.Claude{Box: box, Auth: provider, ExtraArgs: user.ClaudeExtraArgs},
+		Trust:  approved, Auth: provider,
 	}, nil
 }
 
@@ -91,15 +89,4 @@ func (a *app) gitDiff(ctx context.Context, e *engine.Engine, base string) error 
 		cmd.Stdout = a.logs
 	}
 	return a.runCmd(ctx, cmd)
-}
-
-// missing zastępuje moduł Claude'a. Komendy, które go potrzebują, odmawiają
-// wcześniej (app.ready).
-type missing struct{}
-
-func (missing) Plan(context.Context, engine.PlanRequest) (string, error) { return "", errMissing }
-func (missing) Implement(context.Context, engine.ImplementRequest) error { return errMissing }
-func (missing) Fix(context.Context, engine.FixRequest) error             { return errMissing }
-func (missing) Review(context.Context, engine.ReviewRequest) (engine.Review, error) {
-	return engine.Review{}, errMissing
 }

@@ -158,6 +158,27 @@ func TestRunTests(t *testing.T) {
 	}
 }
 
+func TestExec(t *testing.T) {
+	l := newLab(t, false)
+	l.up()
+	var out, errOut bytes.Buffer
+	run := func(id, script string, args ...string) (int, error) {
+		out.Reset()
+		errOut.Reset()
+		return l.c.Exec(t.Context(), id, script, args, strings.NewReader("linia\nreszta\x00\xff"), &out, &errOut)
+	}
+	code, err := run("RUN1", `read -r a; echo "$a|$1|$2" >&2; cat; exit 5`, "x y", "$(z)'")
+	if code != 5 || err != nil || out.String() != "reszta\x00\xff" || errOut.String() != "linia|x y|$(z)'\n" {
+		t.Fatalf("%d, %v, %q, %q", code, err, &out, &errOut)
+	}
+	// Kontener znika w trakcie: kod wyjścia jest nieznany, a stderr nie
+	// trafia do błędu, bo mógłby zawierać token.
+	code, err = run("RUN2", `echo tajne >&2; rm "$FAKE_BOX/running"`)
+	if !errors.Is(err, engine.ErrContainer) || strings.Contains(err.Error(), "tajne") {
+		t.Fatal(code, err)
+	}
+}
+
 func TestSignals(t *testing.T) {
 	l := newLab(t, false)
 	l.up()
@@ -257,6 +278,8 @@ func TestUnsafeConfig(t *testing.T) {
 	l := newLab(t, false)
 	os.MkdirAll(filepath.Join(l.c.Home, ".colima"), 0o700)
 	os.Symlink(l.c.Home, filepath.Join(l.c.Home, "projekt-link"))
+	os.Symlink(l.c.Repo.Root, filepath.Join(l.c.Home, "ws-link"))
+	write(t, l.c.Repo.Root, ".devcontainer/c.yml", "services: {app: {image: x}}\n")
 	for _, cfg := range []string{
 		`{"privileged":true}`,
 		`{"runArgs":["--privileged"]}`,
@@ -267,6 +290,21 @@ func TestUnsafeConfig(t *testing.T) {
 		`{"mounts":["source=${localEnv:HOME}/.colima,target=/s,type=bind"]}`,
 		`{"mounts":["type=bind,src=${localEnv:HOME}/projekt-link,target=/h"]}`,
 		`{"workspaceMount":"source=${localWorkspaceFolder}/..,target=/w,type=bind"}`,
+		`{"initializeCommand":"touch wynik"}`,
+		`{"initializeCommand":{"a":["touch","wynik"]}}`,
+		`{"dockerComposeFile":"c.yml","service":"app"}`,
+		`{"dockerComposeFile":["c.yml"],"service":"app"}`,
+		`{"mounts":["source=${localWorkspaceFolder}/cache,target=/c,type=bind"]}`,
+		`{"mounts":[{"source":"${localWorkspaceFolder}/cache","target":"/c","type":"bind"}]}`,
+		`{"mounts":["type=bind,source=cache,target=/c"]}`,
+		`{"mounts":["type=bind,source=${localEnv:HOME}/${localWorkspaceFolderBasename}/cache,target=/c"]}`,
+		`{"mounts":["type=bind,source=${localEnv:FLOW_NIE_MA:/}/etc/..,target=/c"]}`,
+		`{"mounts":["type=bind,source=${localEnv:HOME}/ws-link/cache,target=/c"]}`,
+		`{"workspaceMount":"source=${localWorkspaceFolder}/src,target=/w,type=bind"}`,
+		`{"runArgs":["-v","./cache:/c"]}`,
+		`{"runArgs":["-v${localWorkspaceFolder}/cache:/c"]}`,
+		`{"runArgs":["--volume=${localWorkspaceFolder}/cache:/c:ro"]}`,
+		`{"runArgs":["--mount","type=bind,source=${localWorkspaceFolder}/cache,target=/c"]}`,
 	} {
 		l.config(cfg)
 		l.c.AllowUnsafe = false
@@ -277,8 +315,22 @@ func TestUnsafeConfig(t *testing.T) {
 			t.Fatalf("%s: kontener wystartował", cfg)
 		}
 	}
-	l.config(`{"mounts":["source=${localEnv:HOME}/.m2,target=/m,type=bind","source=cache,target=/c,type=volume"],"runArgs":["--privileged=false"]}`)
+	l.config(`{"mounts":["source=${localEnv:HOME}/.m2,target=/m,type=bind","source=cache,target=/c,type=volume"],"workspaceMount":"source=${localWorkspaceFolder},target=/w,type=bind","runArgs":["--privileged=false","-v","cache:/d"]}`)
 	l.up()
+
+	// Świadomy wyjątek włącza wszystko naraz.
+	l.c.AllowUnsafe = true
+	for _, cfg := range []string{
+		`{"initializeCommand":"true"}`, `{"dockerComposeFile":"c.yml","service":"app"}`,
+		`{"mounts":["source=${localWorkspaceFolder}/cache,target=/c,type=bind"]}`,
+	} {
+		l.config(cfg)
+		files, err := l.c.Trust.Approved()
+		must(t, err)
+		if _, err := l.c.override(files); err != nil {
+			t.Fatalf("%s: %v", cfg, err)
+		}
+	}
 }
 
 // Compose i features widać dopiero po starcie.
@@ -290,9 +342,10 @@ func TestUnsafeAfterStart(t *testing.T) {
 	}
 	home := l.c.Home
 	allowed := map[string]string{
-		"privileged":   info(`"HostConfig":{"Privileged":true}`),
-		"gniazdo":      bind("/var/run/docker.sock", "/var/run/docker.sock"),
-		"katalog domu": bind("/host_mnt"+home, "/home"),
+		"privileged":     info(`"HostConfig":{"Privileged":true}`),
+		"gniazdo":        bind("/var/run/docker.sock", "/var/run/docker.sock"),
+		"katalog domu":   bind("/host_mnt"+home, "/home"),
+		"część projektu": bind(home+"/projekt/cache", "/c"),
 	}
 	never := map[string]string{
 		"stan flow":         bind(home+"/.local/state/flow", "/s"),
@@ -378,7 +431,9 @@ func TestAgentDirCannotEscape(t *testing.T) {
 
 func TestEnvironment(t *testing.T) {
 	l := newLab(t, false)
-	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "tajny")
+	for _, name := range []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} {
+		t.Setenv(name, "tajny")
+	}
 	l.up()
 	env, _ := os.ReadFile(filepath.Join(l.box, "env"))
 	l.contains(string(env), "DOCKER_HOST=unix://")

@@ -48,7 +48,6 @@ func project(t *testing.T) (h *host, dir string, run func(args ...string)) {
 	t.Chdir(dir)
 	h = newHost(t)
 	home := os.Getenv("HOME")
-	h.env.Missing = errMissing
 	h.env.Engine = func(ctx context.Context) (*engine.Engine, error) {
 		return hostEngine(ctx, home, h.env.Config, h)
 	}
@@ -72,7 +71,8 @@ func TestHostStateCommands(t *testing.T) {
 	h.want(0, "", "status")
 	h.contains(&h.stdout, "[BLOCKED max_loops] feat/x")
 	h.want(0, "", "reset-loops")
-	h.want(1, "", "resume")
+	h.want(2, "", "resume")
+	h.contains(&h.stderr, "flow trust")
 	h.wantPhase(state.Blocked)
 	h.want(0, "", "reset")
 	h.wantPhase(state.Idle)

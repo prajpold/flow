@@ -60,7 +60,7 @@ func (h *host) engine() *engine.Engine {
 	return &engine.Engine{
 		Store: state.Store{Root: h.root}, Workspace: h.ws, GitDir: filepath.Join(h.ws, ".git"),
 		Timeouts:  h.user.Timeouts,
-		Container: box{h}, AgentRepo: box{h}, Repo: repo{h}, Claude: claude{h}, Trust: box{h}, Auth: box{h},
+		Container: box{h}, AgentRepo: box{h}, Repo: repo{h}, Claude: fakeClaude{h}, Trust: box{h}, Auth: box{h},
 	}
 }
 
@@ -163,23 +163,23 @@ func (r repo) Merge(context.Context, string, string, string, string) (string, er
 	return r.h.main, nil
 }
 
-type claude struct{ h *host }
+type fakeClaude struct{ h *host }
 
-func (c claude) Plan(ctx context.Context, r engine.PlanRequest) (string, error) {
+func (c fakeClaude) Plan(ctx context.Context, r engine.PlanRequest) (string, error) {
 	fmt.Fprint(r.Log, c.h.log)
 	if c.h.onPlan != nil {
 		return "", c.h.onPlan(ctx)
 	}
 	return "# Plan\x1b]0;podmieniony tytuł\x07 zadania", nil
 }
-func (c claude) Implement(context.Context, engine.ImplementRequest) error {
+func (c fakeClaude) Implement(context.Context, engine.ImplementRequest) error {
 	c.h.head = "c1"
 	return nil
 }
-func (c claude) Fix(context.Context, engine.FixRequest) error {
+func (c fakeClaude) Fix(context.Context, engine.FixRequest) error {
 	c.h.head += "+fix"
 	return nil
 }
-func (c claude) Review(context.Context, engine.ReviewRequest) (engine.Review, error) {
+func (c fakeClaude) Review(context.Context, engine.ReviewRequest) (engine.Review, error) {
 	return engine.Review{Verdict: c.h.verdict, Summary: "podsumowanie"}, nil
 }

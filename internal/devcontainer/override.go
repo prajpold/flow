@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -86,8 +87,14 @@ func safeDirectory(env map[string]any) error {
 const allowHint = "; jeśli to świadoma decyzja, ustaw allow_unsafe_container w ~/.config/flow/config.json"
 
 // safeConfig odmawia przed startem, gdy zagrożenie widać w devcontainer.json.
-// Resztę, na przykład Compose i features, sprawdza safe po starcie.
+// Resztę, na przykład features i metadane obrazu, sprawdza safe po starcie.
 func (c *Container) safeConfig(cfg map[string]any) error {
+	if cfg["initializeCommand"] != nil {
+		return errors.New("initializeCommand działa na Twoim komputerze, poza kontenerem, a skrypty, które uruchamia, może zmienić agent" + allowHint)
+	}
+	if cfg["dockerComposeFile"] != nil {
+		return errors.New("Docker Compose nie jest jeszcze wspierany bezpiecznie: include, extends i .env mogą wskazywać pliki, których flow trust nie pilnuje" + allowHint)
+	}
 	if cfg["privileged"] == true {
 		return errors.New("kontener ma opcję privileged" + allowHint)
 	}
@@ -98,8 +105,15 @@ func (c *Container) safeConfig(cfg map[string]any) error {
 			sources = append(sources, mountSource(v))
 		case map[string]any:
 			s, _ := v["source"].(string)
+			if v["type"] == "bind" {
+				s = bindPath(s)
+			}
 			sources = append(sources, s)
 		}
+	}
+	volume := func(v string) {
+		src, _, _ := strings.Cut(c.expand(v), ":")
+		sources = append(sources, src)
 	}
 	mount(cfg["workspaceMount"])
 	mounts, _ := cfg["mounts"].([]any)
@@ -118,35 +132,112 @@ func (c *Container) safeConfig(cfg map[string]any) error {
 			if !joined || value != "false" {
 				return errors.New("kontener ma opcję --privileged" + allowHint)
 			}
+			continue
 		case "--mount":
 			mount(value)
+			continue
 		case "-v", "--volume":
-			src, _, _ := strings.Cut(value, ":")
-			sources = append(sources, src)
+			volume(value)
+			continue
+		}
+		// Krótka opcja może mieć wartość bez odstępu: -v/a:/b.
+		if v, ok := strings.CutPrefix(arg, "-v"); ok {
+			volume(v)
 		}
 	}
 	for _, src := range sources {
-		src = os.Expand(src, func(name string) string {
-			switch kind, v, _ := strings.Cut(name, ":"); {
-			case kind == "localEnv" || kind == "env":
-				v, _, _ = strings.Cut(v, ":")
-				return os.Getenv(v)
-			case name == "localWorkspaceFolder":
-				return c.Repo.Root
+		for _, path := range c.hostPaths(c.expand(src)) {
+			why := c.danger(path)
+			if why == "" {
+				why = c.insideWorkspace(path)
 			}
-			return ""
-		})
-		if why := c.danger(src); why != "" {
-			return errors.New(why + allowHint)
+			if why != "" {
+				return errors.New(why + allowHint)
+			}
 		}
 	}
 	return nil
 }
 
+var variable = regexp.MustCompile(`\$\{([^}]*)\}`)
+
+// expand podstawia zmienne devcontainer.json, które mogą być w ścieżce hosta.
+func (c *Container) expand(s string) string {
+	return variable.ReplaceAllStringFunc(s, func(m string) string {
+		name := m[2 : len(m)-1]
+		switch kind, v, _ := strings.Cut(name, ":"); {
+		case kind == "localEnv" || kind == "env":
+			v, fallback, _ := strings.Cut(v, ":")
+			if value, ok := os.LookupEnv(v); ok {
+				return value
+			}
+			return fallback
+		case name == "localWorkspaceFolder":
+			return c.Repo.Root
+		case name == "localWorkspaceFolderBasename":
+			return filepath.Base(c.Repo.Root)
+		}
+		return ""
+	})
+}
+
+// hostPaths zamienia źródło na ścieżki bezwzględne. Docker liczy względne od
+// katalogu, w którym działa, a człowiek zwykle od projektu, więc sprawdzamy oba.
+func (c *Container) hostPaths(source string) []string {
+	switch {
+	case filepath.IsAbs(source):
+		return []string{source}
+	case strings.Contains(source, "/"), strings.HasPrefix(source, "."):
+		return []string{filepath.Join(c.Repo.Root, source), filepath.Join(c.Home, source)}
+	}
+	return nil // nazwa wolumenu
+}
+
+// bindPath odróżnia względną ścieżkę od nazwy wolumenu.
+func bindPath(source string) string {
+	if source == "" || filepath.IsAbs(source) || strings.HasPrefix(source, "$") {
+		return source
+	}
+	return "./" + source
+}
+
 func mountSource(mount string) string {
+	source, bind := "", false
 	for _, part := range strings.Split(mount, ",") {
-		if k, v, _ := strings.Cut(part, "="); k == "source" || k == "src" {
-			return v
+		k, v, _ := strings.Cut(part, "=")
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "source", "src":
+			source = v
+		case "type":
+			bind = v == "bind"
+		}
+	}
+	if bind {
+		return bindPath(source)
+	}
+	return source
+}
+
+// insideWorkspace odrzuca montowanie części projektu. Agent może podmienić
+// taki katalog na dowiązanie do dowolnego miejsca na hoście, a Docker
+// zamontuje jego cel.
+func (c *Container) insideWorkspace(source string) string {
+	root, err := os.Stat(c.Repo.Root)
+	if err != nil {
+		return "nie można sprawdzić katalogu projektu: " + err.Error()
+	}
+	for _, src := range realPaths(source) {
+		if src == c.Repo.Root {
+			continue
+		}
+		inside := contains(c.Repo.Root, src)
+		// Porównanie plików wykrywa inną wielkość liter i dowiązania w ścieżce.
+		for dir := filepath.Dir(src); !inside && dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+			info, err := os.Stat(dir)
+			inside = err == nil && os.SameFile(info, root)
+		}
+		if inside {
+			return "kontener montuje osobno część katalogu projektu (" + source + "), którą agent może podmienić na dowiązanie do innego miejsca na Twoim komputerze"
 		}
 	}
 	return ""
@@ -154,9 +245,6 @@ func mountSource(mount string) string {
 
 // danger rozpoznaje montowanie, które oddaje agentowi hosta.
 func (c *Container) danger(source string) string {
-	if !filepath.IsAbs(source) {
-		return "" // wolumen
-	}
 	for _, src := range realPaths(source) {
 		if contains(src, c.Home) {
 			return "kontener ma dostęp do całego katalogu domowego (" + source + ")"
@@ -273,7 +361,14 @@ func (c *Container) safe(ctx context.Context, res upResult) error {
 			if why := c.forbidden(m.Source, m.Destination, res.WorkspaceFolder); why != "" {
 				return errors.New(why)
 			}
-			if why := c.danger(m.Source); why != "" && !c.AllowUnsafe {
+			if c.AllowUnsafe {
+				continue
+			}
+			why := c.danger(m.Source)
+			if why == "" && m.Source != c.agentGit() && m.Source != c.gitFile() {
+				why = c.insideWorkspace(m.Source)
+			}
+			if why != "" {
 				return errors.New(why + allowHint)
 			}
 		}

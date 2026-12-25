@@ -77,19 +77,8 @@ func (a *app) notBuilt(name string) func(context.Context, []string) error {
 	}
 }
 
-// ready odmawia przed jakąkolwiek zmianą stanu, gdy brakuje modułów.
-func (a *app) ready(name string) error {
-	if a.Missing != nil {
-		return fmt.Errorf("%s: %w", name, a.Missing)
-	}
-	return nil
-}
-
 // work prowadzi komendę, w której pracuje agent, i pokazuje wynik.
 func (a *app) work(ctx context.Context, name string, fn func(*engine.Engine) error) error {
-	if err := a.ready(name); err != nil {
-		return err
-	}
 	e, err := a.Engine(ctx)
 	if err != nil {
 		return err
@@ -453,7 +442,7 @@ func (a *app) trust(ctx context.Context, _ []string) error {
 		}
 	}
 	if now.HasInitializeCommand() {
-		fmt.Fprintln(a.out, "Uwaga: initializeCommand działa na Twoim komputerze, poza kontenerem, przy każdym jego starcie. Skryptów spoza .devcontainer, które uruchamia, flow nie pilnuje, a agent może je zmienić.")
+		fmt.Fprintln(a.out, "Uwaga: initializeCommand działa na Twoim komputerze, poza kontenerem, przy każdym jego starcie. Skryptów spoza .devcontainer, które uruchamia, flow nie pilnuje, a agent może je zmienić. Dlatego flow up odmówi, dopóki nie ustawisz allow_unsafe_container w ~/.config/flow/config.json.")
 	}
 	if err := a.confirm(ctx, "Zatwierdzić tę konfigurację dla "+e.Workspace+"?"); err != nil {
 		return err
