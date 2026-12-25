@@ -127,7 +127,7 @@ func TestTestCommandMissingInSecondRepo(t *testing.T) {
 	panel.testCode = []int{127}
 	w.planned(e)
 	err := e.Approve(t.Context())
-	if st := w.wantBlocked(e, err, state.TestCmdError); !strings.HasPrefix(st.Blocked.Message, "panel: ") {
+	if st := w.wantBlocked(e, err, state.TestCmdError); !strings.HasPrefix(st.Blocked.Message, "panel: ") || !strings.Contains(st.Blocked.Message, "container_features") {
 		t.Fatal(st.Blocked.Message)
 	}
 }
@@ -224,5 +224,37 @@ func TestMissingDirectoryIsAUsageError(t *testing.T) {
 	}
 	if err := e.Clean(t.Context()); err != nil || !w.removed || !w.agentGone {
 		t.Fatal(err, w.removed, w.agentGone)
+	}
+}
+
+func TestPlanningNeedsCleanDirectories(t *testing.T) {
+	w, panel, e := twoRepos(t)
+	w.planned(e)
+	refused := func(run func() error, p state.Phase) {
+		t.Helper()
+		before, clean := w.state(e), panel.work
+		panel.work = "dirty"
+		wantCode(t, run(), 2)
+		if after := w.wantPhase(e, p); !after.UpdatedAt.Equal(before.UpdatedAt) {
+			t.Fatal("a refusal changed the state")
+		}
+		panel.work = clean
+	}
+	refused(func() error { return e.Approve(t.Context()) }, state.PlanReview)
+	refused(func() error { return e.Plan(t.Context(), "again") }, state.PlanReview)
+	w.onPlan = func(context.Context) (string, error) { return "", nil }
+	w.wantBlocked(e, e.Plan(t.Context(), "again"), state.PlanMissing)
+	refused(func() error { return e.Resume(t.Context()) }, state.Blocked)
+
+	w.onPlan = nil
+	if err := e.Resume(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	w.onImplement = func(context.Context) error { return &ClaudeFailure{Reason: state.ClaudeError, Message: "x"} }
+	w.wantBlocked(e, e.Approve(t.Context()), state.ClaudeError)
+	panel.work = "half done"
+	w.onImplement = nil
+	if err := e.Resume(t.Context()); ExitCode(err) == 2 {
+		t.Fatal("implementation needs a clean directory:", err)
 	}
 }

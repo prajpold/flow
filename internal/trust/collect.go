@@ -15,6 +15,8 @@ import (
 
 const (
 	repoConfig = ".flow/config.json"
+	rootLock   = ".devcontainer-lock.json"
+	dirLock    = ".devcontainer/devcontainer-lock.json"
 	maxFiles   = 2000
 	maxBytes   = 10 << 20
 )
@@ -62,7 +64,7 @@ func collect(workspace string) (Snapshot, error) {
 
 func gather(from source) (Snapshot, error) {
 	c := &collector{source: from, files: Snapshot{}}
-	for _, name := range []string{repoConfig, ".devcontainer.json"} {
+	for _, name := range []string{repoConfig, ".devcontainer.json", rootLock} {
 		if err := c.add(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}

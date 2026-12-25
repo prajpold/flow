@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -135,6 +136,8 @@ type Repo struct {
 	BaseBranch           string   `json:"base_branch,omitempty"`
 	CriticalPathPatterns []string `json:"critical_path_patterns"`
 	CopyFiles            []string `json:"copy_files,omitempty"`
+
+	ContainerFeatures map[string]any `json:"container_features,omitempty"`
 }
 
 func ParseRepo(data []byte) (Repo, error) {
@@ -166,8 +169,17 @@ func ParseRepo(data []byte) (Repo, error) {
 			return Repo{}, fmt.Errorf("copy_files must contain paths of files inside the repository, got %q", f)
 		}
 	}
+	for name := range r.ContainerFeatures {
+		if !RegistryFeature(name) {
+			return Repo{}, fmt.Errorf("container_features accepts only Features from a registry, for example ghcr.io/devcontainers/features/node:1, got %q", name)
+		}
+	}
 	return r, nil
 }
+
+var registryFeature = regexp.MustCompile(`^[a-z0-9-]+(\.[a-z0-9-]+)+(:[0-9]+)?(/[a-z0-9._-]+)+(:[A-Za-z0-9._-]+|@sha256:[0-9a-f]{64})?$`)
+
+func RegistryFeature(name string) bool { return registryFeature.MatchString(name) }
 
 func decodeStrict(data []byte, v any) error {
 	dec := json.NewDecoder(bytes.NewReader(data))

@@ -35,11 +35,15 @@ case "$*" in
 		result ',"structured_output":{"verdict":"FAIL","summary":"no fix","findings":[{"severity":"blocking","file":"file","line":2,"message":"add the fix"}]}'
 	fi ;;
 *)
-	if grep -q '^Fix the changes' >/dev/null; then echo fix >>file; else echo change >>file; fi
-	git commit -qam "agent work" || exit 1
+	if grep -q '^Fix the changes' >/dev/null; then line=fix; else line=change; fi
+	for d in ../*/; do
+		(cd "$d" && echo $line >>file && git commit -qam "agent work") || exit 1
+	done
 	result ;;
 esac
 `
+
+const e2eDockerfile = "FROM mcr.microsoft.com/devcontainers/base:ubuntu-24.04\nCOPY claude /usr/local/bin/claude\nRUN chmod 755 /usr/local/bin/claude\n"
 
 func TestE2E(t *testing.T) {
 	if os.Getenv("FLOW_E2E") != "1" {
@@ -77,7 +81,7 @@ func TestE2E(t *testing.T) {
 	write(".flow/config.json", `{"test_cmd":"grep change file","base_branch":"main"}`)
 	write(".devcontainer/devcontainer.json", `{"build":{"dockerfile":"Dockerfile"},"remoteUser":"vscode"}`)
 	write(".devcontainer/claude", e2eClaude)
-	write(".devcontainer/Dockerfile", "FROM mcr.microsoft.com/devcontainers/base:ubuntu-24.04\nCOPY claude /usr/local/bin/claude\nRUN chmod 755 /usr/local/bin/claude\n")
+	write(".devcontainer/Dockerfile", e2eDockerfile)
 	output("git", "init", "-q", "-b", "main")
 	for k, v := range map[string]string{"user.name": "Test", "user.email": "test@example.com", "commit.gpgsign": "false"} {
 		output("git", "config", k, v)
@@ -149,5 +153,109 @@ func TestE2E(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestE2ETwoRepos(t *testing.T) {
+	if os.Getenv("FLOW_E2E") != "1" {
+		t.Skip("set FLOW_E2E=1")
+	}
+	realHome, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, err := os.MkdirTemp(realHome, ".flow-e2e-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(home) })
+	output := func(dir, name string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command(name, args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s %v: %v\n%s", name, args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	prefix := strings.ToLower(strings.TrimPrefix(filepath.Base(home), "."))
+	repo := func(name string, files map[string]string) string {
+		t.Helper()
+		dir := filepath.Join(home, prefix+"-"+name)
+		for name, text := range files {
+			path := filepath.Join(dir, name)
+			os.MkdirAll(filepath.Dir(path), 0o700)
+			if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		output(dir, "git", "init", "-q", "-b", "main")
+		for k, v := range map[string]string{"user.name": "Test", "user.email": "test@example.com", "commit.gpgsign": "false"} {
+			output(dir, "git", "config", k, v)
+		}
+		output(dir, "git", "add", ".")
+		output(dir, "git", "commit", "-q", "-m", "start")
+		return dir
+	}
+	api := repo("api", map[string]string{
+		"file": "start\n", ".flow/config.json": `{"test_cmd":"grep change file"}`,
+		".devcontainer/devcontainer.json": `{"build":{"dockerfile":"Dockerfile"},"remoteUser":"vscode"}`,
+		".devcontainer/claude":            e2eClaude, ".devcontainer/Dockerfile": e2eDockerfile,
+	})
+	web := repo("web", map[string]string{
+		"file": "start\n", ".flow/config.json": `{"test_cmd":"hello && grep change file && test -f ../` + prefix + `-api/file",
+			"container_features":{"ghcr.io/devcontainers/feature-starter/hello:1":{"greeting":"hey"}}}`,
+	})
+
+	t.Chdir(home)
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", e2eToken)
+	h := newHost(t)
+	h.user.WorktreeRoot = filepath.Join(home, "worktrees")
+	real := host.Host{Home: home, Config: h.env.Config, Tokens: h}
+	h.env.Engine, h.env.New, h.env.Trust = real.Engine, real.NewTask, real.Trust
+	h.env.Repos = repos.Index{Root: host.StateDir(home)}
+	containers := func() (out []string) {
+		for _, id := range strings.Fields(output(home, "docker", "ps", "-aq", "--filter", "label=flow.task")) {
+			if strings.HasPrefix(output(home, "docker", "inspect", "-f", `{{index .Config.Labels "devcontainer.local_folder"}}`, id), home+"/") {
+				out = append(out, id)
+			}
+		}
+		return out
+	}
+	t.Cleanup(func() {
+		for _, id := range containers() {
+			exec.Command("docker", "rm", "-f", id).Run()
+		}
+		for _, image := range strings.Fields(output(realHome, "docker", "images", "--format", "{{.Repository}}")) {
+			if strings.HasPrefix(image, "vsc-"+prefix) {
+				exec.Command("docker", "rmi", image).Run()
+			}
+		}
+	})
+
+	h.want(0, "yes\n", "trust", "--repo", api)
+	h.want(0, "yes\n", "trust", "--repo", web)
+	h.contains(&h.stdout, "no version option")
+	h.want(0, "", "plan", "Change both", "--repo", api, "--repo", web)
+	h.contains(&h.stdout, "[PLAN_REVIEW] change-both")
+	h.want(0, "", "approve", "--repo", web)
+	h.contains(&h.stdout, "[HUMAN_REVIEW] change-both")
+	h.want(0, "yes\n", "done", "--repo", web)
+	h.want(0, "yes\n", "merge", "--repo", web, "--task", "")
+	for _, dir := range []string{api, web} {
+		if text := output(dir, "git", "show", "main:file"); text != "start\nchange\nfix" {
+			t.Fatalf("file in %s: %q", dir, text)
+		}
+	}
+	if n := len(containers()); n != 1 {
+		t.Fatalf("%d containers", n)
+	}
+	h.want(0, "", "clean", "--repo", web)
+	if n := len(containers()); n != 0 {
+		t.Fatalf("%d containers after clean", n)
+	}
+	if entries, _ := os.ReadDir(h.user.WorktreeRoot); len(entries) != 0 {
+		t.Fatal(entries)
 	}
 }

@@ -71,10 +71,9 @@ func (h tools) Tools(st state.State, output io.Writer) *engine.Tools {
 		Claude:    &claude.Claude{Box: box, Auth: h.provider, ExtraArgs: h.user.ClaudeExtraArgs},
 	}
 	for i, r := range st.Repos {
-		if i == 0 {
-			box.Trust, box.Hash = h.Trust(r), r.TrustHash
-		}
-		box.Repos = append(box.Repos, devcontainer.Repo{Git: Git(r), Name: r.Name, StateDir: h.Store().RepoDir(r.ID)})
+		box.Repos = append(box.Repos, devcontainer.Repo{
+			Git: Git(r), Name: r.Name, StateDir: h.Store().RepoDir(r.ID), Trust: h.Trust(r), Hash: r.TrustHash,
+		})
 		t.Repos = append(t.Repos, engine.RepoTools{Git: Git(r), Agent: devcontainer.AgentRepo{Box: box, I: i}, Trust: h.Trust(r)})
 	}
 	return t

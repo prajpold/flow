@@ -23,18 +23,39 @@ import (
 const workspaceVar = "${containerWorkspaceFolder}"
 
 func (c *Container) config() (name string, cfg map[string]any, err error) {
-	files, err := c.Trust.Approved(c.Hash)
+	files, err := c.main().approved()
 	if err != nil {
 		return "", nil, err
 	}
-	if files == nil {
-		return "", nil, engine.ErrUntrusted
-	}
 	name, data := files.Devcontainer()
+	if name == "" {
+		return "", nil, trust.ErrNoContainer
+	}
 	if cfg, err = trust.ParseJSONC(data); err != nil {
 		return "", nil, fmt.Errorf("%s: %w", name, err)
 	}
 	return name, cfg, nil
+}
+
+func (r Repo) approved() (trust.Snapshot, error) {
+	files, err := r.Trust.Approved(r.Hash)
+	if err == nil && files == nil {
+		err = engine.ErrUntrusted
+	}
+	return files, err
+}
+
+func (c *Container) features() (map[string]any, error) {
+	var list []trust.Source
+	for _, r := range c.Repos {
+		files, err := r.approved()
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", r.Name, err)
+		}
+		list = append(list, trust.Source{Name: r.Name, Files: files})
+	}
+	merged, _, err := trust.Features(list)
+	return merged, err
 }
 
 func (c *Container) Dirs() ([]string, error) {
@@ -84,6 +105,11 @@ func (c *Container) override() (data []byte, hash string, err error) {
 	dirs, err := c.dirs(cfg)
 	if err != nil {
 		return nil, "", err
+	}
+	if features, err := c.features(); err != nil {
+		return nil, "", err
+	} else if len(features) > 0 {
+		cfg["features"] = features
 	}
 	mounts, ok := cfg["mounts"].([]any)
 	if !ok && cfg["mounts"] != nil {
@@ -167,6 +193,12 @@ func (c *Container) safeConfig(cfg map[string]any) error {
 	}
 	if cfg["privileged"] == true {
 		return errors.New("the container has the privileged option" + allowHint)
+	}
+	caps, _ := cfg["capAdd"].([]any)
+	for _, v := range caps {
+		if why := riskyCap(fmt.Sprint(v)); why != "" {
+			return errors.New(why + allowHint)
+		}
 	}
 	var sources []string
 	mount := func(v any) {
@@ -386,8 +418,52 @@ type containerInfo struct {
 	Config struct{ Labels map[string]string }
 	State  struct{ Running bool }
 
-	HostConfig struct{ Privileged bool }
+	HostConfig hostConfig
 	Mounts     []struct{ Type, Source, Destination string }
+}
+
+type hostConfig struct {
+	Privileged  bool
+	CapAdd      []string
+	Devices     []struct{ PathOnHost string }
+	PidMode     string
+	IpcMode     string
+	UsernsMode  string
+	NetworkMode string
+}
+
+var riskyCaps = map[string]bool{
+	"ALL": true, "SYS_ADMIN": true, "SYS_MODULE": true, "SYS_RAWIO": true,
+	"DAC_READ_SEARCH": true, "BPF": true, "SYS_BOOT": true,
+}
+
+func riskyCap(name string) string {
+	if riskyCaps[strings.TrimPrefix(strings.ToUpper(name), "CAP_")] {
+		return "the container has the capability " + name
+	}
+	return ""
+}
+
+func (h hostConfig) risk() string {
+	if h.Privileged {
+		return "the container runs as privileged"
+	}
+	for _, name := range h.CapAdd {
+		if why := riskyCap(name); why != "" {
+			return why
+		}
+	}
+	if len(h.Devices) > 0 {
+		return "the container has access to the device " + h.Devices[0].PathOnHost
+	}
+	for _, mode := range []struct{ name, value string }{
+		{"processes", h.PidMode}, {"IPC", h.IpcMode}, {"user namespace", h.UsernsMode}, {"network", h.NetworkMode},
+	} {
+		if mode.value == "host" {
+			return "the container shares the " + mode.name + " of the host"
+		}
+	}
+	return ""
 }
 
 func (c *Container) inspect(ctx context.Context, ids ...string) ([]containerInfo, error) {
@@ -425,8 +501,8 @@ func (c *Container) safe(ctx context.Context, res upResult) error {
 	}
 	dirs[0] = res.WorkspaceFolder
 	for _, box := range info {
-		if box.HostConfig.Privileged && !c.AllowUnsafe {
-			return errors.New("the container runs as privileged" + allowHint)
+		if why := box.HostConfig.risk(); why != "" && !c.AllowUnsafe {
+			return errors.New(why + allowHint)
 		}
 		for _, m := range box.Mounts {
 			if m.Type != "bind" {

@@ -104,6 +104,9 @@ func (a *app) plan(ctx context.Context, description, branch string, here bool) e
 			return err
 		}
 		if here || a.task != "" || st.Phase == state.PlanReview || st.Phase == state.Idle && st.Main().Created {
+			if err := a.warnFeatures(st.Repos); err != nil {
+				return err
+			}
 			return a.runWork(ctx, e, run)
 		}
 	}
@@ -125,6 +128,25 @@ func (a *app) plan(ctx context.Context, description, branch string, here bool) e
 		fmt.Fprintf(a.out, "  %s\n", r.Worktree)
 	}
 	return errors.Join(a.runWork(ctx, c.Engine, run), c.Discard(ctx))
+}
+
+func (a *app) warnFeatures(list []state.Repo) error {
+	var sources []trust.Source
+	for _, r := range list {
+		files, err := a.Trust(r).Files()
+		if err != nil {
+			return nil
+		}
+		sources = append(sources, trust.Source{Name: r.Name, Files: files})
+	}
+	_, warnings, err := trust.Features(sources)
+	if err != nil {
+		return &engine.UsageError{Message: err.Error()}
+	}
+	for _, w := range warnings {
+		fmt.Fprintln(a.err, "Note:", w)
+	}
+	return nil
 }
 
 func (a *app) clean(ctx context.Context, _ []string) error {
@@ -614,6 +636,13 @@ func (a *app) trustRepo(ctx context.Context, e *engine.Engine, st state.State, r
 	}
 	if name, _ := now.Devcontainer(); name == "" {
 		fmt.Fprintln(a.out, "Note: there is no devcontainer.json, so this repository can only be added to a task of another one.")
+	}
+	_, notes, err := trust.Features([]trust.Source{{Name: r.Name, Files: now}})
+	if err != nil {
+		return &engine.UsageError{Message: err.Error()}
+	}
+	for _, note := range notes {
+		fmt.Fprintln(a.out, "Note:", note)
 	}
 	if now.HasInitializeCommand() {
 		fmt.Fprintln(a.out, "Note: initializeCommand runs on your computer, outside the container, every time it starts. flow does not guard scripts outside .devcontainer that it runs, and the agent can change them. That is why flow up refuses until you set allow_unsafe_container in ~/.config/flow/config.json.")

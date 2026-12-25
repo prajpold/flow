@@ -142,6 +142,15 @@ func fakeDevcontainer(args []string) int {
 		fmt.Printf("log on stdout\n{\"outcome\":\"success\",\"containerId\":%q,\"remoteWorkspaceFolder\":%q}\n", boxID, folder)
 		return 0
 	}
+	if sub == "read-configuration" {
+		os.WriteFile(boxPath("read"), nil, 0o600)
+		data, err := os.ReadFile(boxPath("merged.json"))
+		if err != nil {
+			data = []byte(`{}`)
+		}
+		fmt.Printf(`{"configuration":{},"mergedConfiguration":%s}`, data)
+		return 0
+	}
 	if !isRunning() {
 		fmt.Fprintln(os.Stderr, "Dev container not found.")
 		return 1
@@ -209,7 +218,6 @@ func newLab(t *testing.T, linked bool, others ...string) *lab {
 	stateDir := filepath.Join(home, ".local", "state", "flow", "repos")
 	l.c = &Container{
 		Task: "task", Home: home,
-		Trust:   trust.Store{Dir: filepath.Join(stateDir, "project", "trust"), Workspace: root},
 		Private: []string{filepath.Join(home, ".local/state/flow"), filepath.Join(home, ".config/flow")},
 	}
 	add := func(name, root string) {
@@ -217,7 +225,8 @@ func newLab(t *testing.T, linked bool, others ...string) *lab {
 		if err != nil {
 			t.Fatal(err)
 		}
-		l.c.Repos = append(l.c.Repos, Repo{Git: repo, Name: name, StateDir: filepath.Join(stateDir, name)})
+		l.c.Repos = append(l.c.Repos, Repo{Git: repo, Name: name, StateDir: filepath.Join(stateDir, name),
+			Trust: trust.Store{Dir: filepath.Join(stateDir, name, "trust"), Workspace: root, Main: len(l.c.Repos) == 0}})
 	}
 	add("project", root)
 	for _, name := range others {
@@ -225,6 +234,7 @@ func newLab(t *testing.T, linked bool, others ...string) *lab {
 		os.MkdirAll(main, 0o700)
 		git(t, main, "init", "-q", "-b", "main")
 		write(t, main, "file", name+"\n")
+		write(t, main, ".flow/config.json", `{"test_cmd":"x"}`)
 		git(t, main, "add", ".")
 		git(t, main, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "start")
 		git(t, main, "worktree", "add", "-q", "-b", branch, root)
@@ -272,10 +282,13 @@ func (l *lab) config(text string) {
 
 func (l *lab) approve() {
 	l.t.Helper()
-	files, err := l.c.Trust.Files()
-	must(l.t, err)
-	l.c.Hash, err = l.c.Trust.Approve(files)
-	must(l.t, err)
+	for i := range l.c.Repos {
+		r := &l.c.Repos[i]
+		files, err := r.Trust.Files()
+		must(l.t, err)
+		r.Hash, err = r.Trust.Approve(files)
+		must(l.t, err)
+	}
 }
 
 func (l *lab) sync() {

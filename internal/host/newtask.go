@@ -38,6 +38,7 @@ type source struct {
 	state  state.Repo
 	cfg    config.Repo
 	commit string
+	files  trust.Snapshot
 	path   string
 	added  bool
 }
@@ -78,6 +79,15 @@ func (h Host) NewTask(ctx context.Context, n NewTask) (*Created, error) {
 		c.sources, c.Warnings = append(c.sources, s), append(c.Warnings, warnings...)
 	}
 	uniqueNames(c.sources)
+	var files []trust.Source
+	for _, s := range c.sources {
+		files = append(files, trust.Source{Name: s.state.Name, Files: s.files})
+	}
+	_, warnings, err := trust.Features(files)
+	if err != nil {
+		return nil, usage("%v", err)
+	}
+	c.Warnings = append(c.Warnings, warnings...)
 	branch, err := h.pickBranch(ctx, c.sources, n, root)
 	if err != nil {
 		return nil, err
@@ -177,6 +187,7 @@ func (h Host) readBase(ctx context.Context, s *source, base string) (err error) 
 	if err != nil {
 		return usage("branch %s: %v", base, err)
 	}
+	s.files = files
 	store := h.Trust(s.state)
 	hash, err := store.Verify(files)
 	if errors.Is(err, engine.ErrUntrusted) {

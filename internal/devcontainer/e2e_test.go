@@ -60,12 +60,12 @@ RUN printf '#!/bin/sh\necho "2.1.999 (fake)"\n' > /usr/local/bin/claude && chmod
 	stateDir := filepath.Join(dir, "state")
 	var log bytes.Buffer
 	c := &Container{
-		Task: "e2e", Repos: []Repo{{Git: repo, Name: "project", StateDir: stateDir}}, Home: home, Private: []string{stateDir},
-		Trust: trust.Store{Dir: filepath.Join(stateDir, "trust"), Workspace: root}, Log: &log,
+		Task: "e2e", Home: home, Private: []string{stateDir}, Log: &log,
+		Repos: []Repo{{Git: repo, Name: "project", StateDir: stateDir, Trust: trust.Store{Dir: filepath.Join(stateDir, "trust"), Workspace: root, Main: true}}},
 	}
-	files, err := c.Trust.Files()
+	files, err := c.Repos[0].Trust.Files()
 	must(t, err)
-	c.Hash, err = c.Trust.Approve(files)
+	c.Repos[0].Hash, err = c.Repos[0].Trust.Approve(files)
 	must(t, err)
 	t.Cleanup(func() {
 		out, _ := exec.Command("docker", "ps", "-aq", "--filter", "label=devcontainer.local_folder="+root).Output()

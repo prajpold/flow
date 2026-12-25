@@ -4,7 +4,7 @@ A terminal tool in Go that takes Claude Code through a plan, implementation, tes
 
 ## Status
 
-The whole path works in the terminal: plan, implementation, tests, review, fixes, human approval and merge. It has been checked with a fake Claude in a real container, but not with the real Claude yet. The TUI is missing.
+The whole path works in the terminal: plan, implementation, tests, review, fixes, human approval and merge. It has been checked with a fake Claude in a real container, also with two repositories at once, but not with the real Claude yet. The TUI is missing.
 
 | Package | What it does |
 |---|---|
@@ -23,7 +23,7 @@ The whole path works in the terminal: plan, implementation, tests, review, fixes
 
 ## Running
 
-You need Go 1.25, git 2.38, Docker and the [devcontainer CLI](https://github.com/devcontainers/cli) (`npm install -g @devcontainers/cli`), each in this version or newer. The project container must have Claude Code 2.1.259 or newer.
+You need Go 1.25, git 2.38, Docker and the [devcontainer CLI](https://github.com/devcontainers/cli) 0.87 (`npm install -g @devcontainers/cli`), each in this version or newer. The project container must have Claude Code 2.1.259 or newer.
 
 ```sh
 go build -o flow ./cmd/flow
@@ -47,6 +47,8 @@ flow clean
 
 A task can cover several repositories: `flow plan "..." --repo api --repo web`. The first one is the main one, its Dev Container and `max_loops` are used. All of them get the same branch name, and the merge covers all of them.
 
+All repositories share one container, so it needs the tools of all of them. Only the main repository needs a `devcontainer.json`. flow adds Features to it from `container_features` of every repository and from `devcontainer.json` of the others. When two of them set the same Feature differently, the main repository wins, then `container_features`, and `flow plan` shows a note. Local Features of the other repositories are skipped. Versions pinned in `devcontainer-lock.json` are kept.
+
 Commands work on the task whose worktree you are in. Elsewhere in the repository they take its only unfinished task, or the one given with `--task <name>`. `--repo <path>` points to another directory. `flow status --all` shows tasks from all known repositories and works from any directory.
 
 `flow clean` removes the container, the worktree and the agent's repository after a merge or `flow reset`, never on its own. It refuses when the worktree has uncommitted changes; files ignored by Git are deleted with the worktree. The branch, the task archive and the Docker image stay.
@@ -61,6 +63,7 @@ Commands work on the task whose worktree you are in. Elsewhere in the repository
 | `max_loops` | how many times the agent may fix the code in a round, 2 by default |
 | `base_branch` | the main branch, by default the one from origin, `main` or `master` |
 | `critical_path_patterns` | files highlighted during your review |
+| `container_features` | extra [Dev Container Features](https://containers.dev/features) from a registry, for example `{"ghcr.io/devcontainers/features/node:1": {"version": "22"}}` |
 | `copy_files` | files ignored by Git to copy from the main directory to a new worktree, for example `[".env"]`; the agent can read them |
 
 `~/.config/flow/config.json` on your computer, among others:
@@ -80,7 +83,7 @@ The plan, review, summaries and commit messages are always written in English, w
 
 The agent works in the container without asking for permission to run commands, so the boundary is the container and whatever you let into it.
 
-`flow up` refuses a configuration that gives the host to the agent: `privileged`, the Docker socket, the whole home directory, `initializeCommand`, Docker Compose and separate mounts of parts of the project directory. The deliberate exception is `"allow_unsafe_container": true` in `~/.config/flow/config.json`; it turns off all these refusals at once. Even then the container does not get the flow directories or the real `.git`, unless you let the whole home directory in.
+`flow up` refuses a configuration that gives the host to the agent: `privileged`, the Docker socket, the whole home directory, `initializeCommand`, Docker Compose, separate mounts of parts of the project directory, host devices, the network or processes of the host, and capabilities such as `SYS_ADMIN`. It also checks what the Features and the image ask for, before the start and again in the running container. The deliberate exception is `"allow_unsafe_container": true` in `~/.config/flow/config.json`; it turns off all these refusals at once. Even then the container does not get the flow directories or the real `.git`, unless you let the whole home directory in.
 
 When the approved configuration changes, flow recreates the container it made for the task. It never touches a container made by something else.
 

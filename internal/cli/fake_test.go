@@ -16,6 +16,7 @@ import (
 	"github.com/prajpold/flow/internal/engine"
 	"github.com/prajpold/flow/internal/host"
 	"github.com/prajpold/flow/internal/state"
+	"github.com/prajpold/flow/internal/trust"
 )
 
 type world struct {
@@ -52,6 +53,7 @@ func newHost(t *testing.T) *world {
 		Config:      func() (config.User, error) { return h.user, nil },
 		Engine:      func(context.Context, host.Target) (*engine.Engine, error) { return h.engine(), nil },
 		Tokens:      h,
+		Trust:       func(state.Repo) trust.Store { return trust.Store{Workspace: h.ws} },
 	}
 	return h
 }

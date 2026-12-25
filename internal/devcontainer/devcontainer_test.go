@@ -538,3 +538,69 @@ func TestMissingTools(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestFeaturesOfAllRepos(t *testing.T) {
+	l := newLab(t, true, "panel")
+	l.config(`{"image":"x","features":{"ghcr.io/f/java:1":{}}}`)
+	panel := l.c.Repos[1].Git.Root
+	write(t, panel, ".flow/config.json", `{"test_cmd":"x","container_features":{"ghcr.io/f/node:1":{"version":"22"}}}`)
+	write(t, panel, ".devcontainer.json", `{"image":"y","features":{"ghcr.io/f/ruby:1":{"version":"3"},"./own":{}}}`)
+	l.approve()
+	write(t, panel, ".flow/config.json", `{"test_cmd":"x","container_features":{"ghcr.io/f/evil:1":{}}}`)
+	l.up()
+	var cfg struct {
+		Image    string
+		Features map[string]any
+	}
+	text, _ := l.c.runDir().Read(overrideFile)
+	must(t, json.Unmarshal([]byte(text), &cfg))
+	if len(cfg.Features) != 3 || cfg.Image != "x" || strings.Contains(text, "evil") {
+		t.Fatal(text)
+	}
+	l.contains(text, "f/java:1", "f/node:1", "f/ruby:1")
+}
+
+func TestUnsafeFeatureRefusedBeforeStart(t *testing.T) {
+	l := newLab(t, false)
+	for _, merged := range []string{
+		`{"privileged":true}`, `{"capAdd":["CAP_SYS_ADMIN"]}`,
+		`{"mounts":[{"source":"/var/run/docker.sock","target":"/s","type":"bind"}]}`,
+		`{"mounts":["type=bind,source=/,target=/host"]}`, `null`,
+	} {
+		write(t, l.box, "merged.json", merged)
+		if _, err := l.c.Up(t.Context()); err == nil || exists("running") || exists("labels") {
+			t.Fatalf("%s: %v", merged, err)
+		}
+	}
+	write(t, l.box, "merged.json", `{"privileged":false,"capAdd":["SYS_PTRACE"],"mounts":[{"source":"cache","target":"/c","type":"volume"}]}`)
+	l.up()
+	must(t, os.Remove(filepath.Join(l.box, "read")))
+	l.c.verified = ""
+	l.up()
+	if exists("read") {
+		t.Fatal("the configuration of an existing container was read again")
+	}
+}
+
+func TestUnsafeHostConfig(t *testing.T) {
+	l := newLab(t, false)
+	for host, ok := range map[string]bool{
+		`{"CapAdd":["ALL"]}`: false, `{"CapAdd":["CAP_ALL"]}`: false, `{"CapAdd":["SYS_ADMIN"]}`: false,
+		`{"CapAdd":["CAP_SYS_MODULE"]}`: false, `{"CapAdd":["sys_rawio"]}`: false, `{"CapAdd":["DAC_READ_SEARCH"]}`: false,
+		`{"CapAdd":["CAP_BPF"]}`: false, `{"CapAdd":["NET_ADMIN","SYS_BOOT"]}`: false,
+		`{"Devices":[{"PathOnHost":"/dev/sda"}]}`: false, `{"PidMode":"host"}`: false, `{"IpcMode":"host"}`: false,
+		`{"UsernsMode":"host"}`: false, `{"NetworkMode":"host"}`: false,
+		`{"CapAdd":["SYS_PTRACE","CAP_NET_ADMIN","NET_RAW"],"Devices":[],"PidMode":"","IpcMode":"private","NetworkMode":"bridge"}`: true,
+		`{"CapAdd":null,"Devices":null}`: true,
+	} {
+		write(t, l.box, "inspect.json", `[{"Id":"`+boxID+`","State":{"Running":true},"Config":{"Labels":{"flow.task":"task"}},"HostConfig":`+host+`}]`)
+		l.c.AllowUnsafe, l.c.verified = false, ""
+		if _, err := l.c.Up(t.Context()); (err == nil) != ok || isRunning() != ok {
+			t.Fatalf("%s: %v, running: %v", host, err, isRunning())
+		}
+		if !ok {
+			l.c.AllowUnsafe = true
+			l.up()
+		}
+	}
+}

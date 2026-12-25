@@ -38,6 +38,8 @@ type Repo struct {
 	Git      gitx.Repo
 	Name     string
 	StateDir string
+	Trust    trust.Store
+	Hash     string
 }
 
 func (r Repo) id() string       { return state.WorkspaceID(r.Git.Root) }
@@ -49,8 +51,6 @@ func (r Repo) boxGit() string { return linkedGit + "/" + r.id() }
 type Container struct {
 	Task        string
 	Repos       []Repo
-	Trust       trust.Store
-	Hash        string
 	Private     []string
 	Home        string
 	AllowUnsafe bool
@@ -108,9 +108,14 @@ func (c *Container) Up(ctx context.Context) (string, error) {
 			return "", fmt.Errorf("agent repository directory: %w", err)
 		}
 	}
-	recreate, err := c.outdated(ctx, hash)
+	kept, recreate, err := c.existing(ctx, hash)
 	if err != nil {
 		return "", err
+	}
+	if !kept && !c.AllowUnsafe {
+		if err := c.safeMerged(ctx); err != nil {
+			return "", err
+		}
 	}
 	res, err := c.start(ctx, recreate)
 	if err != nil {
@@ -136,20 +141,19 @@ func (c *Container) Up(ctx context.Context) (string, error) {
 	return res.ContainerID, nil
 }
 
-func (c *Container) outdated(ctx context.Context, hash string) (bool, error) {
+func (c *Container) existing(ctx context.Context, hash string) (kept, recreate bool, err error) {
 	ids, err := c.find(ctx, "--all")
 	if err != nil || len(ids) == 0 {
-		return false, err
+		return false, false, err
 	}
 	boxes, err := c.inspect(ctx, ids...)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	old, err := c.created()
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	recreate := false
 	for _, box := range boxes {
 		compose := box.Config.Labels["com.docker.compose.project"] != "" && old.ID == box.ID
 		switch {
@@ -157,12 +161,12 @@ func (c *Container) outdated(ctx context.Context, hash string) (bool, error) {
 			recreate = recreate || box.Config.Labels[configLabel] != hash
 		case compose && old.Config == hash:
 		case compose:
-			return false, fmt.Errorf("the container was created from an older configuration; remove it and run flow up: docker rm -f %.12s", box.ID)
+			return false, false, fmt.Errorf("the container was created from an older configuration; remove it and run flow up: docker rm -f %.12s", box.ID)
 		default:
-			return false, fmt.Errorf("directory %s has a container created outside this flow task, for example by an editor; if you do not need it, remove it and run flow up: docker rm -f %.12s", c.root(), box.ID)
+			return false, false, fmt.Errorf("directory %s has a container created outside this flow task, for example by an editor; if you do not need it, remove it and run flow up: docker rm -f %.12s", c.root(), box.ID)
 		}
 	}
-	return recreate, nil
+	return !recreate, recreate, nil
 }
 
 func (c *Container) owns(box containerInfo) bool {
@@ -250,7 +254,7 @@ func (c *Container) start(ctx context.Context, recreate bool) (upResult, error) 
 	if c.Log != nil {
 		log = io.MultiWriter(errOut, c.Log)
 	}
-	args := c.args("up")
+	args := append(c.args("up"), "--no-lockfile")
 	if recreate {
 		args = append(args, "--remove-existing-container")
 	}
@@ -267,6 +271,30 @@ func (c *Container) start(ctx context.Context, recreate bool) (upResult, error) 
 		return res, fmt.Errorf("devcontainer up: %s", strings.TrimSpace(res.Message+" "+res.Description))
 	}
 	return res, nil
+}
+
+func (c *Container) safeMerged(ctx context.Context) error {
+	var out bytes.Buffer
+	errOut := &tail{max: 2 << 10}
+	err := c.command(ctx, "devcontainer", append(c.args("read-configuration"), "--include-merged-configuration")...).run(nil, &out, errOut)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		return fmt.Errorf("devcontainer read-configuration: %w: %s", err, errOut)
+	}
+	var res struct {
+		Merged map[string]any `json:"mergedConfiguration"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+		return fmt.Errorf("devcontainer read-configuration: %w", err)
+	}
+	if res.Merged == nil {
+		return errors.New("devcontainer read-configuration returned no merged configuration")
+	}
+	return c.safeConfig(map[string]any{
+		"privileged": res.Merged["privileged"], "capAdd": res.Merged["capAdd"], "mounts": res.Merged["mounts"],
+	})
 }
 
 func (c *Container) args(sub string) []string {

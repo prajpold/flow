@@ -189,7 +189,11 @@ func (s *session) testRepo(ctx context.Context, i int, dir string, log io.Writer
 		}
 		return res, stop(state.ContainerError, "could not run the tests: %v", err)
 	case res.TestsExitCode == 126 || res.TestsExitCode == 127:
-		return res, stop(state.TestCmdError, "cannot run test_cmd %q (code %d)", cmd, res.TestsExitCode)
+		hint := ""
+		if len(s.st.Repos) > 1 {
+			hint = "; if the shared container lacks a tool, add it to container_features in .flow/config.json"
+		}
+		return res, stop(state.TestCmdError, "cannot run test_cmd %q (code %d)%s", cmd, res.TestsExitCode, hint)
 	}
 	return res, nil
 }

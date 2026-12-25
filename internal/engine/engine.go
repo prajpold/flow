@@ -298,6 +298,9 @@ func (e *Engine) Approve(ctx context.Context) error {
 		} else if strings.TrimSpace(plan) == "" {
 			return usage("the plan is empty, fix it with: flow edit-plan")
 		}
+		if err := s.requireAllClean(ctx); err != nil {
+			return err
+		}
 		return s.start(ctx, func(st *state.State) { st.Phase = state.Implement })
 	})
 }
@@ -402,6 +405,11 @@ func (e *Engine) Resume(ctx context.Context) error {
 		}
 		if err := s.settle(ctx); err != nil {
 			return err
+		}
+		if s.st.Blocked.ResumePhase == state.Plan {
+			if err := s.requireAllClean(ctx); err != nil {
+				return err
+			}
 		}
 		step := s.st.Step
 		if step == state.StepReview {

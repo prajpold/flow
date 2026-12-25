@@ -35,6 +35,9 @@ func TestParseRepo(t *testing.T) {
 		`{"test_cmd": "x", "editor_cmd": ["sh"]}`, `{"test_cmd": "x", "critical_path_patterns": ["a/["]}`,
 		`{"test_cmd": "x", "copy_files": ["../x"]}`, `{"test_cmd": "x", "copy_files": ["/x"]}`, `{"test_cmd": "x", "copy_files": [""]}`,
 		`{"test_cmd": "x", "copy_files": ["a/../.git/config"]}`,
+		`{"test_cmd": "x", "container_features": {"./own": {}}}`, `{"test_cmd": "x", "container_features": {"https://x.test/a.tgz": {}}}`,
+		`{"test_cmd": "x", "container_features": {"node": "20"}}`, `{"test_cmd": "x", "container_features": {"owner/repo/node": {}}}`,
+		`{"test_cmd": "x", "container_features": {"../../ghcr.io/a/b": {}}}`,
 	} {
 		if _, err := ParseRepo([]byte(bad)); err == nil {
 			t.Errorf("accepted %s", bad)
