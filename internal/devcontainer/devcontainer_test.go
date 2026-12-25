@@ -28,24 +28,24 @@ func TestAgentWorkReachesHost(t *testing.T) {
 		var log bytes.Buffer
 		l.c.Log = &log
 		l.up()
-		l.contains(log.String(), "buduję")
+		l.contains(log.String(), "building")
 		start := l.head()
 		must(l.t, l.r.Prepare(ctx, branch, start))
 		if s := git(l.t, l.ws, "status", "--porcelain"); s != "" {
-			l.t.Fatalf("po Prepare: %s", s)
+			l.t.Fatalf("after Prepare: %s", s)
 		}
 		if refs := git(l.t, l.ws, "for-each-ref", "--format=%(refname)"); refs != "refs/heads/"+branch {
-			l.t.Fatalf("agent widzi: %s", refs)
+			l.t.Fatalf("the agent sees: %s", refs)
 		}
 		if got, err := l.r.Import(ctx, branch, start); got != start || err != nil {
-			l.t.Fatal("brak nowych commitów:", got, err)
+			l.t.Fatal("no new commits:", got, err)
 		}
 
-		l.commit("krok")
-		write(l.t, l.ws, "reszta", "x\n")
+		l.commit("step")
+		write(l.t, l.ws, "rest", "x\n")
 		write(l.t, l.ws, ".DS_Store", "x")
-		must(l.t, l.r.CommitLeftovers(ctx, "flow: pozostałe"))
-		must(l.t, l.r.CommitLeftovers(ctx, "nic nowego"))
+		must(l.t, l.r.CommitLeftovers(ctx, "flow: remaining"))
+		must(l.t, l.r.CommitLeftovers(ctx, "nothing new"))
 		want := git(l.t, l.ws, "rev-parse", "HEAD")
 		l.syncBack()
 		got, err := l.r.Import(ctx, branch, start)
@@ -54,34 +54,33 @@ func TestAgentWorkReachesHost(t *testing.T) {
 			l.t.Fatal(got, want, l.head())
 		}
 		root := l.c.root()
-		if s := git(l.t, root, "log", "--format=%s|%an", start+"..HEAD"); s != "flow: pozostałe|Test\nkrok|Test" {
+		if s := git(l.t, root, "log", "--format=%s|%an", start+"..HEAD"); s != "flow: remaining|Test\nstep|Test" {
 			l.t.Fatal(s)
 		}
 		if clean, err := l.c.main().Git.Clean(ctx); !clean || err != nil {
-			l.t.Fatal("host nie jest czysty", err, git(l.t, root, "status", "--porcelain"))
+			l.t.Fatal("the host is not clean", err, git(l.t, root, "status", "--porcelain"))
 		}
 	})
 }
 
-// Prepare usuwa wszystko po poprzednim zadaniu, ale nie rusza plików projektu.
 func TestPrepareStartsFresh(t *testing.T) {
 	both(t, func(l *lab) {
 		l.up()
 		must(l.t, l.r.Prepare(t.Context(), branch, l.head()))
 		git(l.t, l.ws, "branch", "main")
-		git(l.t, l.ws, "config", "user.name", "podmieniony")
+		git(l.t, l.ws, "config", "user.name", "swapped")
 		hook := filepath.Join(l.c.main().agentGit(), "hooks", "pre-commit")
 		os.MkdirAll(filepath.Dir(hook), 0o700)
 		os.WriteFile(hook, []byte("#!/bin/sh\ntouch '"+l.box+"/hook'\nexit 1\n"), 0o700)
 		write(l.t, l.ws, "a", "a")
-		must(l.t, l.r.CommitLeftovers(t.Context(), "z hookiem")) // hook nie działa także tu
+		must(l.t, l.r.CommitLeftovers(t.Context(), "with a hook"))
 		if _, err := os.Stat(l.box + "/hook"); err == nil {
-			l.t.Fatal("hook agenta się uruchomił")
+			l.t.Fatal("an agent hook ran")
 		}
-		write(l.t, l.ws, "roboczy", "x")
+		write(l.t, l.ws, "scratch", "x")
 		must(l.t, l.r.Prepare(t.Context(), branch, l.head()))
 		if _, err := os.Stat(hook); err == nil {
-			l.t.Fatal("został hook")
+			l.t.Fatal("a hook was left")
 		}
 		if refs := git(l.t, l.ws, "for-each-ref", "--format=%(refname)"); refs != "refs/heads/"+branch {
 			l.t.Fatal(refs)
@@ -89,11 +88,11 @@ func TestPrepareStartsFresh(t *testing.T) {
 		if n := git(l.t, l.ws, "config", "user.name"); n != "Test" {
 			l.t.Fatal(n)
 		}
-		if _, err := os.Stat(filepath.Join(l.ws, "roboczy")); err != nil {
-			l.t.Fatal("Prepare zmienił pliki projektu")
+		if _, err := os.Stat(filepath.Join(l.ws, "scratch")); err != nil {
+			l.t.Fatal("Prepare changed project files")
 		}
 		if err := l.r.Prepare(t.Context(), branch, strings.Repeat("0", 40)); err == nil {
-			l.t.Fatal("Prepare przyjął zły commit")
+			l.t.Fatal("Prepare accepted a wrong commit")
 		}
 	})
 }
@@ -105,22 +104,22 @@ func TestAgentOnOtherBranch(t *testing.T) {
 	must(t, l.r.Prepare(t.Context(), branch, start))
 	mainBefore := git(t, l.c.root(), "rev-parse", "main")
 	git(t, l.ws, "switch", "-q", "-c", "main")
-	want := l.commit("na main")
+	want := l.commit("on main")
 	got, err := l.r.Import(t.Context(), branch, start)
 	if err != nil || got != want || l.head() != want {
 		t.Fatal(got, err)
 	}
 	if git(t, l.c.root(), "rev-parse", "main") != mainBefore {
-		t.Fatal("main na hoście się zmienił")
+		t.Fatal("main changed on the host")
 	}
 
-	git(t, l.ws, "switch", "-q", "--orphan", "obcy")
-	l.commit("bez historii")
+	git(t, l.ws, "switch", "-q", "--orphan", "foreign")
+	l.commit("without history")
 	if _, err := l.r.Import(t.Context(), branch, want); err == nil || errors.Is(err, engine.ErrContainer) {
 		t.Fatal(err)
 	}
 	if l.head() != want {
-		t.Fatal("odrzucony import zmienił branch")
+		t.Fatal("a rejected import changed the branch")
 	}
 }
 
@@ -128,12 +127,11 @@ func TestLeftoversRejectNestedRepo(t *testing.T) {
 	l := newLab(t, false)
 	l.up()
 	must(t, l.r.Prepare(t.Context(), branch, l.head()))
-	os.Mkdir(filepath.Join(l.ws, "obce"), 0o700)
-	git(t, filepath.Join(l.ws, "obce"), "init", "-q")
-	git(t, filepath.Join(l.ws, "obce"), "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "x")
-	// Blokada po zabitym agencie nie może zatrzymać flow.
+	os.Mkdir(filepath.Join(l.ws, "foreign-dir"), 0o700)
+	git(t, filepath.Join(l.ws, "foreign-dir"), "init", "-q")
+	git(t, filepath.Join(l.ws, "foreign-dir"), "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "x")
 	write(t, l.c.main().agentGit(), "index.lock", "")
-	if err := l.r.CommitLeftovers(t.Context(), "x"); err == nil || !strings.Contains(err.Error(), "zagnieżdżone") {
+	if err := l.r.CommitLeftovers(t.Context(), "x"); err == nil || !strings.Contains(err.Error(), "nested") {
 		t.Fatal(err)
 	}
 }
@@ -141,18 +139,18 @@ func TestLeftoversRejectNestedRepo(t *testing.T) {
 func TestRunTests(t *testing.T) {
 	l := newLab(t, false)
 	l.up()
-	for cmd, want := range map[string]int{"echo 'a b'; echo c >&2": 0, "exit 3": 3, "nie-ma-takiej-komendy": 127, "exit 97": 97, "kill -9 $$": 137} {
+	for cmd, want := range map[string]int{"echo 'a b'; echo c >&2": 0, "exit 3": 3, "no-such-command": 127, "exit 97": 97, "kill -9 $$": 137} {
 		var out bytes.Buffer
 		code, err := l.c.RunTests(t.Context(), "RUN1", ".", cmd, &out)
 		if err != nil || code != want {
 			t.Fatalf("%s: %d, %v", cmd, code, err)
 		}
 		if want == 0 && out.String() != "a b\nc\n" {
-			t.Fatalf("wyjście: %q", &out)
+			t.Fatalf("output: %q", &out)
 		}
 	}
 	if _, err := l.c.RunTests(t.Context(), "../x", ".", "true", &bytes.Buffer{}); err == nil {
-		t.Fatal("zły identyfikator")
+		t.Fatal("bad identifier")
 	}
 	must(t, l.c.Stop(t.Context()))
 	if _, err := l.c.RunTests(t.Context(), "RUN2", ".", "true", &bytes.Buffer{}); !errors.Is(err, engine.ErrContainer) {
@@ -167,16 +165,14 @@ func TestExec(t *testing.T) {
 	run := func(id, script string, args ...string) (int, error) {
 		out.Reset()
 		errOut.Reset()
-		return l.c.Exec(t.Context(), id, script, args, strings.NewReader("linia\nreszta\x00\xff"), &out, &errOut)
+		return l.c.Exec(t.Context(), id, script, args, strings.NewReader("line\nrest\x00\xff"), &out, &errOut)
 	}
 	code, err := run("RUN1", `read -r a; echo "$a|$1|$2" >&2; cat; exit 5`, "x y", "$(z)'")
-	if code != 5 || err != nil || out.String() != "reszta\x00\xff" || errOut.String() != "linia|x y|$(z)'\n" {
+	if code != 5 || err != nil || out.String() != "rest\x00\xff" || errOut.String() != "line|x y|$(z)'\n" {
 		t.Fatalf("%d, %v, %q, %q", code, err, &out, &errOut)
 	}
-	// Kontener znika w trakcie: kod wyjścia jest nieznany, a stderr nie
-	// trafia do błędu, bo mógłby zawierać token.
-	code, err = run("RUN2", `echo tajne >&2; rm "$FAKE_BOX/running"`)
-	if !errors.Is(err, engine.ErrContainer) || strings.Contains(err.Error(), "tajne") {
+	code, err = run("RUN2", `echo secret >&2; rm "$FAKE_BOX/running"`)
+	if !errors.Is(err, engine.ErrContainer) || strings.Contains(err.Error(), "secret") {
 		t.Fatal(code, err)
 	}
 }
@@ -187,7 +183,6 @@ func TestSignals(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		// Odporne na INT dziecko w tle: sygnał musi trafić do całej grupy.
 		_, err := l.c.RunTests(ctx, "RUN1", ".", "trap '' INT; sleep 60 & sleep 60", &bytes.Buffer{})
 		done <- err
 	}()
@@ -209,42 +204,40 @@ func TestSignals(t *testing.T) {
 		return ok
 	}
 	if !alive() {
-		t.Fatal("proces w kontenerze powinien przeżyć anulowanie")
+		t.Fatal("the process in the container should survive cancellation")
 	}
 	must(t, l.c.Signal(t.Context(), "RUN1", syscall.SIGTERM))
 	for i := 0; alive(); i++ {
 		if i > 50 {
-			t.Fatal("grupa procesów przeżyła SIGTERM")
+			t.Fatal("the process group survived SIGTERM")
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	must(t, l.c.Signal(t.Context(), "RUN1", syscall.SIGKILL))
 }
 
-// Ctrl+C tuż po starcie: sprawdzona komenda nie może ruszyć później.
 func TestAliveBlocksLateStart(t *testing.T) {
 	l := newLab(t, false)
 	l.up()
 	if ok, err := l.c.Alive(t.Context(), "RUN1"); ok || err != nil {
 		t.Fatal(ok, err)
 	}
-	_, _ = l.c.RunTests(t.Context(), "RUN1", ".", "touch uruchomione", &bytes.Buffer{})
-	if _, err := os.Stat(filepath.Join(l.ws, "uruchomione")); err == nil {
-		t.Fatal("komenda ruszyła po sprawdzeniu")
+	_, _ = l.c.RunTests(t.Context(), "RUN1", ".", "touch started", &bytes.Buffer{})
+	if _, err := os.Stat(filepath.Join(l.ws, "started")); err == nil {
+		t.Fatal("the command started after the check")
 	}
 }
 
 func TestStop(t *testing.T) {
 	l := newLab(t, false)
-	must(t, l.c.Stop(t.Context())) // nic nie działa
+	must(t, l.c.Stop(t.Context()))
 	l.up()
-	// Nowy proces flow nie zna identyfikatora i szuka po etykiecie.
 	other := *l.c
 	other.verified = ""
 	must(t, other.Stop(t.Context()))
 	l.contains(l.dockerLog(), "label=devcontainer.local_folder="+l.c.root(), "stop "+boxID)
 	if ok, err := l.c.Alive(t.Context(), "RUN1"); ok || err != nil {
-		t.Fatal("zatrzymany kontener", ok, err)
+		t.Fatal("stopped container", ok, err)
 	}
 }
 
@@ -274,7 +267,7 @@ func TestOverride(t *testing.T) {
 		if strings.Join(cfg.Mounts, "\n") != strings.Join(want, "\n") {
 			l.t.Fatal(cfg.Mounts)
 		}
-		if len(cfg.RunArgs) != 4 || cfg.RunArgs[1] != "flow.task=zadanie" || !strings.HasPrefix(cfg.RunArgs[3], "flow.config=") {
+		if len(cfg.RunArgs) != 4 || cfg.RunArgs[1] != "flow.task=task" || !strings.HasPrefix(cfg.RunArgs[3], "flow.config=") {
 			l.t.Fatal(cfg.RunArgs)
 		}
 	})
@@ -283,7 +276,7 @@ func TestOverride(t *testing.T) {
 func TestUnsafeConfig(t *testing.T) {
 	l := newLab(t, false)
 	os.MkdirAll(filepath.Join(l.c.Home, ".colima"), 0o700)
-	os.Symlink(l.c.Home, filepath.Join(l.c.Home, "projekt-link"))
+	os.Symlink(l.c.Home, filepath.Join(l.c.Home, "project-link"))
 	os.Symlink(l.c.root(), filepath.Join(l.c.Home, "ws-link"))
 	write(t, l.c.root(), ".devcontainer/c.yml", "services: {app: {image: x}}\n")
 	for _, cfg := range []string{
@@ -294,17 +287,17 @@ func TestUnsafeConfig(t *testing.T) {
 		`{"mounts":["source=${localEnv:HOME},target=/h,type=bind"]}`,
 		`{"mounts":[{"source":"${localEnv:HOME}/.colima/docker.sock","target":"/s","type":"bind"}]}`,
 		`{"mounts":["source=${localEnv:HOME}/.colima,target=/s,type=bind"]}`,
-		`{"mounts":["type=bind,src=${localEnv:HOME}/projekt-link,target=/h"]}`,
+		`{"mounts":["type=bind,src=${localEnv:HOME}/project-link,target=/h"]}`,
 		`{"workspaceMount":"source=${localWorkspaceFolder}/..,target=/w,type=bind"}`,
-		`{"initializeCommand":"touch wynik"}`,
-		`{"initializeCommand":{"a":["touch","wynik"]}}`,
+		`{"initializeCommand":"touch result"}`,
+		`{"initializeCommand":{"a":["touch","result"]}}`,
 		`{"dockerComposeFile":"c.yml","service":"app"}`,
 		`{"dockerComposeFile":["c.yml"],"service":"app"}`,
 		`{"mounts":["source=${localWorkspaceFolder}/cache,target=/c,type=bind"]}`,
 		`{"mounts":[{"source":"${localWorkspaceFolder}/cache","target":"/c","type":"bind"}]}`,
 		`{"mounts":["type=bind,source=cache,target=/c"]}`,
 		`{"mounts":["type=bind,source=${localEnv:HOME}/${localWorkspaceFolderBasename}/cache,target=/c"]}`,
-		`{"mounts":["type=bind,source=${localEnv:FLOW_NIE_MA:/}/etc/..,target=/c"]}`,
+		`{"mounts":["type=bind,source=${localEnv:FLOW_MISSING:/}/etc/..,target=/c"]}`,
 		`{"mounts":["type=bind,source=${localEnv:HOME}/ws-link/cache,target=/c"]}`,
 		`{"workspaceMount":"source=${localWorkspaceFolder}/src,target=/w,type=bind"}`,
 		`{"runArgs":["-v","./cache:/c"]}`,
@@ -318,13 +311,12 @@ func TestUnsafeConfig(t *testing.T) {
 			t.Fatalf("%s: %v", cfg, err)
 		}
 		if isRunning() {
-			t.Fatalf("%s: kontener wystartował", cfg)
+			t.Fatalf("%s: the container started", cfg)
 		}
 	}
 	l.config(`{"mounts":["source=${localEnv:HOME}/.m2,target=/m,type=bind","source=cache,target=/c,type=volume"],"workspaceMount":"source=${localWorkspaceFolder},target=/w,type=bind","runArgs":["--privileged=false","-v","cache:/d"]}`)
 	l.up()
 
-	// Świadomy wyjątek włącza wszystko naraz.
 	l.c.AllowUnsafe = true
 	for _, cfg := range []string{
 		`{"initializeCommand":"true"}`, `{"dockerComposeFile":"c.yml","service":"app"}`,
@@ -337,34 +329,33 @@ func TestUnsafeConfig(t *testing.T) {
 	}
 }
 
-// Compose i features widać dopiero po starcie.
 func TestUnsafeAfterStart(t *testing.T) {
 	l := newLab(t, false)
 	info := func(extra string) string {
-		return `[{"Id":"` + boxID + `","State":{"Running":true},"Config":{"Labels":{"flow.task":"zadanie"}},` + extra + `}]`
+		return `[{"Id":"` + boxID + `","State":{"Running":true},"Config":{"Labels":{"flow.task":"task"}},` + extra + `}]`
 	}
 	bind := func(src, dst string) string {
 		return info(`"Mounts":[{"Type":"bind","Source":"` + src + `","Destination":"` + dst + `"}]`)
 	}
 	home := l.c.Home
 	allowed := map[string]string{
-		"privileged":     info(`"HostConfig":{"Privileged":true}`),
-		"gniazdo":        bind("/var/run/docker.sock", "/var/run/docker.sock"),
-		"katalog domu":   bind("/host_mnt"+home, "/home"),
-		"część projektu": bind(home+"/projekt/cache", "/c"),
+		"privileged":          info(`"HostConfig":{"Privileged":true}`),
+		"socket":              bind("/var/run/docker.sock", "/var/run/docker.sock"),
+		"home directory":      bind("/host_mnt"+home, "/home"),
+		"part of the project": bind(home+"/project/cache", "/c"),
 	}
 	never := map[string]string{
-		"stan flow":         bind(home+"/.local/state/flow", "/s"),
-		"stan zadań":        bind(home+"/.local/state/flow/repo/tasks", "/s"),
-		"nad stanem":        bind(home+"/.local", "/s"),
-		"prawdziwe .git":    bind(home+"/projekt/.git", "/g"),
-		"projekt drugi raz": bind(home+"/projekt", "/inny"),
+		"flow state":            bind(home+"/.local/state/flow", "/s"),
+		"task state":            bind(home+"/.local/state/flow/repo/tasks", "/s"),
+		"above the state":       bind(home+"/.local", "/s"),
+		"real .git":             bind(home+"/project/.git", "/g"),
+		"project mounted twice": bind(home+"/project", "/other"),
 	}
 	for name, json := range allowed {
 		write(t, l.box, "inspect.json", json)
 		l.c.AllowUnsafe = false
 		if _, err := l.c.Up(t.Context()); err == nil || isRunning() {
-			t.Fatalf("%s: %v, działa: %v", name, err, isRunning())
+			t.Fatalf("%s: %v, running: %v", name, err, isRunning())
 		}
 		l.c.AllowUnsafe = true
 		l.up()
@@ -373,10 +364,10 @@ func TestUnsafeAfterStart(t *testing.T) {
 	for name, json := range never {
 		write(t, l.box, "inspect.json", json)
 		if _, err := l.c.Up(t.Context()); err == nil || isRunning() {
-			t.Fatalf("%s: %v, działa: %v", name, err, isRunning())
+			t.Fatalf("%s: %v, running: %v", name, err, isRunning())
 		}
 	}
-	write(t, l.box, "inspect.json", bind(home+"/projekt", "/workspaces/projekt"))
+	write(t, l.box, "inspect.json", bind(home+"/project", "/workspaces/project"))
 	l.c.AllowUnsafe = false
 	l.up()
 }
@@ -384,7 +375,7 @@ func TestUnsafeAfterStart(t *testing.T) {
 func TestUpRequirements(t *testing.T) {
 	l := newLab(t, false)
 	for version, ok := range map[string]bool{
-		"2.1.258 (Claude Code)": false, "1.9.999": false, "śmieci": false, "": false,
+		"2.1.258 (Claude Code)": false, "1.9.999": false, "garbage": false, "": false,
 		"2.1.259 (Claude Code)": true, "2.2.0": true, "3.0.0-beta": true,
 	} {
 		write(t, l.box, "claude-version", version+"\n")
@@ -395,18 +386,17 @@ func TestUpRequirements(t *testing.T) {
 	}
 	write(t, l.box, "claude-version", "9.0.0")
 
-	// Uszkodzone repozytorium agenta naprawia git init w kontenerze.
 	must(t, os.Remove(filepath.Join(l.c.main().agentGit(), "HEAD")))
 	l.c.verified = ""
 	l.up()
 
-	write(t, l.box, "up.out", `{"outcome":"error","message":"Command failed","description":"brak obrazu"}`)
+	write(t, l.box, "up.out", `{"outcome":"error","message":"Command failed","description":"no image"}`)
 	l.c.verified = ""
-	if _, err := l.c.Up(t.Context()); err == nil || !strings.Contains(err.Error(), "brak obrazu") {
+	if _, err := l.c.Up(t.Context()); err == nil || !strings.Contains(err.Error(), "no image") {
 		t.Fatal(err)
 	}
-	write(t, l.box, "up.out", "śmieci")
-	if _, err := l.c.Up(t.Context()); err == nil || !strings.Contains(err.Error(), "buduję") {
+	write(t, l.box, "up.out", "garbage")
+	if _, err := l.c.Up(t.Context()); err == nil || !strings.Contains(err.Error(), "building") {
 		t.Fatal(err)
 	}
 }
@@ -417,28 +407,26 @@ func TestChangedConfigRecreatesOwnContainer(t *testing.T) {
 	l.up()
 	start := l.head()
 	must(t, l.r.Prepare(ctx, branch, start))
-	want := l.commit("praca agenta")
-	// Nowy proces bez zmian konfiguracji podnosi ten sam kontener.
+	want := l.commit("agent work")
 	l.c.verified = ""
 	labels, _ := os.ReadFile(filepath.Join(l.box, "labels"))
 	l.up()
-	l.config(`{"image":"inny"}`)
+	l.config(`{"image":"other"}`)
 	l.up()
 	if now, _ := os.ReadFile(filepath.Join(l.box, "labels")); string(now) == string(labels) {
-		t.Fatal("został kontener ze starą konfiguracją")
+		t.Fatal("the container with the old configuration was kept")
 	}
-	// Nieprzeniesione commity przeżyły.
 	if got, err := l.r.Import(ctx, branch, start); got != want || err != nil {
 		t.Fatal(got, err)
 	}
-	for _, foreign := range []string{`{}`, `{"flow.task":"inne-zadanie"}`} {
+	for _, foreign := range []string{`{}`, `{"flow.task":"other-task"}`} {
 		write(t, l.box, "labels", foreign)
 		l.c.verified = ""
 		if _, err := l.c.Up(ctx); err == nil || !strings.Contains(err.Error(), "docker rm -f 0123456789ab") {
 			t.Fatal(err)
 		}
 		if now, _ := os.ReadFile(filepath.Join(l.box, "labels")); string(now) != foreign {
-			t.Fatal("cudzy kontener został zastąpiony")
+			t.Fatal("a foreign container was replaced")
 		}
 	}
 }
@@ -450,21 +438,20 @@ func TestRemove(t *testing.T) {
 	must(t, l.c.Remove(t.Context()))
 	must(t, l.r.Remove())
 	if exists("labels") || exists("running") {
-		t.Fatal("kontener został")
+		t.Fatal("the container was left")
 	}
 	for _, path := range []string{l.c.runDir().Dir, l.c.main().agentGit(), l.c.main().gitFile()} {
 		if _, err := os.Lstat(path); err == nil {
-			t.Fatal("został", path)
+			t.Fatal("left behind", path)
 		}
 	}
-	write(t, l.box, "labels", `{"flow.task":"inne"}`)
+	write(t, l.box, "labels", `{"flow.task":"other"}`)
 	must(t, l.c.Remove(t.Context()))
 	if !exists("labels") {
-		t.Fatal("usunięto cudzy kontener")
+		t.Fatal("a foreign container was removed")
 	}
 }
 
-// Praca agenta w dwóch repozytoriach trafia osobno do każdego.
 func TestTwoRepos(t *testing.T) {
 	both := func(t *testing.T, linked bool) {
 		l := newLab(t, linked, "panel")
@@ -486,22 +473,22 @@ func TestTwoRepos(t *testing.T) {
 			start, err := r.git().Head(ctx)
 			must(t, err)
 			must(t, r.Prepare(ctx, branch, start))
-			write(t, l.dir(i), "nowy", fmt.Sprint(i))
-			must(t, r.CommitLeftovers(ctx, "reszta"))
+			write(t, l.dir(i), "new", fmt.Sprint(i))
+			must(t, r.CommitLeftovers(ctx, "rest"))
 			l.syncBack()
 			got, err := r.Import(ctx, branch, start)
 			must(t, err)
-			if s := git(t, r.git().Root, "show", branch+":nowy"); got == start || s != fmt.Sprint(i) {
+			if s := git(t, r.git().Root, "show", branch+":new"); got == start || s != fmt.Sprint(i) {
 				t.Fatal(got, s)
 			}
 		}
 		var out bytes.Buffer
-		if code, err := l.c.RunTests(ctx, "RUN1", dirs[1], "cat plik; ls ../"+filepath.Base(dirs[0]), &out); code != 0 || err != nil {
+		if code, err := l.c.RunTests(ctx, "RUN1", dirs[1], "cat file; ls ../"+filepath.Base(dirs[0]), &out); code != 0 || err != nil {
 			t.Fatal(code, err)
 		}
-		l.contains(out.String(), "panel\n", "nowy")
+		l.contains(out.String(), "panel\n", "new")
 	}
-	t.Run("zwykłe", func(t *testing.T) { both(t, false) })
+	t.Run("plain", func(t *testing.T) { both(t, false) })
 	t.Run("worktree", func(t *testing.T) { both(t, true) })
 }
 
@@ -509,38 +496,37 @@ func TestRepoCannotHideSystemDir(t *testing.T) {
 	l := newLab(t, true, "etc")
 	l.config(`{"image":"x","workspaceFolder":"/app"}`)
 	if _, err := l.c.Dirs(); err == nil {
-		t.Fatal("repozytorium w /etc")
+		t.Fatal("repository at /etc")
 	}
-	l.config(`{"image":"x","workspaceFolder":"/praca/${localWorkspaceFolderBasename}"}`)
-	if dirs, err := l.c.Dirs(); err != nil || dirs[0] != "/praca/zadanie" || dirs[1] != "/praca/etc" {
+	l.config(`{"image":"x","workspaceFolder":"/work/${localWorkspaceFolderBasename}"}`)
+	if dirs, err := l.c.Dirs(); err != nil || dirs[0] != "/work/task" || dirs[1] != "/work/etc" {
 		t.Fatal(dirs, err)
 	}
 }
 
-// Agent może podłożyć w swoim katalogu dowiązanie do pliku hosta.
 func TestAgentDirCannotEscape(t *testing.T) {
 	l := newLab(t, false)
 	l.up()
-	victim := filepath.Join(l.c.Home, "ofiara")
-	write(t, l.c.Home, "ofiara", "ważne")
+	victim := filepath.Join(l.c.Home, "victim")
+	write(t, l.c.Home, "victim", "important")
 	must(t, os.Symlink(victim, filepath.Join(l.c.main().agentGit(), checkFile)))
 	l.c.verified = ""
 	l.up()
-	if data, _ := os.ReadFile(victim); string(data) != "ważne" {
-		t.Fatalf("plik hosta nadpisany: %q", data)
+	if data, _ := os.ReadFile(victim); string(data) != "important" {
+		t.Fatalf("host file overwritten: %q", data)
 	}
 }
 
 func TestEnvironment(t *testing.T) {
 	l := newLab(t, false)
 	for _, name := range []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} {
-		t.Setenv(name, "tajny")
+		t.Setenv(name, "secret")
 	}
 	l.up()
 	env, _ := os.ReadFile(filepath.Join(l.box, "env"))
 	l.contains(string(env), "DOCKER_HOST=unix://")
-	if strings.Contains(string(env), "tajny") {
-		t.Fatal("token w środowisku devcontainer CLI")
+	if strings.Contains(string(env), "secret") {
+		t.Fatal("token in the devcontainer CLI environment")
 	}
 }
 

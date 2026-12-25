@@ -1,6 +1,3 @@
-// Package gitx obsługuje prawdziwe repozytorium na hoście. Workspace może
-// zmieniać agent, więc każdy plik w nim to dane, a Git nie może uruchomić przez
-// nie żadnego programu ani wypisać czegoś innego, niż jest w kodzie.
 package gitx
 
 import (
@@ -19,17 +16,14 @@ import (
 	"github.com/prajpold/flow/internal/state"
 )
 
-// ErrNotRepo: katalog nie leży w katalogu roboczym Gita.
-var ErrNotRepo = errors.New("to nie jest katalog roboczy repozytorium Gita")
+var ErrNotRepo = errors.New("this is not a working directory of a Git repository")
 
-// Repo wskazuje jeden worktree. Ścieżki są bezwzględne i bez dowiązań.
 type Repo struct {
-	Root   string // katalog roboczy
+	Root   string
 	GitDir string
-	Common string // wspólny dla wszystkich worktree
+	Common string
 }
 
-// Find znajduje repozytorium, do którego należy katalog.
 func Find(ctx context.Context, dir string) (Repo, error) {
 	cmd := Command(ctx, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir")
 	cmd.Dir = dir
@@ -42,7 +36,7 @@ func Find(ctx context.Context, dir string) (Repo, error) {
 	}
 	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
 	if len(lines) != 3 {
-		return Repo{}, fmt.Errorf("nieoczekiwana odpowiedź git rev-parse w %s", dir)
+		return Repo{}, fmt.Errorf("unexpected git rev-parse response in %s", dir)
 	}
 	for i := range lines {
 		if lines[i], err = filepath.EvalSymlinks(lines[i]); err != nil {
@@ -52,7 +46,6 @@ func Find(ctx context.Context, dir string) (Repo, error) {
 	return Repo{Root: lines[0], GitDir: lines[1], Common: lines[2]}, nil
 }
 
-// ID to repo-id: nazwa repozytorium i skrót ścieżki wspólnego katalogu Gita.
 func (r Repo) ID() string {
 	name := filepath.Base(r.Common)
 	if name == ".git" {
@@ -61,16 +54,12 @@ func (r Repo) ID() string {
 	return state.RepoID(strings.TrimSuffix(name, ".git"), r.Common)
 }
 
-// Linked mówi, czy to dodatkowy worktree, w którym .git jest plikiem.
 func (r Repo) Linked() bool { return r.GitDir != filepath.Join(r.Root, ".git") }
 
-// Command to git bez repozytorium. Hooki i fsmonitor są wyłączone, bo
-// uruchomiłyby cudzy program.
 func Command(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", append([]string{
 		"-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
 	}, args...)...)
-	// GIT_DIR i podobne wskazałyby inne repozytorium niż bieżący katalog.
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, "GIT_") || strings.HasPrefix(kv, "GIT_PAGER=") {
 			cmd.Env = append(cmd.Env, kv)
@@ -79,10 +68,8 @@ func Command(ctx context.Context, args ...string) *exec.Cmd {
 	return cmd
 }
 
-// Command to git w tym repozytorium.
 func (r Repo) Command(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := Command(ctx, append([]string{
-		// Agent może przywrócić plikowi stary czas i rozmiar, ale nie ctime.
 		"-c", "core.trustctime=true", "-c", "core.checkStat=default", "-c", "core.untrackedCache=false",
 		"-c", "core.safecrlf=false", "-c", "core.quotePath=false",
 		"-c", "gc.auto=0", "-c", "maintenance.auto=false",
@@ -96,7 +83,6 @@ func (r Repo) run(ctx context.Context, args ...string) (string, error) {
 	return output(ctx, r.Command(ctx, args...))
 }
 
-// line zwraca wynik bez końca linii.
 func (r Repo) line(ctx context.Context, args ...string) (string, error) {
 	out, err := r.run(ctx, args...)
 	return strings.TrimSuffix(out, "\n"), err
@@ -108,11 +94,9 @@ func output(ctx context.Context, cmd *exec.Cmd) (string, error) {
 	return out.String(), err
 }
 
-// pipe uruchamia Gita i dołącza do błędu to, co napisał na stderr.
 func pipe(ctx context.Context, cmd *exec.Cmd, out io.Writer) error {
 	var errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = out, &errOut
-	// Przerwany git ma zdążyć usunąć swoje pliki .lock.
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 5 * time.Second
 	err := cmd.Run()
@@ -128,7 +112,6 @@ func pipe(ctx context.Context, cmd *exec.Cmd, out io.Writer) error {
 	return fmt.Errorf("git: %w", err)
 }
 
-// exitCode zwraca -1, gdy błąd nie jest kodem wyjścia Gita.
 func exitCode(err error) int {
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
@@ -154,7 +137,7 @@ func (r Repo) Head(ctx context.Context) (string, error) { return r.commit(ctx, "
 func (r Repo) Resolve(ctx context.Context, branch string) (string, error) {
 	c, err := r.commit(ctx, "refs/heads/"+branch)
 	if exitCode(err) > 0 {
-		return "", fmt.Errorf("nie ma lokalnego brancha %s", branch)
+		return "", fmt.Errorf("there is no local branch %s", branch)
 	}
 	return c, err
 }
@@ -167,14 +150,11 @@ func (r Repo) refExists(ctx context.Context, ref string) (bool, error) {
 	return err == nil, err
 }
 
-// DefaultBranch bierze branch, na który wskazuje origin/HEAD, a bez niego main
-// albo master. Branch musi istnieć lokalnie.
 func (r Repo) DefaultBranch(ctx context.Context) (string, error) {
 	const prefix = "refs/remotes/origin/"
 	candidates := []string{"main", "master"}
 	head, err := r.line(ctx, "symbolic-ref", "--quiet", prefix+"HEAD")
 	if err == nil && strings.HasPrefix(head, prefix) {
-		// Origin wskazuje jednoznacznie, więc nie zgadujemy innego.
 		candidates = []string{strings.TrimPrefix(head, prefix)}
 	} else if err != nil && exitCode(err) != 1 {
 		return "", err
@@ -214,13 +194,11 @@ func (r Repo) IsAncestor(ctx context.Context, ancestor, commit string) (bool, er
 func (r Repo) MergeBase(ctx context.Context, a, b string) (string, error) {
 	out, err := r.line(ctx, "merge-base", a, b)
 	if exitCode(err) == 1 {
-		return "", errors.New("branch zadania i główny branch nie mają wspólnej historii")
+		return "", errors.New("the task branch and the main branch share no history")
 	}
 	return out, err
 }
 
-// WorkTree liczy drzewo na kopii indeksu, więc prawdziwy się nie zmienia.
-// Kopia, a nie pusty indeks, bo Git nie musi wtedy czytać wszystkich plików.
 func (r Repo) WorkTree(ctx context.Context) (string, error) {
 	dir, err := os.MkdirTemp("", "flow-index-*")
 	if err != nil {
@@ -239,21 +217,17 @@ func (r Repo) WorkTree(ctx context.Context) (string, error) {
 	if _, err := run("add", "--all", "--", "."); err != nil {
 		return "", err
 	}
-	// Z zagnieżdżonego repozytorium Git zapisałby tylko numer commita, więc
-	// zmiany plików w nim byłyby niewidoczne.
 	stage, err := run("ls-files", "--stage")
 	if err != nil {
 		return "", err
 	}
 	if hasGitlink(stage) {
-		return "", errors.New("w katalogu projektu jest zagnieżdżone repozytorium Gita, usuń je albo dodaj do .gitignore")
+		return "", errors.New("the project directory contains a nested Git repository, remove it or add it to .gitignore")
 	}
 	tree, err := run("write-tree")
 	return strings.TrimSpace(tree), err
 }
 
-// copyIndex zachowuje czas pliku, bo po nim Git poznaje wpisy, których nie
-// może uznać za niezmienione bez czytania treści.
 func copyIndex(from, to string) error {
 	data, err := os.ReadFile(from)
 	if errors.Is(err, os.ErrNotExist) {
@@ -295,7 +269,6 @@ func (r Repo) BehindOrigin(ctx context.Context, branch string) (bool, error) {
 	return n > 0, err
 }
 
-// Identity zwraca autora z konfiguracji Gita na hoście.
 func (r Repo) Identity(ctx context.Context) (name, email string, err error) {
 	if name, err = r.config(ctx, "user.name"); err != nil {
 		return "", "", err
@@ -304,7 +277,7 @@ func (r Repo) Identity(ctx context.Context) (name, email string, err error) {
 		return "", "", err
 	}
 	if name == "" || email == "" {
-		return "", "", errors.New("Git nie zna autora commitów, ustaw: git config --global user.name i user.email")
+		return "", "", errors.New("Git does not know the commit author, set: git config --global user.name and user.email")
 	}
 	return name, email, nil
 }
@@ -317,10 +290,7 @@ func (r Repo) config(ctx context.Context, args ...string) (string, error) {
 	return out, err
 }
 
-// HooksInWorkspace zwraca ustawione przez człowieka core.hooksPath, jeśli
-// wskazuje do workspace. Jego własny git uruchomiłby wtedy pliki agenta.
 func (r Repo) HooksInWorkspace(ctx context.Context) (string, error) {
-	// Bez Command, bo on sam nadpisuje core.hooksPath.
 	cmd := exec.CommandContext(ctx, "git", "--git-dir="+r.GitDir, "--work-tree="+r.Root,
 		"config", "--type=path", "--get", "core.hooksPath")
 	cmd.Dir, cmd.Env = r.Root, Command(ctx).Env
@@ -346,11 +316,8 @@ func (r Repo) HooksInWorkspace(ctx context.Context) (string, error) {
 	return path, nil
 }
 
-// maxExcludes mieści się w limicie długości argumentu na Linuksie.
 const maxExcludes = 64 << 10
 
-// Excludes zwraca prywatne wzorce ignorowania człowieka. Bez nich agent
-// zacommitowałby na przykład .DS_Store, którego host nie widzi jako zmiany.
 func (r Repo) Excludes(ctx context.Context) (string, error) {
 	global, err := r.config(ctx, "--type=path", "core.excludesFile")
 	if err != nil {
@@ -376,7 +343,7 @@ func (r Repo) Excludes(ctx context.Context) (string, error) {
 		out.WriteByte('\n')
 	}
 	if out.Len() > maxExcludes {
-		return "", errors.New("prywatne pliki ignorowania Gita są za duże")
+		return "", errors.New("private Git ignore files are too large")
 	}
 	return out.String(), nil
 }

@@ -15,17 +15,14 @@ import (
 
 var _ engine.Repo = Repo{}
 
-// lab to prawdziwe repozytorium z branchem zadania i repozytorium agenta.
 type lab struct {
 	t     *testing.T
-	r     Repo // worktree z otwartym feat/x
+	r     Repo
 	main  string
 	agent string
-	base  string // commit początkowy
+	base  string
 }
 
-// newLab: w wariancie worktree branch zadania jest w osobnym katalogu, a main
-// zostaje otwarty w głównym.
 func newLab(t *testing.T, linked bool) *lab {
 	t.Helper()
 	isolate(t)
@@ -33,14 +30,14 @@ func newLab(t *testing.T, linked bool) *lab {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := &lab{t: t, main: filepath.Join(tmp, "projekt"), agent: filepath.Join(tmp, "agent")}
+	l := &lab{t: t, main: filepath.Join(tmp, "project"), agent: filepath.Join(tmp, "agent")}
 	os.Mkdir(l.main, 0o700)
 	l.git(l.main, "init", "-q", "-b", "main")
-	l.write(l.main, "plik", "start\n")
+	l.write(l.main, "file", "start\n")
 	l.commit(l.main, "start")
 	dir := l.main
 	if linked {
-		dir = filepath.Join(tmp, "zadanie")
+		dir = filepath.Join(tmp, "task")
 		l.git(l.main, "worktree", "add", "-q", "-b", "feat/x", dir)
 	} else {
 		l.git(l.main, "switch", "-q", "-c", "feat/x")
@@ -94,7 +91,6 @@ func (l *lab) commit(dir, msg string) string {
 	return l.git(dir, "rev-parse", "HEAD")
 }
 
-// startAgent zakłada repozytorium agenta z paczki, tak jak w kontenerze.
 func (l *lab) startAgent() {
 	l.t.Helper()
 	var b bytes.Buffer
@@ -113,7 +109,6 @@ func (l *lab) bundle(args ...string) string {
 	return file
 }
 
-// refs to wszystkie refy hosta; pokazuje każdą niechcianą zmianę.
 func (l *lab) refs() string { return l.git(l.r.Root, "for-each-ref") }
 
 func must(t *testing.T, err error) {
@@ -124,7 +119,7 @@ func must(t *testing.T, err error) {
 }
 
 func both(t *testing.T, fn func(t *testing.T, l *lab)) {
-	for name, linked := range map[string]bool{"zwykłe": false, "worktree": true} {
+	for name, linked := range map[string]bool{"plain": false, "worktree": true} {
 		t.Run(name, func(t *testing.T) { fn(t, newLab(t, linked)) })
 	}
 }
@@ -134,8 +129,7 @@ func TestFind(t *testing.T) {
 	os.Mkdir(filepath.Join(l.main, "sub"), 0o700)
 	link := filepath.Join(t.TempDir(), "link")
 	os.Symlink(l.main, link)
-	// Zmienna z hooka nie może wskazać innego repozytorium.
-	t.Setenv("GIT_DIR", "/nie/ma")
+	t.Setenv("GIT_DIR", "/no/such")
 	want := Repo{Root: l.main, GitDir: l.main + "/.git", Common: l.main + "/.git"}
 	for _, from := range []string{l.main, l.main + "/sub", link} {
 		if r, err := Find(t.Context(), from); err != nil || r != want {
@@ -152,15 +146,15 @@ func TestFind(t *testing.T) {
 
 func TestBranchAndHead(t *testing.T) {
 	both(t, func(t *testing.T, l *lab) {
-		l.git(l.r.Root, "tag", "feat/x") // tag o tej samej nazwie nic nie zmienia
+		l.git(l.r.Root, "tag", "feat/x")
 		if b, err := l.r.Branch(t.Context()); b != "feat/x" || err != nil {
 			t.Fatal(b, err)
 		}
 		if h, err := l.r.Head(t.Context()); h != l.base || err != nil {
 			t.Fatal(h, err)
 		}
-		if _, err := l.r.Resolve(t.Context(), "nie-ma"); err == nil {
-			t.Fatal("znaleziono nieistniejący branch")
+		if _, err := l.r.Resolve(t.Context(), "missing"); err == nil {
+			t.Fatal("found a branch that does not exist")
 		}
 		l.git(l.r.Root, "checkout", "-q", "--detach")
 		if b, err := l.r.Branch(t.Context()); b != "" || err != nil {
@@ -174,13 +168,13 @@ func TestDefaultBranch(t *testing.T) {
 	want := func(b string) {
 		t.Helper()
 		if got, err := l.r.DefaultBranch(t.Context()); got != b || err != nil {
-			t.Fatalf("%q, %v, chcę %q", got, err, b)
+			t.Fatalf("%q, %v, want %q", got, err, b)
 		}
 	}
 	want("main")
 	l.git(l.main, "update-ref", "refs/remotes/origin/develop", l.base)
 	l.git(l.main, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop")
-	want("") // develop nie ma lokalnie, a zgadywanie main byłoby błędem
+	want("")
 	l.git(l.main, "branch", "develop")
 	want("develop")
 }
@@ -194,7 +188,7 @@ func TestWorkTree(t *testing.T) {
 			got, err := l.r.WorkTree(ctx)
 			must(t, err)
 			if after, _ := os.ReadFile(l.r.GitDir + "/index"); !bytes.Equal(index, after) {
-				t.Fatal("prawdziwy indeks się zmienił")
+				t.Fatal("the real index changed")
 			}
 			return got
 		}
@@ -202,64 +196,62 @@ func TestWorkTree(t *testing.T) {
 		if want, _ := l.r.CommitTree(ctx, l.base); start != want {
 			t.Fatal(start, want)
 		}
-		l.write(l.r.Root, "nowy", "x")
+		l.write(l.r.Root, "new", "x")
 		untracked := tree()
 		if untracked == start {
-			t.Fatal("nieśledzony plik niewidoczny")
+			t.Fatal("untracked file is invisible")
 		}
 		if clean, _ := l.r.Clean(ctx); clean {
-			t.Fatal("nieśledzony plik nie brudzi katalogu")
+			t.Fatal("untracked file does not make the directory dirty")
 		}
-		l.write(l.r.Root, ".gitignore", "nowy\n")
+		l.write(l.r.Root, ".gitignore", "new\n")
 		ignoring := tree()
-		l.write(l.r.Root, "nowy", "y")
+		l.write(l.r.Root, "new", "y")
 		if tree() != ignoring {
-			t.Fatal("ignorowany plik zmienia odcisk")
+			t.Fatal("ignored file changes the fingerprint")
 		}
-		// Ten sam rozmiar i czas modyfikacji nie ukryje zmiany.
 		l.commit(l.r.Root, "ignore")
 		before := tree()
-		path := filepath.Join(l.r.Root, "plik")
+		path := filepath.Join(l.r.Root, "file")
 		info, _ := os.Stat(path)
-		l.write(l.r.Root, "plik", "STARt\n")
+		l.write(l.r.Root, "file", "STARt\n")
 		os.Chtimes(path, info.ModTime(), info.ModTime())
 		if tree() == before {
-			t.Fatal("zmiana ukryta czasem pliku")
+			t.Fatal("change hidden by the file time")
 		}
 	})
 }
 
 func TestNestedRepoIsRejected(t *testing.T) {
 	l := newLab(t, false)
-	l.git(l.main, "init", "-q", "obce")
-	l.write(l.main, "obce/a", "a")
-	l.commit(filepath.Join(l.main, "obce"), "a")
-	if _, err := l.r.WorkTree(t.Context()); err == nil || !strings.Contains(err.Error(), "zagnieżdżone") {
+	l.git(l.main, "init", "-q", "foreign-dir")
+	l.write(l.main, "foreign-dir/a", "a")
+	l.commit(filepath.Join(l.main, "foreign-dir"), "a")
+	if _, err := l.r.WorkTree(t.Context()); err == nil || !strings.Contains(err.Error(), "nested") {
 		t.Fatal(err)
 	}
-	l.git(l.main, "add", "obce")
+	l.git(l.main, "add", "foreign-dir")
 	if ok, err := l.r.HasSubmodules(t.Context()); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
 }
 
-// Agent może podłożyć pliki, ale żaden program z workspace się nie uruchomi.
 func TestNothingRunsFromWorkspace(t *testing.T) {
 	both(t, func(t *testing.T, l *lab) {
-		mark := filepath.Join(t.TempDir(), "uruchomiony")
-		script := filepath.Join(l.r.Root, "zly.sh")
+		mark := filepath.Join(t.TempDir(), "executed")
+		script := filepath.Join(l.r.Root, "bad.sh")
 		must(t, os.WriteFile(script, []byte("#!/bin/sh\ntouch '"+mark+"'\ncat\n"), 0o700))
-		hooks := filepath.Join(l.r.Root, "hooki")
+		hooks := filepath.Join(l.r.Root, "hooks")
 		os.Mkdir(hooks, 0o700)
 		for _, h := range []string{"reference-transaction", "post-index-change", "pre-commit", "post-merge", "pre-merge-commit"} {
 			must(t, os.Symlink(script, filepath.Join(hooks, h)))
 		}
-		l.git(l.r.Root, "config", "core.hooksPath", "hooki")
+		l.git(l.r.Root, "config", "core.hooksPath", "hooks")
 		l.git(l.r.Root, "config", "core.fsmonitor", script)
-		l.git(l.r.Root, "config", "diff.zly.command", script)
-		l.git(l.r.Root, "config", "diff.zly.textconv", script)
-		l.write(l.r.Root, ".gitattributes", "* diff=zly\n")
-		if p, err := l.r.HooksInWorkspace(t.Context()); p != "hooki" || err != nil {
+		l.git(l.r.Root, "config", "diff.bad.command", script)
+		l.git(l.r.Root, "config", "diff.bad.textconv", script)
+		l.write(l.r.Root, ".gitattributes", "* diff=bad\n")
+		if p, err := l.r.HooksInWorkspace(t.Context()); p != "hooks" || err != nil {
 			t.Fatal(p, err)
 		}
 		tree, err := l.r.WorkTree(t.Context())
@@ -270,14 +262,14 @@ func TestNothingRunsFromWorkspace(t *testing.T) {
 		must(t, err)
 		must(t, l.r.advance(t.Context(), "feat/x", l.base, l.base))
 		if _, err := os.Stat(mark); err == nil {
-			t.Fatal("program z workspace uruchomił się na hoście")
+			t.Fatal("a program from the workspace ran on the host")
 		}
 	})
 }
 
 func TestHooksPathOutside(t *testing.T) {
 	l := newLab(t, false)
-	for _, path := range []string{"", "/usr/local/hooki", l.main + "/.git/hooks", "~/hooki"} {
+	for _, path := range []string{"", "/usr/local/hooks", l.main + "/.git/hooks", "~/hooks"} {
 		if path != "" {
 			l.git(l.main, "config", "core.hooksPath", path)
 		}
@@ -291,15 +283,15 @@ func TestDiff(t *testing.T) {
 	l := newLab(t, false)
 	l.git(l.main, "config", "diff.noprefix", "true")
 	l.git(l.main, "config", "color.ui", "always")
-	l.git(l.main, "mv", "plik", "ż ółw")
-	c := l.commit(l.main, "nazwa")
+	l.git(l.main, "mv", "file", "é ñandu")
+	c := l.commit(l.main, "name")
 	d, err := l.r.Diff(t.Context(), l.base, c, "")
 	must(t, err)
-	if !slices.Equal(d.Files, []string{"plik", "ż ółw"}) || strings.Contains(d.Text, "\x1b") || d.Stat == "" {
+	if !slices.Equal(d.Files, []string{"file", "é ñandu"}) || strings.Contains(d.Text, "\x1b") || d.Stat == "" {
 		t.Fatalf("%+v", d)
 	}
-	if !strings.Contains(d.Text, "a/plik") {
-		t.Fatalf("diff bez prefiksów: %s", d.Text)
+	if !strings.Contains(d.Text, "a/file") {
+		t.Fatalf("diff without prefixes: %s", d.Text)
 	}
 	d, err = l.r.Diff(t.Context(), c, c, "")
 	must(t, err)
@@ -310,11 +302,11 @@ func TestDiff(t *testing.T) {
 
 func TestDiffPrefix(t *testing.T) {
 	l := newLab(t, false)
-	l.write(l.r.Root, "plik", "nowe\n")
+	l.write(l.r.Root, "file", "new\n")
 	c := l.commit(l.r.Root, "x")
 	d, err := l.r.Diff(t.Context(), l.base, c, "api")
 	must(t, err)
-	if !strings.Contains(d.Text, "--- a/api/plik\n+++ b/api/plik\n") || !slices.Equal(d.Files, []string{"plik"}) {
+	if !strings.Contains(d.Text, "--- a/api/file\n+++ b/api/file\n") || !slices.Equal(d.Files, []string{"file"}) {
 		t.Fatalf("%+v", d)
 	}
 }
@@ -335,13 +327,13 @@ func TestBehindOriginAndIdentity(t *testing.T) {
 	}
 	os.Remove(filepath.Join(os.Getenv("HOME"), ".gitconfig"))
 	if _, _, err := l.r.Identity(t.Context()); err == nil {
-		t.Fatal("brak autora nie jest błędem")
+		t.Fatal("a missing author is not an error")
 	}
 }
 
 func TestBundleHasOnlyTaskBranch(t *testing.T) {
 	l := newLab(t, false)
-	l.git(l.main, "branch", "tajny")
+	l.git(l.main, "branch", "secret")
 	l.git(l.main, "tag", "v1")
 	l.startAgent()
 	if got := l.git(l.agent, "for-each-ref", "--format=%(refname)"); got != "refs/heads/feat/x" {
@@ -352,16 +344,15 @@ func TestBundleHasOnlyTaskBranch(t *testing.T) {
 func TestImport(t *testing.T) {
 	both(t, func(t *testing.T, l *lab) {
 		l.startAgent()
-		l.write(l.agent, "nowy", "agent\n")
-		l.commit(l.agent, "krok 1")
-		l.write(l.agent, "plik", "zmiana\n")
-		want := l.commit(l.agent, "krok 2")
-		// Kontener ma ten sam workspace, więc pliki na hoście już są nowe.
-		l.write(l.r.Root, "nowy", "agent\n")
-		l.write(l.r.Root, "plik", "zmiana\n")
+		l.write(l.agent, "new", "agent\n")
+		l.commit(l.agent, "step 1")
+		l.write(l.agent, "file", "change\n")
+		want := l.commit(l.agent, "step 2")
+		l.write(l.r.Root, "new", "agent\n")
+		l.write(l.r.Root, "file", "change\n")
 		mainBefore := l.git(l.r.Root, "rev-parse", "main")
 		file := l.bundle(l.base + "..feat/x")
-		for range 2 { // drugi raz to powtórka po awarii
+		for range 2 {
 			got, err := l.r.ImportBundle(t.Context(), "feat/x", file)
 			if err != nil || got != want {
 				t.Fatal(got, err)
@@ -371,56 +362,55 @@ func TestImport(t *testing.T) {
 			t.Fatal(h)
 		}
 		if clean, err := l.r.Clean(t.Context()); !clean || err != nil {
-			t.Fatal("katalog nie jest czysty", err)
+			t.Fatal("the directory is not clean", err)
 		}
 		if l.git(l.r.Root, "rev-parse", "main") != mainBefore || strings.Contains(l.refs(), "refs/flow") {
-			t.Fatalf("refy: %s", l.refs())
+			t.Fatalf("refs: %s", l.refs())
 		}
 	})
 }
 
-// Każda odrzucona paczka zostawia hosta bez zmian.
 func TestImportRejects(t *testing.T) {
 	cases := map[string]func(l *lab) string{
-		"rozbieżna historia": func(l *lab) string {
+		"diverged history": func(l *lab) string {
 			l.write(l.agent, "a", "a")
 			l.commit(l.agent, "agent")
 			file := l.bundle(l.base + "..feat/x")
 			l.write(l.r.Root, "b", "b")
-			l.commit(l.r.Root, "człowiek")
+			l.commit(l.r.Root, "human")
 			return file
 		},
-		"przepisana historia": func(l *lab) string {
-			l.git(l.agent, "commit", "-q", "--amend", "-m", "inny początek")
+		"rewritten history": func(l *lab) string {
+			l.git(l.agent, "commit", "-q", "--amend", "-m", "different start")
 			return l.bundle("feat/x")
 		},
-		"submoduł także usunięty później": func(l *lab) string {
-			l.git(l.agent, "update-index", "--add", "--cacheinfo", "160000,"+l.base+",modul")
-			l.git(l.agent, "commit", "-q", "-m", "submoduł")
-			l.git(l.agent, "rm", "-q", "--cached", "modul")
-			l.git(l.agent, "commit", "-q", "-m", "już bez")
+		"submodule, also when removed later": func(l *lab) string {
+			l.git(l.agent, "update-index", "--add", "--cacheinfo", "160000,"+l.base+",module")
+			l.git(l.agent, "commit", "-q", "-m", "submodule")
+			l.git(l.agent, "rm", "-q", "--cached", "module")
+			l.git(l.agent, "commit", "-q", "-m", "already without")
 			return l.bundle(l.base + "..feat/x")
 		},
-		"brak brancha zadania": func(l *lab) string {
+		"no task branch": func(l *lab) string {
 			l.git(l.agent, "switch", "-q", "-c", "main")
 			l.write(l.agent, "a", "a")
-			l.commit(l.agent, "agent na main")
+			l.commit(l.agent, "agent on main")
 			return l.bundle(l.base + "..main")
 		},
-		"plik .git w drzewie": func(l *lab) string {
-			blob := l.git(l.agent, "hash-object", "-w", "plik")
+		".git file in the tree": func(l *lab) string {
+			blob := l.git(l.agent, "hash-object", "-w", "file")
 			cmd := exec.Command("git", "mktree")
 			cmd.Dir, cmd.Stdin = l.agent, strings.NewReader("100644 blob "+blob+"\t.git\n")
 			tree, err := cmd.Output()
 			must(l.t, err)
-			c := l.git(l.agent, "commit-tree", strings.TrimSpace(string(tree)), "-p", l.base, "-m", "zły")
+			c := l.git(l.agent, "commit-tree", strings.TrimSpace(string(tree)), "-p", l.base, "-m", "bad")
 			l.git(l.agent, "update-ref", "refs/heads/feat/x", c)
 			return l.bundle(l.base + "..feat/x")
 		},
-		"śmieci": func(l *lab) string {
+		"garbage": func(l *lab) string {
 			l.write(l.t.TempDir(), "x", "")
-			file := filepath.Join(l.t.TempDir(), "zla.bundle")
-			must(l.t, os.WriteFile(file, []byte("nie paczka"), 0o600))
+			file := filepath.Join(l.t.TempDir(), "bad.bundle")
+			must(l.t, os.WriteFile(file, []byte("not a bundle"), 0o600))
 			return file
 		},
 	}
@@ -431,21 +421,20 @@ func TestImportRejects(t *testing.T) {
 			file := make(l)
 			before := l.refs()
 			if got, err := l.r.ImportBundle(t.Context(), "feat/x", file); err == nil {
-				t.Fatal("przyjęto", got)
+				t.Fatal("accepted", got)
 			}
 			if after := l.refs(); after != before {
-				t.Fatalf("refy hosta się zmieniły:\n%s\n%s", before, after)
+				t.Fatalf("host refs changed:\n%s\n%s", before, after)
 			}
 		})
 	}
 }
 
-// Branch agenta o nazwie głównego brancha nie rusza main na hoście.
 func TestImportIgnoresAgentMain(t *testing.T) {
 	l := newLab(t, false)
 	l.startAgent()
 	l.write(l.agent, "a", "a")
-	want := l.commit(l.agent, "zadanie")
+	want := l.commit(l.agent, "task")
 	l.git(l.agent, "branch", "main")
 	before := l.git(l.main, "rev-parse", "main")
 	got, err := l.r.ImportBundle(t.Context(), "feat/x", l.bundle(l.base+"..feat/x", "main"))
@@ -463,7 +452,7 @@ func TestImportRollsBackWhenIndexLocked(t *testing.T) {
 	before := l.refs()
 	l.write(l.r.GitDir, "index.lock", "")
 	if _, err := l.r.ImportBundle(t.Context(), "feat/x", file); err == nil {
-		t.Fatal("import przy zablokowanym indeksie")
+		t.Fatal("import with a locked index")
 	}
 	if l.refs() != before {
 		t.Fatal(l.refs())
@@ -472,39 +461,37 @@ func TestImportRollsBackWhenIndexLocked(t *testing.T) {
 
 func TestMerge(t *testing.T) {
 	both(t, func(t *testing.T, l *lab) {
-		l.write(l.r.Root, "nowy", "x")
-		c := l.commit(l.r.Root, "zadanie")
+		l.write(l.r.Root, "new", "x")
+		c := l.commit(l.r.Root, "task")
 		got, err := l.r.Merge(t.Context(), "main", l.base, c, "Merge branch 'feat/x'")
 		must(t, err)
 		if p := l.git(l.main, "rev-list", "--parents", "-1", "main"); p != got+" "+l.base+" "+c {
 			t.Fatal(p)
 		}
 		if l.git(l.main, "log", "-1", "--format=%s", "main") != "Merge branch 'feat/x'" {
-			t.Fatal("zły opis")
+			t.Fatal("bad message")
 		}
 		for _, dir := range []string{l.main, l.r.Root} {
 			if s := l.git(dir, "status", "--porcelain"); s != "" {
 				t.Fatalf("%s: %s", dir, s)
 			}
 		}
-		// Zgoda dotyczyła starego main.
 		if _, err := l.r.Merge(t.Context(), "main", l.base, c, "x"); err == nil {
-			t.Fatal("merge do zmienionego main")
+			t.Fatal("merge into a changed main")
 		}
 	})
 }
 
 func TestMergeConflict(t *testing.T) {
 	both(t, func(t *testing.T, l *lab) {
-		l.write(l.r.Root, "plik", "zadanie\n")
-		c := l.commit(l.r.Root, "zadanie")
-		// Zmiana na main bez przełączania brancha w tym katalogu.
+		l.write(l.r.Root, "file", "task\n")
+		c := l.commit(l.r.Root, "task")
 		dir := l.main
 		if !l.r.Linked() {
 			dir = filepath.Join(filepath.Dir(l.main), "tmp")
 			l.git(l.main, "worktree", "add", "-q", dir, "main")
 		}
-		l.write(dir, "plik", "main\n")
+		l.write(dir, "file", "main\n")
 		head := l.commit(dir, "main")
 		if !l.r.Linked() {
 			l.git(l.main, "worktree", "remove", dir)
@@ -517,45 +504,44 @@ func TestMergeConflict(t *testing.T) {
 			t.Fatal(err)
 		}
 		if l.refs() != before {
-			t.Fatal("konflikt zmienił refy")
+			t.Fatal("the conflict changed refs")
 		}
 		if s := l.git(l.main, "status", "--porcelain"); s != "" {
-			t.Fatalf("konflikt zostawił zmiany: %s", s)
+			t.Fatalf("the conflict left changes: %s", s)
 		}
 	})
 }
 
 func TestMergeNeedsCleanBase(t *testing.T) {
 	l := newLab(t, true)
-	l.write(l.r.Root, "nowy", "x")
-	c := l.commit(l.r.Root, "zadanie")
-	l.write(l.main, "robocze", "x")
+	l.write(l.r.Root, "new", "x")
+	c := l.commit(l.r.Root, "task")
+	l.write(l.main, "wip", "x")
 	if _, err := l.r.Merge(t.Context(), "main", l.base, c, "x"); err == nil {
-		t.Fatal("merge do brudnego katalogu")
+		t.Fatal("merge into a dirty directory")
 	}
 	if err := l.r.CheckMerge(t.Context(), "main", l.base, c); err == nil || !strings.Contains(err.Error(), l.main) {
 		t.Fatal(err)
 	}
 	if l.git(l.main, "rev-parse", "main") != l.base {
-		t.Fatal("main się zmienił")
+		t.Fatal("main changed")
 	}
 }
 
 func TestRemoveWorktree(t *testing.T) {
 	l := newLab(t, true)
-	l.write(l.r.Root, "nowy", "x")
+	l.write(l.r.Root, "new", "x")
 	if err := l.r.RemoveWorktree(t.Context()); err == nil {
-		t.Fatal("usunięto niezacommitowany plik")
+		t.Fatal("an uncommitted file was removed")
 	}
-	os.Remove(filepath.Join(l.r.Root, "nowy"))
+	os.Remove(filepath.Join(l.r.Root, "new"))
 	l.write(l.main, ".git/info/exclude", "*.log\n")
 	l.write(l.r.Root, "a.log", "x")
 	must(t, l.r.RemoveWorktree(t.Context()))
 	must(t, l.r.RemoveWorktree(t.Context()))
 	if _, err := os.Stat(l.r.Root); err == nil || l.git(l.main, "rev-parse", "feat/x") != l.base {
-		t.Fatal("katalog został albo branch zniknął")
+		t.Fatal("the directory was left or the branch is gone")
 	}
-	// Katalog usunięty ręcznie.
 	l.git(l.main, "worktree", "add", "-q", l.r.Root, "feat/x")
 	os.RemoveAll(l.r.Root)
 	must(t, l.r.RemoveWorktree(t.Context()))
@@ -564,6 +550,6 @@ func TestRemoveWorktree(t *testing.T) {
 	}
 	main, _ := Find(t.Context(), l.main)
 	if main.RemoveWorktree(t.Context()) == nil {
-		t.Fatal("główny katalog")
+		t.Fatal("main directory")
 	}
 }

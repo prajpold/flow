@@ -1,5 +1,3 @@
-// Package host łączy silnik z prawdziwym światem: Gitem, Dockerem, Claude'em
-// i katalogami użytkownika. Korzystają z niego CLI i TUI.
 package host
 
 import (
@@ -26,13 +24,11 @@ type Host struct {
 	Tokens auth.SecretStore
 }
 
-// StateDir i ConfigDir są takie same na macOS i Linuksie.
 func StateDir(home string) string  { return filepath.Join(home, ".local", "state", "flow") }
 func ConfigDir(home string) string { return filepath.Join(home, ".config", "flow") }
 
 func (h Host) Store() state.Store { return state.Store{Root: StateDir(h.Home)} }
 
-// Git zwraca worktree zapisany w stanie zadania.
 func Git(r state.Repo) gitx.Repo {
 	return gitx.Repo{Root: r.Worktree, GitDir: r.GitDir, Common: r.CommonDir}
 }
@@ -41,7 +37,6 @@ func (h Host) Trust(r state.Repo) trust.Store {
 	return trust.Store{Dir: filepath.Join(h.Store().RepoDir(r.ID), "trust"), Workspace: r.Worktree}
 }
 
-// Task zwraca silnik zadania o tym slugu.
 func (h Host) Task(slug string) (*engine.Engine, error) {
 	user, err := h.Config()
 	if err != nil {
@@ -82,14 +77,13 @@ func (h tools) Tools(st state.State, output io.Writer) *engine.Tools {
 	return t
 }
 
-// find znajduje worktree, do którego należy katalog. Pusty to bieżący.
 func find(ctx context.Context, dir string) (gitx.Repo, error) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return gitx.Repo{}, err
 	}
 	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-		return gitx.Repo{}, &engine.UsageError{Message: "nie ma katalogu " + dir}
+		return gitx.Repo{}, &engine.UsageError{Message: "no such directory: " + dir}
 	}
 	repo, err := gitx.Find(ctx, dir)
 	if errors.Is(err, gitx.ErrNotRepo) {
@@ -98,14 +92,11 @@ func find(ctx context.Context, dir string) (gitx.Repo, error) {
 	return repo, err
 }
 
-// describe opisuje worktree jako repozytorium zadania.
 func describe(r gitx.Repo) state.Repo {
 	info := repos.Of(r)
 	return state.Repo{ID: info.ID, Name: info.Name, Worktree: r.Root, GitDir: r.GitDir, CommonDir: r.Common}
 }
 
-// Here zwraca zadanie, do którego należy katalog, a gdy go nie ma, silnik
-// gotowy na nowe zadanie na otwartym branchu.
 func (h Host) Here(ctx context.Context, dir string) (*engine.Engine, error) {
 	repo, err := find(ctx, dir)
 	if err != nil {

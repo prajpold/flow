@@ -5,14 +5,11 @@ import (
 	"strings"
 )
 
-// alwaysCritical to pliki, które mogą wpłynąć na hosta, kontener lub
-// zachowanie agenta. Są krytyczne niezależnie od konfiguracji.
 var alwaysCritical = []string{
 	".flow/**", ".devcontainer/**", ".devcontainer.json", ".claude/**", "CLAUDE.md",
 	".mcp.json", ".husky/**", ".tuicrignore", ".gitignore", ".gitattributes",
 }
 
-// CriticalFiles wybiera z listy pliki krytyczne.
 func (r Repo) CriticalFiles(files []string) []string {
 	var out []string
 	for _, f := range files {
@@ -32,7 +29,6 @@ func matchAny(patterns []string, file string) bool {
 	return false
 }
 
-// match dopasowuje ścieżkę segment po segmencie; "**" to dowolna ich liczba.
 func match(pattern, file []string) bool {
 	if len(pattern) == 0 {
 		return len(file) == 0

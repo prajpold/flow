@@ -14,18 +14,15 @@ import (
 
 var varName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// launcher tworzy skrypt sh, który ustawia logowanie i zamienia się w claude.
-// Sekret przychodzi pierwszą linią stdin, a read nie czyta z potoku nic
-// ponad nią, więc reszta stdin to dokładnie prompt.
 func launcher(env auth.Env) (string, error) {
 	names := append(append([]string{env.SecretVar}, env.Unset...), env.UnsetPrefixes...)
 	for _, name := range append(names, slices.Collect(maps.Keys(env.Set))...) {
 		if !varName.MatchString(name) {
-			return "", fmt.Errorf("zła nazwa zmiennej środowiskowej %q", name)
+			return "", fmt.Errorf("bad environment variable name %q", name)
 		}
 	}
 	var b strings.Builder
-	b.WriteString("IFS= read -r flow_secret && [ -n \"$flow_secret\" ] || { echo 'flow: brak tokenu na stdin' >&2; exit 97; }\n")
+	b.WriteString("IFS= read -r flow_secret && [ -n \"$flow_secret\" ] || { echo 'flow: no token on stdin' >&2; exit 97; }\n")
 	for _, name := range env.Unset {
 		fmt.Fprintf(&b, "unset %s\n", name)
 	}
@@ -43,8 +40,6 @@ func launcher(env auth.Env) (string, error) {
 	return b.String(), nil
 }
 
-// mask zastępuje sekret gwiazdkami, także gdy jest podzielony między dwa
-// zapisy. Końcówkę, która może być początkiem sekretu, trzyma do flush.
 type mask struct {
 	secret  []byte
 	w       io.Writer
@@ -78,7 +73,6 @@ func (m *mask) flush() error {
 	return m.err
 }
 
-// tail pamięta koniec stderr.
 type tail struct {
 	max  int
 	data []byte

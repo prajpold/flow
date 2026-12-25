@@ -1,6 +1,3 @@
-// Package termtext usuwa z tekstu sekwencje sterujące terminala. Logi i
-// odpowiedzi agenta nie są zaufane: mogłyby zmienić tytuł okna, schowek albo
-// nadpisać na ekranie to, co człowiek ma zatwierdzić.
 package termtext
 
 import (
@@ -15,23 +12,20 @@ const esc = 0x1b
 type mode int
 
 const (
-	text      mode = iota
-	escape         // po ESC
-	escapeMid      // ESC i znaki pośrednie, na przykład ESC ( B
-	csi            // ESC [ parametry
-	str            // OSC, DCS, SOS, PM, APC: treść aż do BEL lub ST
-	strEscape      // ESC wewnątrz str, może zaczynać ST
+	text mode = iota
+	escape
+	escapeMid
+	csi
+	str
+	strEscape
 )
 
-// Writer przepuszcza zwykły tekst, tabulatory i końce linii. Sekwencja może
-// być podzielona między kilka wywołań Write. Błędów zapisu nie zwraca, bo
-// zamknięty terminal nie może przerwać pracy silnika.
 type Writer struct {
 	mu      sync.Mutex
 	w       io.Writer
 	mode    mode
 	cr      bool
-	pending []byte // niepełny znak UTF-8
+	pending []byte
 	out     []byte
 }
 
@@ -53,7 +47,6 @@ func (w *Writer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Strip czyści cały tekst naraz.
 func Strip(s string) string {
 	var b strings.Builder
 	_, _ = NewWriter(&b).Write([]byte(s))
@@ -92,7 +85,6 @@ func (w *Writer) step(r rune) {
 		case esc:
 			w.mode = strEscape
 		case '\n':
-			// Niedomknięta sekwencja nie może ukryć reszty logu.
 			w.text(r)
 		}
 	case strEscape:
@@ -115,7 +107,6 @@ func (w *Writer) text(r rune) {
 	case r == 0x90, r == 0x98, r >= 0x9d && r <= 0x9f:
 		w.mode = str
 	case r == '\r':
-		// Sam powrót karetki nadpisałby linię, więc zamienia się w nową.
 		w.cr = true
 	case r < 0x20 && r != '\n' && r != '\t', r >= 0x7f && r <= 0x9f, bidi(r):
 	default:
@@ -127,8 +118,6 @@ func (w *Writer) text(r rune) {
 	}
 }
 
-// bidi: znaki zmieniające kierunek pisma potrafią pokazać tekst w innej
-// kolejności, niż jest zapisany.
 func bidi(r rune) bool {
 	return r >= 0x202a && r <= 0x202e || r >= 0x2066 && r <= 0x2069
 }

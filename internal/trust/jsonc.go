@@ -8,8 +8,6 @@ import (
 	"io"
 )
 
-// ParseJSONC czyta devcontainer.json, czyli JSON z komentarzami i przecinkami
-// na końcu list.
 func ParseJSONC(data []byte) (map[string]any, error) {
 	dec := json.NewDecoder(bytes.NewReader(stripJSONC(data)))
 	dec.UseNumber()
@@ -18,10 +16,10 @@ func ParseJSONC(data []byte) (map[string]any, error) {
 		return nil, err
 	}
 	if _, err := dec.Token(); err != io.EOF {
-		return nil, errors.New("dodatkowa treść po końcu JSON")
+		return nil, errors.New("extra content after the end of JSON")
 	}
 	if out == nil {
-		return nil, fmt.Errorf("to nie jest obiekt JSON")
+		return nil, fmt.Errorf("this is not a JSON object")
 	}
 	return out, nil
 }
@@ -29,7 +27,7 @@ func ParseJSONC(data []byte) (map[string]any, error) {
 func stripJSONC(data []byte) []byte {
 	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 	var out []byte
-	comma := -1 // pozycja przecinka, po którym były dotąd tylko odstępy
+	comma := -1
 	for i := 0; i < len(data); {
 		switch c := data[i]; {
 		case c == '"':
@@ -52,7 +50,6 @@ func stripJSONC(data []byte) []byte {
 		case bytes.HasPrefix(data[i:], []byte("/*")):
 			n := bytes.Index(data[i+2:], []byte("*/"))
 			if n < 0 {
-				// Niedomknięty komentarz to błąd, zgłosi go dekoder.
 				return append(out, data[i:]...)
 			}
 			out = append(out, ' ')

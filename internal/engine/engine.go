@@ -1,6 +1,3 @@
-// Package engine prowadzi zadanie przez maszynę stanów: plan, implementację
-// oraz pętlę testów, review i poprawek. Nie zna Dockera, Gita ani sposobu
-// logowania, korzysta z nich przez interfejsy z ports.go.
 package engine
 
 import (
@@ -16,40 +13,29 @@ import (
 	"github.com/prajpold/flow/internal/state"
 )
 
-// Engine obsługuje jedno zadanie.
 type Engine struct {
-	Store state.Store
-	Slug  string
-	// New opisuje zadanie, którego jeszcze nie ma: Branch i Repos, w których
-	// wystarczą dane o katalogu roboczym.
+	Store    state.Store
+	Slug     string
 	New      state.State
 	Timeouts config.Timeouts
 
 	Host Host
 	Auth Auth
 
-	// Output dostaje kopię agent.log i tests.log, żeby człowiek widział postęp.
-	// Może być nil. Treść nie jest zaufana, więc czyści ją odbiorca.
 	Output io.Writer
 }
 
-// session to jedna komenda trzymająca blokady zadania i jego katalogów.
 type session struct {
 	*Engine
 	*Tools
-	unlock func()
-	task   state.Task
-	st     state.State
-	cfg    []config.Repo // kopie z katalogu zadania, w kolejności repozytoriów
-	// partial: pierwszy krok agenta jest wznowieniem przerwanej pracy.
+	unlock  func()
+	task    state.Task
+	st      state.State
+	cfg     []config.Repo
 	partial bool
-	// orphan: procesu w kontenerze nie udało się zatrzymać. run zostaje
-	// aktywny, żeby następna komenda spróbowała ponownie.
-	orphan bool
+	orphan  bool
 }
 
-// open bierze blokady, sprząta po procesie, który padł, i wczytuje zadanie.
-// Zwrócony context anuluje też Cancel.
 func (e *Engine) open(ctx context.Context) (_ context.Context, _ *session, err error) {
 	task := e.Store.Task(e.Slug)
 	var release []func()
@@ -105,15 +91,13 @@ func (e *Engine) open(ctx context.Context) (_ context.Context, _ *session, err e
 		}
 		cfg, err := config.ParseRepo([]byte(data))
 		if err != nil {
-			return ctx, nil, fmt.Errorf("kopia konfiguracji zadania (%s): %w", r.Name, err)
+			return ctx, nil, fmt.Errorf("copy of the task configuration (%s): %w", r.Name, err)
 		}
 		s.cfg = append(s.cfg, cfg)
 	}
 	return ctx, s, nil
 }
 
-// current zwraca zapisany stan albo, gdy zadania nie ma, stan IDLE z danymi
-// nowego zadania.
 func (e *Engine) current() (state.State, error) {
 	st, err := e.Store.Task(e.Slug).Load()
 	if err != nil {
@@ -128,9 +112,6 @@ func (e *Engine) current() (state.State, error) {
 
 func (s *session) close() { s.unlock() }
 
-// recover wywołuje się przy wolnych blokadach. Aktywna praca oznacza wtedy, że
-// poprzedni proces padł. Sprawdza wszystkie zadania, które pracowały w tych
-// samych katalogach, bo człowiek mógł w międzyczasie zmienić branch.
 func (e *Engine) recover(ctx context.Context, mine state.State) error {
 	states, err := e.Store.States()
 	if err != nil {
@@ -144,7 +125,7 @@ func (e *Engine) recover(ctx context.Context, mine state.State) error {
 		s := &session{Engine: e, task: e.Store.Task(st.Slug), st: st, Tools: e.Host.Tools(st, e.Output)}
 		if st.Run.RunID != "" {
 			if err := s.terminate(ctx, st.Run.RunID); err != nil {
-				return fmt.Errorf("po przerwanej pracy został proces w kontenerze: %w", err)
+				return fmt.Errorf("a process was left in the container after interrupted work: %w", err)
 			}
 		}
 		if !st.Phase.Working() {
@@ -153,7 +134,7 @@ func (e *Engine) recover(ctx context.Context, mine state.State) error {
 			}
 			continue
 		}
-		err := s.block(&halt{reason: state.Interrupted, message: "poprzedni proces flow został zabity"})
+		err := s.block(&halt{reason: state.Interrupted, message: "the previous flow process was killed"})
 		var b *BlockedError
 		if !errors.As(err, &b) {
 			return err
@@ -162,8 +143,6 @@ func (e *Engine) recover(ctx context.Context, mine state.State) error {
 	return nil
 }
 
-// update zapisuje zmieniony stan. Stan w pamięci zmienia się dopiero po
-// udanym zapisie. Poza fazami roboczymi czyści dane o uruchomieniu.
 func (s *session) update(change func(*state.State)) error {
 	next := s.st.Clone()
 	change(&next)
@@ -178,13 +157,12 @@ func (s *session) update(change func(*state.State)) error {
 	next.SchemaVersion = state.SchemaVersion
 	next.UpdatedAt = time.Now().UTC()
 	if err := s.task.Save(next); err != nil {
-		return fmt.Errorf("zapis stanu: %w", err)
+		return fmt.Errorf("saving the state: %w", err)
 	}
 	s.st = next
 	return nil
 }
 
-// block przechodzi do BLOCKED i zwraca *BlockedError.
 func (s *session) block(h *halt) error {
 	b := state.Block{
 		Reason: h.reason, Message: h.message, ResumePhase: s.st.Phase, RetryAfter: h.retryAfter,
@@ -202,8 +180,6 @@ func (s *session) block(h *halt) error {
 	return &BlockedError{Block: b}
 }
 
-// Status zwraca stan zadania bez brania blokady. running mówi, czy nad zadaniem
-// pracuje teraz proces flow.
 func (e *Engine) Status(context.Context) (st state.State, running bool, err error) {
 	if st, err = e.current(); err != nil {
 		return state.State{}, false, err
@@ -212,10 +188,9 @@ func (e *Engine) Status(context.Context) (st state.State, running bool, err erro
 	return st, running, err
 }
 
-// Plan zaczyna nowe zadanie i tworzy plan.
 func (e *Engine) Plan(ctx context.Context, description string) error {
 	if strings.TrimSpace(description) == "" {
-		return usage("podaj opis zadania: flow plan \"<opis>\"")
+		return usage("give a task description: flow plan \"<description>\"")
 	}
 	return e.withTask(ctx, state.ActPlan, func(ctx context.Context, s *session) error {
 		st, cfg, err := s.newTask(ctx)
@@ -238,21 +213,18 @@ func (e *Engine) Plan(ctx context.Context, description string) error {
 			}
 		}
 		s.st, s.cfg = st, cfg
-		// Kontener powstaje z kopii o odcisku z chwili planowania.
 		s.Tools = s.Host.Tools(st, s.Output)
 		return s.start(ctx, func(st *state.State) { st.Phase = state.Plan })
 	})
 }
 
-// newTask sprawdza warunki flow plan w każdym repozytorium i zwraca stan
-// początkowy oraz konfiguracje z ustalonymi głównymi branchami.
 func (s *session) newTask(ctx context.Context) (state.State, []config.Repo, error) {
 	st := state.State{
 		Branch: s.st.Branch, Slug: s.st.Slug, Round: 1,
 		Devcontainer: state.Devcontainer{WorkspaceFolder: s.st.Main().Worktree},
 	}
 	if st.Branch == "" || len(s.st.Repos) == 0 {
-		return st, nil, usage("HEAD nie wskazuje na branch, przełącz się na branch zadania")
+		return st, nil, usage("HEAD does not point to a branch, switch to the task branch")
 	}
 	var cfgs []config.Repo
 	for i := range s.st.Repos {
@@ -286,29 +258,28 @@ func (s *session) newRepo(ctx context.Context, i int) (r state.Repo, cfg config.
 			return r, cfg, err
 		}
 		if cfg.BaseBranch == "" {
-			return r, cfg, usage("nie znam głównego brancha, dodaj base_branch do .flow/config.json")
+			return r, cfg, usage("the main branch is unknown, add base_branch to .flow/config.json")
 		}
 	}
 	r.BaseBranch = cfg.BaseBranch
 	if s.st.Branch == r.BaseBranch {
-		return r, cfg, usage("agent nie może pracować na głównym branchu %s, utwórz branch zadania", r.BaseBranch)
+		return r, cfg, usage("the agent must not work on the main branch %s, create a task branch", r.BaseBranch)
 	}
 	if sub, err := git.HasSubmodules(ctx); err != nil {
 		return r, cfg, err
 	} else if sub {
-		return r, cfg, usage("repozytoria z submodułami nie są obsługiwane")
+		return r, cfg, usage("repositories with submodules are not supported")
 	}
 	if err := s.requireClean(ctx, i); err != nil {
 		return r, cfg, err
 	}
-	// Repozytorium agenta jest jedno na worktree i nowy plan je zastąpi.
 	states, err := s.Store.States()
 	if err != nil {
 		return r, cfg, err
 	}
 	for _, other := range states {
 		if slices.ContainsFunc(other.Repos, func(o state.Repo) bool { return o.ImportPending && o.Worktree == r.Worktree }) {
-			return r, cfg, usage("zadanie na branchu %s ma nieprzeniesione commity agenta; przełącz się na nie i uruchom flow resume albo flow reset", other.Branch)
+			return r, cfg, usage("the task on branch %s has agent commits that were not imported; switch to it and run flow resume or flow reset", other.Branch)
 		}
 	}
 	r.BaseCommit, err = git.Head(ctx)
@@ -316,7 +287,6 @@ func (s *session) newRepo(ctx context.Context, i int) (r state.Repo, cfg config.
 	return r, cfg, err
 }
 
-// Approve przyjmuje plan, uruchamia implementację, a po niej pętlę.
 func (e *Engine) Approve(ctx context.Context) error {
 	return e.withTask(ctx, state.ActApprove, func(ctx context.Context, s *session) error {
 		if err := s.checkTrust(ctx); err != nil {
@@ -325,13 +295,12 @@ func (e *Engine) Approve(ctx context.Context) error {
 		if plan, err := s.task.Read(state.PlanFile); err != nil {
 			return err
 		} else if strings.TrimSpace(plan) == "" {
-			return usage("plan jest pusty, popraw go: flow edit-plan")
+			return usage("the plan is empty, fix it with: flow edit-plan")
 		}
 		return s.start(ctx, func(st *state.State) { st.Phase = state.Implement })
 	})
 }
 
-// Verify uruchamia pętlę od testów, na przykład po ręcznej poprawce.
 func (e *Engine) Verify(ctx context.Context) error {
 	return e.withTask(ctx, state.ActVerify, func(ctx context.Context, s *session) error {
 		if err := s.beforeHumanRound(ctx); err != nil {
@@ -357,7 +326,6 @@ func (e *Engine) Verify(ctx context.Context) error {
 			for i := range st.Repos {
 				r := &st.Repos[i]
 				r.BaseCommit = bases[i]
-				// Zgoda i merge zostają tam, gdzie kod już jest połączony.
 				if r.MergeCommit == "" || r.ApprovedCommit != heads[i] {
 					r.ApprovedCommit, r.MergeCommit = "", ""
 				}
@@ -367,8 +335,6 @@ func (e *Engine) Verify(ctx context.Context) error {
 	})
 }
 
-// movedBase zwraca nową wspólną bazę, gdy człowiek włączył nowszy główny
-// branch do brancha zadania. Inaczej review obejmowałoby cudze zmiany.
 func movedBase(ctx context.Context, git Repo, r state.Repo, head string) (string, error) {
 	tip, err := git.Resolve(ctx, r.BaseBranch)
 	if err != nil {
@@ -382,21 +348,18 @@ func movedBase(ctx context.Context, git Repo, r state.Repo, head string) (string
 	if err != nil {
 		return "", err
 	}
-	// base == head znaczy, że cały branch jest już w głównym. Diff byłby pusty.
 	if !newer || base == head {
 		return r.BaseCommit, nil
 	}
 	return base, nil
 }
 
-// SaveHumanReview zapisuje uwagi z flow review w miejsce poprzednich.
 func (e *Engine) SaveHumanReview(ctx context.Context, text string) error {
 	return e.withTask(ctx, state.ActReview, func(ctx context.Context, s *session) error {
 		return s.task.Write(state.HumanReviewFile, []byte(text))
 	})
 }
 
-// Rework zleca agentowi poprawki według human-review.md i podanych uwag.
 func (e *Engine) Rework(ctx context.Context, notes string) error {
 	return e.withTask(ctx, state.ActRework, func(ctx context.Context, s *session) error {
 		saved, err := s.task.Read(state.HumanReviewFile)
@@ -405,7 +368,7 @@ func (e *Engine) Rework(ctx context.Context, notes string) error {
 		}
 		all := strings.TrimSpace(strings.TrimSpace(saved) + "\n\n" + strings.TrimSpace(notes))
 		if all == "" {
-			return usage("brak uwag; użyj flow review albo flow rework \"<uwagi>\"")
+			return usage("no notes; use flow review or flow rework \"<notes>\"")
 		}
 		if err := s.beforeHumanRound(ctx); err != nil {
 			return err
@@ -421,8 +384,6 @@ func (e *Engine) Rework(ctx context.Context, notes string) error {
 	})
 }
 
-// beforeHumanRound to wspólne warunki verify i rework: najpierw zaległe
-// commity agenta, potem czysty katalog.
 func (s *session) beforeHumanRound(ctx context.Context) error {
 	if err := s.checkTrust(ctx); err != nil {
 		return err
@@ -433,7 +394,6 @@ func (s *session) beforeHumanRound(ctx context.Context) error {
 	return s.requireAllClean(ctx)
 }
 
-// Resume wznawia przerwany krok od początku.
 func (e *Engine) Resume(ctx context.Context) error {
 	return e.withTask(ctx, state.ActResume, func(ctx context.Context, s *session) error {
 		if err := s.checkTrust(ctx); err != nil {
@@ -443,7 +403,6 @@ func (e *Engine) Resume(ctx context.Context) error {
 			return err
 		}
 		step := s.st.Step
-		// Wyniki testów są ważne tylko dla tego samego kodu.
 		if step == state.StepReview {
 			same := false
 			if s.st.Iteration != nil {
@@ -463,7 +422,6 @@ func (e *Engine) Resume(ctx context.Context) error {
 	})
 }
 
-// ResetLoops daje zadaniu nową rundę z pełnym limitem, ale jej nie zaczyna.
 func (e *Engine) ResetLoops(ctx context.Context) error {
 	return e.withTask(ctx, state.ActResetLoops, func(ctx context.Context, s *session) error {
 		if s.st.LoopCount == 0 {
@@ -473,10 +431,6 @@ func (e *Engine) ResetLoops(ctx context.Context) error {
 	})
 }
 
-// Reset archiwizuje artefakty i wraca do IDLE. Kodu nie zmienia. Najpierw
-// przenosi na hosta zaległe commity agenta, a gdy się nie da, odmawia.
-// force pomija przeniesienie i porzuca te commity, więc wymaga wyraźnej zgody
-// człowieka.
 func (e *Engine) Reset(ctx context.Context, force bool) error {
 	return e.withTask(ctx, state.ActReset, func(ctx context.Context, s *session) error {
 		if s.st.ImportPending() && !force {
@@ -488,13 +442,12 @@ func (e *Engine) Reset(ctx context.Context, force bool) error {
 				return ctx.Err()
 			}
 			if err != nil {
-				return usage("agent zostawił commity, których nie udało się przenieść (%v); flow reset --force je porzuci", err)
+				return usage("the agent left commits that could not be imported (%v); flow reset --force drops them", err)
 			}
 		}
 		if err := s.task.Archive(time.Now()); err != nil {
 			return err
 		}
-		// Katalogi robocze zostają, więc stan musi je dalej pamiętać.
 		idle := state.State{Phase: state.Idle, Branch: s.st.Branch, Slug: s.st.Slug}
 		for _, r := range s.st.Repos {
 			idle.Repos = append(idle.Repos, r.Workspace())
@@ -503,8 +456,6 @@ func (e *Engine) Reset(ctx context.Context, force bool) error {
 	})
 }
 
-// Done zapisuje zgodę człowieka. Potwierdzenie w terminalu należy do CLI i TUI.
-// force pomija tylko porównanie kodu z ostatnim PASS.
 func (e *Engine) Done(ctx context.Context, force bool) error {
 	return e.withTask(ctx, state.ActDone, func(ctx context.Context, s *session) error {
 		if err := s.requireAllClean(ctx); err != nil {
@@ -520,7 +471,7 @@ func (e *Engine) Done(ctx context.Context, force bool) error {
 				return err
 			}
 			if tree != r.VerifiedTree && !force {
-				return usage("kod zmienił się po ostatnim sprawdzeniu, uruchom: flow verify")
+				return usage("the code changed after the last check, run: flow verify")
 			}
 			return nil
 		})
@@ -543,7 +494,6 @@ func newRound(st *state.State) {
 	st.LoopCount = 0
 }
 
-// withTask otwiera sesję i sprawdza, czy akcja jest dozwolona.
 func (e *Engine) withTask(ctx context.Context, a state.Action, fn func(context.Context, *session) error) error {
 	ctx, s, err := e.open(ctx)
 	if err != nil {
@@ -561,7 +511,6 @@ func (e *Engine) withTask(ctx context.Context, a state.Action, fn func(context.C
 	return fn(ctx, s)
 }
 
-// checkBranches: poza branchem zadania komenda dotyczyłaby innego kodu.
 func (s *session) checkBranches(ctx context.Context) error {
 	for i, r := range s.st.Repos {
 		branch, err := s.Repos[i].Git.Branch(ctx)
@@ -569,14 +518,12 @@ func (s *session) checkBranches(ctx context.Context) error {
 			return s.named(i, err)
 		}
 		if branch != s.st.Branch {
-			return usage("w katalogu %s jest otwarty inny branch, wróć na %s", r.Worktree, s.st.Branch)
+			return usage("directory %s has another branch checked out, go back to %s", r.Worktree, s.st.Branch)
 		}
 	}
 	return nil
 }
 
-// named dopisuje do błędu nazwę repozytorium, gdy zadanie ma ich kilka.
-// Rodzaj błędu się nie zmienia.
 func (s *session) named(i int, err error) error {
 	if err == nil || len(s.st.Repos) == 1 {
 		return err
@@ -589,7 +536,6 @@ func (s *session) named(i int, err error) error {
 	return fmt.Errorf("%s: %w", name, err)
 }
 
-// each wykonuje fn dla każdego repozytorium aż do pierwszego błędu.
 func (s *session) each(fn func(i int, r state.Repo, git Repo) error) error {
 	for i, r := range s.st.Repos {
 		if err := fn(i, r, s.Repos[i].Git); err != nil {
@@ -605,7 +551,7 @@ func (s *session) requireClean(ctx context.Context, i int) error {
 		return err
 	}
 	if !clean {
-		return usage("w katalogu są niezacommitowane zmiany, najpierw je zacommituj")
+		return usage("the directory has uncommitted changes, commit them first")
 	}
 	return nil
 }
@@ -614,7 +560,6 @@ func (s *session) requireAllClean(ctx context.Context) error {
 	return s.each(func(i int, _ state.Repo, _ Repo) error { return s.requireClean(ctx, i) })
 }
 
-// checkTrust na początku komendy odmawia pracy, ale nie zmienia stanu.
 func (s *session) checkTrust(ctx context.Context) error {
 	return s.each(func(i int, r state.Repo, _ Repo) error {
 		err := s.Repos[i].Trust.Check(ctx, r.TrustHash)

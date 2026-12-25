@@ -9,14 +9,10 @@ import (
 	"github.com/prajpold/flow/internal/state"
 )
 
-// Check mówi, czy akcja jest teraz dozwolona. Służy do odmowy, zanim człowiek
-// zobaczy pytanie o potwierdzenie; sama akcja sprawdza to jeszcze raz.
 func (e *Engine) Check(ctx context.Context, a state.Action) error {
 	return e.withTask(ctx, a, func(context.Context, *session) error { return nil })
 }
 
-// PlanPath zwraca ścieżkę plan.md do edycji. Blokady na czas edycji nie
-// trzyma, więc edytor nie wygląda jak pracujący agent.
 func (e *Engine) PlanPath(ctx context.Context) (path string, err error) {
 	err = e.withTask(ctx, state.ActEditPlan, func(ctx context.Context, s *session) error {
 		path = s.task.Path(state.PlanFile)
@@ -25,18 +21,16 @@ func (e *Engine) PlanPath(ctx context.Context) (path string, err error) {
 	return path, err
 }
 
-// ReviewInfo to dane dla flow review o jednym repozytorium.
 type ReviewInfo struct {
 	Name          string
 	Worktree      string
 	GitDir        string
-	Base          string // base_commit
+	Base          string
 	Head          string
 	Changed       bool
 	CriticalFiles []string
 }
 
-// ReviewPreview zbiera dane do review człowieka i niczego nie zmienia.
 func (e *Engine) ReviewPreview(ctx context.Context) (out []ReviewInfo, err error) {
 	err = e.withTask(ctx, state.ActReview, func(ctx context.Context, s *session) error {
 		return s.each(func(i int, r state.Repo, git Repo) error {
@@ -63,8 +57,6 @@ func (e *Engine) ReviewPreview(ctx context.Context) (out []ReviewInfo, err error
 	return out, err
 }
 
-// Up podnosi kontener i sprawdza wymagania, ale nie zaczyna pracy. Działa także
-// bez zadania, z konfiguracją zatwierdzoną dla plików z katalogu.
 func (e *Engine) Up(ctx context.Context) error {
 	return e.locked(ctx, func(ctx context.Context, s *session) error {
 		if s.st.Phase == state.Idle {
@@ -84,13 +76,12 @@ func (e *Engine) Up(ctx context.Context) error {
 		defer cancel()
 		_, err := s.Container.Up(upCtx)
 		if err != nil && ctx.Err() == nil && upCtx.Err() != nil {
-			return fmt.Errorf("kontener nie wstał w czasie %s", limit)
+			return fmt.Errorf("the container did not start within %s", limit)
 		}
 		return err
 	})
 }
 
-// Down zatrzymuje kontener. Gdy trwa praca, odmawia.
 func (e *Engine) Down(ctx context.Context) error {
 	return e.locked(ctx, func(ctx context.Context, s *session) error {
 		ctx, cancel := context.WithTimeout(ctx, shortTimeout)
@@ -99,8 +90,6 @@ func (e *Engine) Down(ctx context.Context) error {
 	})
 }
 
-// ApproveTrust zapisuje zatwierdzenie konfiguracji z podanego worktree, gdy nic
-// nie pracuje. Zadanie używa od tej chwili nowego odcisku.
 func (e *Engine) ApproveTrust(ctx context.Context, worktree string, save func() (hash string, err error)) error {
 	return e.locked(ctx, func(_ context.Context, s *session) error {
 		hash, err := save()
@@ -111,12 +100,10 @@ func (e *Engine) ApproveTrust(ctx context.Context, worktree string, save func() 
 		if i < 0 {
 			return nil
 		}
-		// Kopia konfiguracji zadania się nie zmienia, obowiązuje ta z planu.
 		return s.update(func(st *state.State) { st.Repos[i].TrustHash = hash })
 	})
 }
 
-// locked wykonuje fn z blokadami zadania, bez względu na jego fazę.
 func (e *Engine) locked(ctx context.Context, fn func(context.Context, *session) error) error {
 	ctx, s, err := e.open(ctx)
 	if err != nil {

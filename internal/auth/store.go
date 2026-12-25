@@ -13,16 +13,13 @@ import (
 	"strings"
 )
 
-// KeychainService to nazwa wpisu w Keychain.
 const KeychainService = "flow-claude-token"
 
-// TokenStore to magazyn, do którego zapisuje flow login.
 type TokenStore interface {
 	SecretStore
 	Save(ctx context.Context, token string) error
 }
 
-// HostStore wybiera magazyn dla systemu: Keychain na macOS, plik na Linuksie.
 func HostStore(configDir string) TokenStore {
 	if runtime.GOOS == "darwin" {
 		return Keychain{}
@@ -30,42 +27,35 @@ func HostStore(configDir string) TokenStore {
 	return FileStore{Path: filepath.Join(configDir, "claude-token")}
 }
 
-// EnvOverride podaje nazwę zmiennej, która ma pierwszeństwo przed zapisanym
-// tokenem, i mówi, czy jest ustawiona.
 func EnvOverride() (name string, set bool) {
 	return tokenVar, strings.TrimSpace(os.Getenv(tokenVar)) != ""
 }
 
-// maxToken mieści się z zapasem w limicie linii security -i.
 const maxToken = 1500
 
-// CleanToken sprawdza token wklejony przez użytkownika. Błąd nigdy nie
-// zawiera jego treści.
 func CleanToken(s string) (string, error) {
 	s = strings.TrimSpace(s)
 	switch {
 	case s == "":
-		return "", errors.New("nie podano tokenu")
+		return "", errors.New("no token given")
 	case len(s) > maxToken:
-		return "", errors.New("to za długie na token z claude setup-token")
+		return "", errors.New("too long for a token from claude setup-token")
 	case strings.HasPrefix(s, "sk-ant-api"):
-		return "", errors.New("to klucz API, a flow korzysta z subskrypcji; token utworzy komenda: claude setup-token")
+		return "", errors.New("this is an API key, but flow uses the subscription; create a token with: claude setup-token")
 	}
 	for _, r := range s {
 		if r <= ' ' || r > '~' {
-			return "", errors.New("token zawiera spacje albo niedozwolone znaki, wklej go w jednej linii")
+			return "", errors.New("the token contains spaces or forbidden characters, paste it as one line")
 		}
 	}
 	return s, nil
 }
 
-// Save zapisuje token atomowo z prawami 0600.
 func (s FileStore) Save(_ context.Context, token string) (err error) {
 	dir := filepath.Dir(s.Path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	// CreateTemp tworzy plik z prawami 0600.
 	f, err := os.CreateTemp(dir, ".claude-token.tmp-*")
 	if err != nil {
 		return err
@@ -88,17 +78,14 @@ func (s FileStore) Save(_ context.Context, token string) (err error) {
 	return os.Rename(f.Name(), s.Path)
 }
 
-// Keychain trzyma token w Keychain macOS przez systemowe narzędzie security.
 type Keychain struct {
-	// Command zastępuje /usr/bin/security w testach.
 	Command string
-	// File wskazuje inny plik Keychain niż domyślny.
-	File string
+	File    string
 }
 
 const (
 	keychainAccount  = "flow"
-	keychainNotFound = 44 // errSecItemNotFound
+	keychainNotFound = 44
 )
 
 func (k Keychain) command(ctx context.Context, args ...string) *exec.Cmd {
@@ -125,13 +112,11 @@ func (k Keychain) Load(ctx context.Context) (string, error) {
 	case errors.As(err, &exit) && exit.ExitCode() == keychainNotFound:
 		return "", ErrNoSecret
 	case err != nil:
-		return "", fmt.Errorf("odczyt z Keychain: %w: %s", err, strings.TrimSpace(errOut.String()))
+		return "", fmt.Errorf("reading from Keychain: %w: %s", err, strings.TrimSpace(errOut.String()))
 	}
 	return strings.TrimSpace(out.String()), nil
 }
 
-// Save podaje token przez stdin (security -i), bo argumenty procesu widzą
-// inne programy.
 func (k Keychain) Save(ctx context.Context, token string) error {
 	line := fmt.Sprintf("add-generic-password -U -a %s -s %s -X %s",
 		keychainAccount, KeychainService, hex.EncodeToString([]byte(token)))
@@ -140,20 +125,18 @@ func (k Keychain) Save(ctx context.Context, token string) error {
 	}
 	cmd := k.command(ctx, "-i")
 	cmd.Stdin = strings.NewReader(line + "\n")
-	// Wyjścia security nie dołączamy do błędu, bo mogłoby powtórzyć token.
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return fmt.Errorf("zapis w Keychain: %w", err)
+		return fmt.Errorf("saving to Keychain: %w", err)
 	}
-	// security -i nie zawsze zgłasza błąd kodem wyjścia.
 	saved, err := k.Load(ctx)
 	if err != nil {
-		return fmt.Errorf("zapis w Keychain się nie udał: %w", err)
+		return fmt.Errorf("saving to Keychain failed: %w", err)
 	}
 	if saved != token {
-		return errors.New("zapis w Keychain się nie udał: odczytany token jest inny")
+		return errors.New("saving to Keychain failed: the token read back is different")
 	}
 	return nil
 }

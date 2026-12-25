@@ -16,9 +16,6 @@ import (
 	"github.com/prajpold/flow/internal/trust"
 )
 
-// Program testowy udaje docker, devcontainer, setsid i claude, gdy jest
-// uruchomiony pod taką nazwą. "Kontener" to katalog $FAKE_BOX: skrypty flow
-// naprawdę się w nim wykonują, a montowanie zastępują dowiązania.
 func TestMain(m *testing.M) {
 	args := os.Args[1:]
 	switch filepath.Base(os.Args[0]) {
@@ -27,7 +24,7 @@ func TestMain(m *testing.M) {
 	case "devcontainer":
 		os.Exit(fakeDevcontainer(args))
 	case "setsid":
-		cmd := exec.Command(args[1], args[2:]...) // args[0] to -w
+		cmd := exec.Command(args[1], args[2:]...)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		os.Exit(pass(cmd))
 	case "claude":
@@ -103,7 +100,7 @@ func fakeDevcontainer(args []string) int {
 	if sub == "up" {
 		env := strings.Join(os.Environ(), "\n")
 		os.WriteFile(boxPath("env"), []byte(env), 0o600)
-		fmt.Fprintln(os.Stderr, "buduję")
+		fmt.Fprintln(os.Stderr, "building")
 		if data, err := os.ReadFile(boxPath("up.out")); err == nil {
 			os.Stdout.Write(data)
 			return 1
@@ -117,7 +114,7 @@ func fakeDevcontainer(args []string) int {
 		for _, m := range cfg.Mounts {
 			src := mountSource(m)
 			if !strings.Contains(src, "/agent-git/") {
-				continue // montowania projektu nie są tu potrzebne
+				continue
 			}
 			target := inBox(strings.Split(strings.Split(m, "target=")[1], ",")[0])
 			os.Remove(target)
@@ -130,7 +127,6 @@ func fakeDevcontainer(args []string) int {
 				return 1
 			}
 		}
-		// Istniejący kontener zachowuje swoje etykiety.
 		if !exists("labels") || slices.Contains(rest, "--remove-existing-container") {
 			labels := map[string]string{}
 			for i, a := range cfg.RunArgs {
@@ -143,7 +139,7 @@ func fakeDevcontainer(args []string) int {
 			os.WriteFile(boxPath("labels"), data, 0o600)
 		}
 		os.WriteFile(boxPath("running"), nil, 0o600)
-		fmt.Printf("log na stdout\n{\"outcome\":\"success\",\"containerId\":%q,\"remoteWorkspaceFolder\":%q}\n", boxID, folder)
+		fmt.Printf("log on stdout\n{\"outcome\":\"success\",\"containerId\":%q,\"remoteWorkspaceFolder\":%q}\n", boxID, folder)
 		return 0
 	}
 	if !isRunning() {
@@ -158,13 +154,12 @@ func fakeDevcontainer(args []string) int {
 	return pass(cmd)
 }
 
-// lab to host z prawdziwym repozytorium i atrapa kontenera.
 type lab struct {
 	t   *testing.T
 	c   *Container
 	r   AgentRepo
 	box string
-	ws  string // workspace widziany w kontenerze
+	ws  string
 }
 
 const branch = "feat/x"
@@ -194,28 +189,27 @@ func newLab(t *testing.T, linked bool, others ...string) *lab {
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	t.Setenv("FAKE_BOX", l.box)
-	// Detektor wyścigów czeka sekundę przy końcu każdego procesu atrapy.
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	write(t, l.box, "claude-version", "2.1.259 (Claude Code)\n")
 
-	main := filepath.Join(home, "projekt")
+	main := filepath.Join(home, "project")
 	os.Mkdir(main, 0o700)
 	git(t, main, "init", "-q", "-b", "main")
-	write(t, main, "plik", "start\n")
-	write(t, main, ".devcontainer/devcontainer.json", `{ /* obraz */ "image": "x", }`)
+	write(t, main, "file", "start\n")
+	write(t, main, ".devcontainer/devcontainer.json", `{ /* image */ "image": "x", }`)
 	git(t, main, "add", ".")
 	git(t, main, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "start")
 	root := main
 	if linked {
-		root = filepath.Join(home, "zadanie")
+		root = filepath.Join(home, "task")
 		git(t, main, "worktree", "add", "-q", "-b", branch, root)
 	} else {
 		git(t, main, "switch", "-q", "-c", branch)
 	}
 	stateDir := filepath.Join(home, ".local", "state", "flow", "repos")
 	l.c = &Container{
-		Task: "zadanie", Home: home,
-		Trust:   trust.Store{Dir: filepath.Join(stateDir, "projekt", "trust"), Workspace: root},
+		Task: "task", Home: home,
+		Trust:   trust.Store{Dir: filepath.Join(stateDir, "project", "trust"), Workspace: root},
 		Private: []string{filepath.Join(home, ".local/state/flow"), filepath.Join(home, ".config/flow")},
 	}
 	add := func(name, root string) {
@@ -225,12 +219,12 @@ func newLab(t *testing.T, linked bool, others ...string) *lab {
 		}
 		l.c.Repos = append(l.c.Repos, Repo{Git: repo, Name: name, StateDir: filepath.Join(stateDir, name)})
 	}
-	add("projekt", root)
+	add("project", root)
 	for _, name := range others {
-		main, root := filepath.Join(home, "glowne", name), filepath.Join(home, name)
+		main, root := filepath.Join(home, "primary", name), filepath.Join(home, name)
 		os.MkdirAll(main, 0o700)
 		git(t, main, "init", "-q", "-b", "main")
-		write(t, main, "plik", name+"\n")
+		write(t, main, "file", name+"\n")
 		git(t, main, "add", ".")
 		git(t, main, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "start")
 		git(t, main, "worktree", "add", "-q", "-b", branch, root)
@@ -270,7 +264,6 @@ func must(t *testing.T, err error) {
 	}
 }
 
-// config zmienia i zatwierdza devcontainer.json.
 func (l *lab) config(text string) {
 	l.t.Helper()
 	write(l.t, l.c.root(), ".devcontainer/devcontainer.json", text)
@@ -285,7 +278,6 @@ func (l *lab) approve() {
 	must(l.t, err)
 }
 
-// sync kopiuje pliki hosta do kontenera, bo bez montowania ich nie dzielą.
 func (l *lab) sync() {
 	for i, r := range l.c.Repos {
 		os.MkdirAll(l.dir(i), 0o700)
@@ -293,12 +285,10 @@ func (l *lab) sync() {
 	}
 }
 
-// dir to katalog repozytorium i w udawanym kontenerze.
 func (l *lab) dir(i int) string {
 	return filepath.Join(l.box, "workspaces", filepath.Base(l.c.Repos[i].Git.Root))
 }
 
-// syncBack robi to samo w drugą stronę.
 func (l *lab) syncBack() {
 	for i, r := range l.c.Repos {
 		l.copy(l.dir(i), r.Git.Root)
@@ -353,13 +343,13 @@ func (l *lab) contains(text string, want ...string) {
 	l.t.Helper()
 	for _, w := range want {
 		if !strings.Contains(text, w) {
-			l.t.Fatalf("brak %q w:\n%s", w, text)
+			l.t.Fatalf("missing %q in:\n%s", w, text)
 		}
 	}
 }
 
 func both(t *testing.T, fn func(l *lab)) {
-	for name, linked := range map[string]bool{"zwykłe": false, "worktree": true} {
+	for name, linked := range map[string]bool{"plain": false, "worktree": true} {
 		t.Run(name, func(t *testing.T) { fn(newLab(t, linked)) })
 	}
 }

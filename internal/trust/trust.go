@@ -1,6 +1,3 @@
-// Package trust pilnuje plików, które decydują o tym, co dzieje się na hoście
-// i w kontenerze. Agent może je zmienić w workspace, ale zmiana działa dopiero
-// po zatwierdzeniu przez człowieka (flow trust).
 package trust
 
 import (
@@ -25,10 +22,8 @@ import (
 	"github.com/prajpold/flow/internal/state"
 )
 
-// Store trzyma zatwierdzone wersje plików repozytorium. Każda treść ma osobny
-// katalog, więc nowy worktree z tą samą treścią nie wymaga nowej zgody.
 type Store struct {
-	Dir       string // repos/<repo-id>/trust
+	Dir       string
 	Workspace string
 }
 
@@ -39,11 +34,9 @@ type approved struct {
 	Files       Snapshot `json:"files"`
 }
 
-// Fingerprint to SHA-256 nazw, praw wykonywania i treści plików.
 func (s Snapshot) Fingerprint() string {
 	h := sha256.New()
 	part := func(b []byte) {
-		// Długość przed treścią, żeby granice plików były jednoznaczne.
 		_ = binary.Write(h, binary.BigEndian, uint64(len(b)))
 		h.Write(b)
 	}
@@ -56,10 +49,8 @@ func (s Snapshot) Fingerprint() string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// Files czyta pliki z workspace.
 func (s Store) Files() (Snapshot, error) { return collect(s.Workspace) }
 
-// Approved zwraca zatwierdzoną kopię o tym odcisku albo nil, gdy jej nie ma.
 func (s Store) Approved(hash string) (Snapshot, error) {
 	if hash == "" || strings.Trim(hash, "0123456789abcdef") != "" {
 		return nil, nil
@@ -74,16 +65,14 @@ func (s Store) Approved(hash string) (Snapshot, error) {
 	}
 	var a approved
 	if err := json.Unmarshal(data, &a); err != nil {
-		return nil, fmt.Errorf("uszkodzony plik %s: %w", path, err)
+		return nil, fmt.Errorf("corrupted file %s: %w", path, err)
 	}
 	if a.Files.Fingerprint() != hash {
-		return nil, fmt.Errorf("uszkodzony plik %s: odcisk nie pasuje do treści", path)
+		return nil, fmt.Errorf("corrupted file %s: the fingerprint does not match the content", path)
 	}
 	return a.Files, nil
 }
 
-// Latest zwraca ostatnio zatwierdzoną kopię albo nil. Służy tylko do pokazania
-// różnic człowiekowi.
 func (s Store) Latest() (Snapshot, error) {
 	files, err := filepath.Glob(filepath.Join(s.Dir, "*", approvedFile))
 	if err != nil {
@@ -103,8 +92,6 @@ func (s Store) Latest() (Snapshot, error) {
 	return s.Approved(hash)
 }
 
-// Approve zapisuje dokładnie to, co człowiek obejrzał, a nie to, co jest
-// teraz w workspace.
 func (s Store) Approve(files Snapshot) (hash string, err error) {
 	hash = files.Fingerprint()
 	data, err := json.Marshal(approved{Fingerprint: hash, Files: files})
@@ -114,7 +101,6 @@ func (s Store) Approve(files Snapshot) (hash string, err error) {
 	return hash, state.Task{Dir: filepath.Join(s.Dir, hash)}.Write(approvedFile, data)
 }
 
-// Current zwraca odcisk plików z workspace, jeśli jest zatwierdzony.
 func (s Store) Current(context.Context) (string, error) {
 	now, err := s.Files()
 	if err != nil {
@@ -131,8 +117,6 @@ func (s Store) Current(context.Context) (string, error) {
 	return hash, nil
 }
 
-// Check wymaga dokładnie tego odcisku. Inaczej agent mógłby przywrócić starszą,
-// luźniejszą wersję, którą człowiek kiedyś zatwierdził.
 func (s Store) Check(ctx context.Context, hash string) error {
 	now, err := s.Current(ctx)
 	if err == nil && now != hash {
@@ -152,24 +136,22 @@ func (s Store) RepoConfig(_ context.Context, hash string) ([]byte, error) {
 	return files[repoConfig].Data, nil
 }
 
-// Diff pokazuje zmiany między dwiema wersjami. from może być nil.
 func Diff(ctx context.Context, from, to Snapshot) (string, error) {
 	dir, err := os.MkdirTemp("", "flow-trust-*")
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(dir)
-	for name, files := range map[string]Snapshot{"zatwierdzone": from, "nowe": to} {
+	for name, files := range map[string]Snapshot{"approved": from, "new": to} {
 		if err := files.write(filepath.Join(dir, name)); err != nil {
 			return "", err
 		}
 	}
 	cmd := gitx.Command(ctx, "-c", "core.quotePath=false", "diff", "--no-index", "--no-ext-diff", "--no-textconv",
-		"--no-color", "--no-renames", "--", "zatwierdzone", "nowe")
+		"--no-color", "--no-renames", "--", "approved", "new")
 	cmd.Dir = dir
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
-	// Kod 1 oznacza, że są różnice.
 	if err := cmd.Run(); err != nil && (cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1) {
 		return "", fmt.Errorf("git diff: %w: %s", err, strings.TrimSpace(errOut.String()))
 	}
@@ -182,7 +164,7 @@ func (s Snapshot) write(dir string) error {
 	}
 	for name, f := range s {
 		if !filepath.IsLocal(name) {
-			return fmt.Errorf("zła ścieżka %q", name)
+			return fmt.Errorf("bad path %q", name)
 		}
 		path, mode := filepath.Join(dir, name), fs.FileMode(0o600)
 		if f.Exec {
@@ -198,8 +180,6 @@ func (s Snapshot) write(dir string) error {
 	return nil
 }
 
-// HostAccess wypisuje ustawienia, które sięgają hosta. Człowiek widzi je
-// osobno, żeby nie zginęły w długim diffie.
 func (s Snapshot) HostAccess() ([]string, error) {
 	name, data := s.Devcontainer()
 	cfg, err := ParseJSONC(data)
@@ -224,12 +204,12 @@ func (s Snapshot) HostAccess() ([]string, error) {
 			Services map[string]map[string]any `yaml:"services"`
 		}
 		if yaml.Unmarshal(s[file].Data, &f) != nil {
-			continue // nie Compose
+			continue
 		}
 		for service, fields := range f.Services {
 			for _, key := range []string{"volumes", "privileged", "cap_add", "security_opt", "devices", "network_mode", "pid"} {
 				if v, ok := fields[key]; ok {
-					show(fmt.Sprintf("%s, usługa %s, %s", file, service, key), v)
+					show(fmt.Sprintf("%s, service %s, %s", file, service, key), v)
 				}
 			}
 		}
@@ -237,7 +217,6 @@ func (s Snapshot) HostAccess() ([]string, error) {
 	return out, nil
 }
 
-// HasInitializeCommand: ta komenda działa na hoście przy każdym starcie.
 func (s Snapshot) HasInitializeCommand() bool {
 	_, data := s.Devcontainer()
 	cfg, _ := ParseJSONC(data)

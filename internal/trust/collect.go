@@ -21,19 +21,15 @@ const (
 	maxBytes   = 10 << 20
 )
 
-// configPaths: miejsca, w których devcontainer CLI szuka konfiguracji.
 var configPaths = []string{".devcontainer/devcontainer.json", ".devcontainer.json"}
 
-// File to zatwierdzany plik.
 type File struct {
 	Exec bool   `json:"exec"`
 	Data []byte `json:"data"`
 }
 
-// Snapshot to pliki, które decydują o hoście i kontenerze (§4.1 pkt 3).
 type Snapshot map[string]File
 
-// collector czyta workspace, w którym agent mógł przygotować dowolne pliki.
 type collector struct {
 	root  *os.Root
 	files Snapshot
@@ -41,8 +37,6 @@ type collector struct {
 }
 
 func collect(workspace string) (Snapshot, error) {
-	// os.Root nie pozwala wyjść poza workspace, nawet gdy plik podmieni się
-	// w trakcie czytania.
 	root, err := os.OpenRoot(workspace)
 	if err != nil {
 		return nil, err
@@ -59,7 +53,7 @@ func collect(workspace string) (Snapshot, error) {
 	}
 	name, data := c.files.Devcontainer()
 	if name == "" {
-		return nil, errors.New("brak konfiguracji kontenera, dodaj .devcontainer/devcontainer.json")
+		return nil, errors.New("no container configuration, add .devcontainer/devcontainer.json")
 	}
 	cfg, err := ParseJSONC(data)
 	if err != nil {
@@ -68,7 +62,6 @@ func collect(workspace string) (Snapshot, error) {
 	return c.files, c.references(path.Dir(name), cfg)
 }
 
-// lstat odrzuca dowiązania w całej ścieżce, a nie tylko na końcu.
 func (c *collector) lstat(name string) (fs.FileInfo, error) {
 	var info fs.FileInfo
 	parts := strings.Split(name, "/")
@@ -79,7 +72,7 @@ func (c *collector) lstat(name string) (fs.FileInfo, error) {
 			return nil, err
 		}
 		if info.Mode()&fs.ModeSymlink != 0 {
-			return nil, fmt.Errorf("%s jest dowiązaniem symbolicznym, a pliki konfiguracji muszą być zwykłymi plikami", p)
+			return nil, fmt.Errorf("%s is a symbolic link, but configuration files must be regular files", p)
 		}
 	}
 	return info, nil
@@ -94,9 +87,8 @@ func (c *collector) add(name string) error {
 		return err
 	}
 	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%s nie jest zwykłym plikiem", name)
+		return fmt.Errorf("%s is not a regular file", name)
 	}
-	// O_NONBLOCK i O_NOFOLLOW na wypadek podmiany po sprawdzeniu.
 	f, err := c.root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return err
@@ -106,7 +98,7 @@ func (c *collector) add(name string) error {
 		return err
 	}
 	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%s nie jest zwykłym plikiem", name)
+		return fmt.Errorf("%s is not a regular file", name)
 	}
 	data, err := io.ReadAll(io.LimitReader(f, int64(maxBytes-c.bytes+1)))
 	if err != nil {
@@ -114,7 +106,7 @@ func (c *collector) add(name string) error {
 	}
 	c.bytes += len(data)
 	if c.bytes > maxBytes || len(c.files) >= maxFiles {
-		return fmt.Errorf("konfiguracja kontenera jest za duża (limit: %d plików, %d MB)", maxFiles, maxBytes>>20)
+		return fmt.Errorf("the container configuration is too large (limit: %d files, %d MB)", maxFiles, maxBytes>>20)
 	}
 	c.files[name] = File{Exec: info.Mode()&0o111 != 0, Data: data}
 	return nil
@@ -126,7 +118,7 @@ func (c *collector) addDir(name string) error {
 		return err
 	}
 	if !info.IsDir() {
-		return fmt.Errorf("%s nie jest katalogiem", name)
+		return fmt.Errorf("%s is not a directory", name)
 	}
 	d, err := c.root.Open(name)
 	if err != nil {
@@ -138,10 +130,9 @@ func (c *collector) addDir(name string) error {
 		return err
 	}
 	if len(entries) > maxFiles {
-		return fmt.Errorf("za dużo plików w %s", name)
+		return fmt.Errorf("too many files in %s", name)
 	}
 	for _, e := range entries {
-		// .DS_Store tworzy Finder przy samym oglądaniu katalogu.
 		if e.Name() == ".DS_Store" {
 			continue
 		}
@@ -158,25 +149,24 @@ func (c *collector) addDir(name string) error {
 	return nil
 }
 
-// reference dodaje plik wskazany w konfiguracji względem katalogu dir.
 func (c *collector) reference(dir, name string) (string, error) {
 	p, err := resolve(dir, name)
 	if err != nil {
 		return "", err
 	}
 	if err := c.add(p); err != nil {
-		return "", fmt.Errorf("plik wskazany w konfiguracji kontenera: %w", err)
+		return "", fmt.Errorf("file referenced in the container configuration: %w", err)
 	}
 	return p, nil
 }
 
 func resolve(dir, name string) (string, error) {
 	if strings.Contains(name, "$") {
-		return "", fmt.Errorf("ścieżka %q zawiera zmienną, więc flow nie może pilnować tego pliku", name)
+		return "", fmt.Errorf("path %q contains a variable, so flow cannot guard this file", name)
 	}
 	p := path.Join(dir, filepath.ToSlash(name))
 	if path.IsAbs(name) || !filepath.IsLocal(p) {
-		return "", fmt.Errorf("ścieżka %q wychodzi poza projekt", name)
+		return "", fmt.Errorf("path %q leaves the project", name)
 	}
 	return p, nil
 }
@@ -194,7 +184,6 @@ func (c *collector) references(dir string, cfg map[string]any) error {
 	if len(names) == 0 {
 		return nil
 	}
-	// Compose bierze z .env wartości zmiennych, także w ścieżkach montowania.
 	first, err := resolve(dir, names[0])
 	if err != nil {
 		return err
@@ -222,7 +211,6 @@ type composeFile struct {
 	} `yaml:"services"`
 }
 
-// compose dodaje plik Compose i wszystko, co on wskazuje.
 func (c *collector) compose(dir, name string, seen map[string]bool) error {
 	p, err := c.reference(dir, name)
 	if err != nil || seen[p] {
@@ -261,8 +249,6 @@ func (c *collector) compose(dir, name string, seen map[string]bool) error {
 			return fmt.Errorf("%s: %w", p, err)
 		}
 		for _, env := range envs {
-			// Brakujący env_file to problem Compose, a nie zaufania. Gdy się
-			// pojawi, odcisk się zmieni.
 			if _, err := c.reference(dir, env); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return err
 			}
@@ -294,7 +280,7 @@ func (c *collector) buildFile(dir string, build *yaml.Node) error {
 		}
 	}
 	if strings.Contains(context, "://") || strings.HasPrefix(context, "git@") {
-		return nil // zdalny kontekst, agent nie ma do niego dostępu
+		return nil
 	}
 	context, err := resolve(dir, context)
 	if err != nil {
@@ -304,7 +290,6 @@ func (c *collector) buildFile(dir string, build *yaml.Node) error {
 	return err
 }
 
-// deref rozwija aliasy YAML (*nazwa).
 func deref(n *yaml.Node) *yaml.Node {
 	for n.Kind == yaml.AliasNode {
 		n = n.Alias
@@ -312,7 +297,6 @@ func deref(n *yaml.Node) *yaml.Node {
 	return n
 }
 
-// field zwraca tekstowe pole mapy, także dołączone przez <<.
 func field(n *yaml.Node, key string) string {
 	var m map[string]any
 	if n = deref(n); n.Kind != yaml.MappingNode || n.Decode(&m) != nil {
@@ -322,7 +306,6 @@ func field(n *yaml.Node, key string) string {
 	return s
 }
 
-// include obsługuje obie postacie: tekst albo mapę z path i env_file.
 func include(n *yaml.Node) (files, envs []string, err error) {
 	if n = deref(n); n.Kind != yaml.MappingNode {
 		files, err = paths(n)
@@ -339,7 +322,6 @@ func include(n *yaml.Node) (files, envs []string, err error) {
 	return files, envs, err
 }
 
-// paths czyta tekst, listę tekstów albo listę map z polem path.
 func paths(n *yaml.Node) ([]string, error) {
 	n = deref(n)
 	switch n.Kind {
@@ -365,7 +347,7 @@ func paths(n *yaml.Node) ([]string, error) {
 		}
 		return out, nil
 	}
-	return nil, fmt.Errorf("linia %d: nieznany zapis ścieżki", n.Line)
+	return nil, fmt.Errorf("line %d: unknown path form", n.Line)
 }
 
 func stringsOf(v any) []string {
@@ -384,7 +366,6 @@ func stringsOf(v any) []string {
 	return nil
 }
 
-// Devcontainer zwraca nazwę i treść devcontainer.json.
 func (s Snapshot) Devcontainer() (name string, data []byte) {
 	for _, p := range configPaths {
 		if f, ok := s[p]; ok {

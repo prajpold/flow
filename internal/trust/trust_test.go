@@ -58,24 +58,24 @@ func untrusted(t *testing.T, s Store) {
 
 func TestParseJSONC(t *testing.T) {
 	got, err := ParseJSONC([]byte("\xef\xbb\xbf" + `{
-		// komentarz z "cudzysłowem"
-		"url": "http://x//y", /* blok, } */
-		"tekst": "\"// nie komentarz\\",
-		"lista": [1, 2, /* koniec */ ], // tak
-		"przecinek": ",]",
+		// comment with a "quote"
+		"url": "http://x//y", /* block, } */
+		"text": "\"// not a comment\\",
+		"list": [1, 2, /* end */ ], // yes
+		"comma": ",]",
 	}`))
-	want := map[string]any{"url": "http://x//y", "tekst": `"// nie komentarz\`, "przecinek": ",]"}
-	list := got["lista"]
-	delete(got, "lista")
+	want := map[string]any{"url": "http://x//y", "text": `"// not a comment\`, "comma": ",]"}
+	list := got["list"]
+	delete(got, "list")
 	if err != nil || !reflect.DeepEqual(got, want) || len(list.([]any)) != 2 {
 		t.Fatal(got, list, err)
 	}
 	for _, bad := range []string{``, `[]`, `null`, `{"a":1} x`, `{"a":1 /* `, `{"a`, `{,}`, `{"a\`} {
 		if bad == `{,}` {
-			continue // jsonc-parser też to przyjmuje
+			continue
 		}
 		if v, err := ParseJSONC([]byte(bad)); err == nil {
-			t.Errorf("przyjęto %q: %v", bad, v)
+			t.Errorf("accepted %q: %v", bad, v)
 		}
 	}
 }
@@ -99,7 +99,7 @@ services:
 		"base.yml": "services: {web: {image: z, build: base}}", "base/Dockerfile": "FROM z",
 	}
 	s := setup(t, files)
-	put(t, s, "kod.go", "package x")
+	put(t, s, "code.go", "package x")
 	untrusted(t, s)
 	snap := approve(t, s)
 	var want []string
@@ -108,23 +108,23 @@ services:
 	}
 	slices.Sort(want)
 	if !slices.Equal(snap.names(), want) {
-		t.Fatalf("pliki:\n%v\nchcę:\n%v", snap.names(), want)
+		t.Fatalf("files:\n%v\nwant:\n%v", snap.names(), want)
 	}
-	put(t, s, "kod.go", "package y")
+	put(t, s, "code.go", "package y")
 	if err := s.Check(t.Context(), snap.Fingerprint()); err != nil {
-		t.Fatal("zwykły kod wpływa na odcisk", err)
+		t.Fatal("ordinary code affects the fingerprint", err)
 	}
 	for name, text := range files {
-		put(t, s, name, text+"\n# zmiana")
+		put(t, s, name, text+"\n# change")
 		untrusted(t, s)
 		put(t, s, name, text)
 		if err := s.Check(t.Context(), snap.Fingerprint()); err != nil {
 			t.Fatal(name, err)
 		}
 	}
-	put(t, s, ".devcontainer/nowy", "")
+	put(t, s, ".devcontainer/new", "")
 	untrusted(t, s)
-	os.Remove(filepath.Join(s.Workspace, ".devcontainer/nowy"))
+	os.Remove(filepath.Join(s.Workspace, ".devcontainer/new"))
 	os.Chmod(filepath.Join(s.Workspace, ".devcontainer/scripts/post.sh"), 0o700)
 	untrusted(t, s)
 }
@@ -132,32 +132,32 @@ services:
 func TestRejects(t *testing.T) {
 	const image = `{"image":"x"}`
 	cases := map[string]func(t *testing.T, s Store){
-		"brak konfiguracji": func(t *testing.T, s Store) { os.RemoveAll(filepath.Join(s.Workspace, ".devcontainer")) },
-		"zły JSON":          func(t *testing.T, s Store) { put(t, s, ".devcontainer/devcontainer.json", "{") },
-		"dowiązanie": func(t *testing.T, s Store) {
+		"no configuration": func(t *testing.T, s Store) { os.RemoveAll(filepath.Join(s.Workspace, ".devcontainer")) },
+		"bad JSON":         func(t *testing.T, s Store) { put(t, s, ".devcontainer/devcontainer.json", "{") },
+		"symlink": func(t *testing.T, s Store) {
 			os.Symlink("/etc/hosts", filepath.Join(s.Workspace, ".devcontainer/hosts"))
 		},
-		"dowiązany katalog": func(t *testing.T, s Store) {
-			os.Rename(filepath.Join(s.Workspace, ".devcontainer"), filepath.Join(s.Workspace, "inny"))
-			os.Symlink("inny", filepath.Join(s.Workspace, ".devcontainer"))
+		"linked directory": func(t *testing.T, s Store) {
+			os.Rename(filepath.Join(s.Workspace, ".devcontainer"), filepath.Join(s.Workspace, "other"))
+			os.Symlink("other", filepath.Join(s.Workspace, ".devcontainer"))
 		},
-		"potok": func(t *testing.T, s Store) {
-			syscall.Mkfifo(filepath.Join(s.Workspace, ".devcontainer/potok"), 0o600)
+		"pipe": func(t *testing.T, s Store) {
+			syscall.Mkfifo(filepath.Join(s.Workspace, ".devcontainer/pipe"), 0o600)
 		},
-		"Dockerfile poza projektem": func(t *testing.T, s Store) {
+		"Dockerfile outside the project": func(t *testing.T, s Store) {
 			put(t, s, ".devcontainer/devcontainer.json", `{"build":{"dockerfile":"../../Dockerfile"}}`)
 		},
-		"Dockerfile ze zmienną": func(t *testing.T, s Store) {
+		"Dockerfile with a variable": func(t *testing.T, s Store) {
 			put(t, s, ".devcontainer/devcontainer.json", `{"build":{"dockerfile":"${localEnv:X}"}}`)
 		},
-		"brak Dockerfile": func(t *testing.T, s Store) {
+		"missing Dockerfile": func(t *testing.T, s Store) {
 			put(t, s, ".devcontainer/devcontainer.json", `{"dockerFile":"Dockerfile"}`)
 		},
-		"zdalny include": func(t *testing.T, s Store) {
+		"remote include": func(t *testing.T, s Store) {
 			put(t, s, ".devcontainer/devcontainer.json", `{"dockerComposeFile":"c.yml"}`)
 			put(t, s, ".devcontainer/c.yml", "include: ['https://example.com/x.git']")
 		},
-		"Dockerfile przez dowiązany katalog": func(t *testing.T, s Store) {
+		"Dockerfile through a linked directory": func(t *testing.T, s Store) {
 			put(t, s, "a/Dockerfile", "FROM x")
 			os.Symlink("a", filepath.Join(s.Workspace, "b"))
 			put(t, s, ".devcontainer/devcontainer.json", `{"build":{"dockerfile":"../b/Dockerfile"}}`)
@@ -169,26 +169,25 @@ func TestRejects(t *testing.T) {
 			approve(t, s)
 			change(t, s)
 			if _, err := s.Files(); err == nil {
-				t.Fatal("przyjęto")
+				t.Fatal("accepted")
 			}
 			untrusted(t, s)
 		})
 	}
 }
 
-// Agent nie zmieni konfiguracji zadania samym plikiem w workspace.
 func TestRepoConfigIsApprovedCopy(t *testing.T) {
-	s := setup(t, map[string]string{".devcontainer.json": `{"image":"x"}`, ".flow/config.json": "stary"})
+	s := setup(t, map[string]string{".devcontainer.json": `{"image":"x"}`, ".flow/config.json": "old"})
 	if _, err := s.RepoConfig(t.Context(), "abc"); !errors.Is(err, engine.ErrUntrusted) {
 		t.Fatal(err)
 	}
 	seen, _ := s.Files()
-	put(t, s, ".flow/config.json", "podmieniony po obejrzeniu")
+	put(t, s, ".flow/config.json", "swapped after viewing")
 	hash, err := s.Approve(seen)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := s.RepoConfig(t.Context(), hash); string(got) != "stary" || err != nil {
+	if got, err := s.RepoConfig(t.Context(), hash); string(got) != "old" || err != nil {
 		t.Fatal(string(got), err)
 	}
 	untrusted(t, s)
@@ -200,25 +199,23 @@ func TestRepoConfigIsApprovedCopy(t *testing.T) {
 	data, _ := os.ReadFile(path)
 	os.WriteFile(path, []byte(strings.Replace(string(data), `"exec":false`, `"exec":true`, 1)), 0o600)
 	if _, err := s.Approved(hash); err == nil {
-		t.Fatal("przyjęto uszkodzoną kopię")
+		t.Fatal("accepted a corrupted copy")
 	}
 }
 
-// Agent nie może wrócić do starszej zatwierdzonej wersji, a nowy worktree z tą
-// samą treścią nie wymaga zgody.
 func TestOldApprovalDoesNotCount(t *testing.T) {
-	s := setup(t, map[string]string{".devcontainer.json": `{"image":"luźny"}`})
+	s := setup(t, map[string]string{".devcontainer.json": `{"image":"loose"}`})
 	old := approve(t, s)
-	put(t, s, ".devcontainer.json", `{"image":"nowy"}`)
+	put(t, s, ".devcontainer.json", `{"image":"new"}`)
 	now := approve(t, s)
-	put(t, s, ".devcontainer.json", `{"image":"luźny"}`)
+	put(t, s, ".devcontainer.json", `{"image":"loose"}`)
 	if err := s.Check(t.Context(), now.Fingerprint()); !errors.Is(err, engine.ErrUntrusted) {
 		t.Fatal(err)
 	}
 	if err := s.Check(t.Context(), old.Fingerprint()); err != nil {
 		t.Fatal(err)
 	}
-	other := setup(t, map[string]string{".devcontainer.json": `{"image":"nowy"}`})
+	other := setup(t, map[string]string{".devcontainer.json": `{"image":"new"}`})
 	other.Dir = s.Dir
 	if hash, err := other.Current(t.Context()); err != nil || hash != now.Fingerprint() {
 		t.Fatal(hash, err)
@@ -236,9 +233,9 @@ func TestDiffAndHostAccess(t *testing.T) {
 	}
 	access, err := old.HostAccess()
 	all := strings.Join(access, "\n")
-	for _, want := range []string{"initializeCommand", "echo host", "source=/a", "usługa app, privileged", "/:/host"} {
+	for _, want := range []string{"initializeCommand", "echo host", "source=/a", "service app, privileged", "/:/host"} {
 		if err != nil || !strings.Contains(all, want) {
-			t.Fatalf("brak %q w %s (%v)", want, all, err)
+			t.Fatalf("missing %q in %s (%v)", want, all, err)
 		}
 	}
 	if !old.HasInitializeCommand() {
@@ -248,10 +245,10 @@ func TestDiffAndHostAccess(t *testing.T) {
 	if err != nil || !strings.Contains(diff, "+services:") {
 		t.Fatal(diff, err)
 	}
-	put(t, s, ".devcontainer/c.yml", "services: {app: {image: inny}}")
+	put(t, s, ".devcontainer/c.yml", "services: {app: {image: other}}")
 	now, _ := s.Files()
 	diff, err = Diff(t.Context(), old, now)
-	if err != nil || !strings.Contains(diff, "+services: {app: {image: inny}}") || strings.Contains(diff, "initializeCommand") {
+	if err != nil || !strings.Contains(diff, "+services: {app: {image: other}}") || strings.Contains(diff, "initializeCommand") {
 		t.Fatal(diff, err)
 	}
 	if diff, err = Diff(t.Context(), now, now); diff != "" || err != nil {

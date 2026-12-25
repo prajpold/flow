@@ -1,5 +1,3 @@
-// Package repos zna wszystkie repozytoria, w których użytkownik używa flow,
-// i zbiera z nich stany zadań. Korzystają z niego CLI i TUI.
 package repos
 
 import (
@@ -23,15 +21,11 @@ const (
 	schemaVersion = 1
 )
 
-// Index to plik repos.json w katalogu stanu flow. Mówi tylko, gdzie szukać:
-// stan zadań jest w ich state.json.
 type Index struct{ Root string }
 
 type Repo struct {
 	ID   string `json:"repo_id"`
 	Name string `json:"name"`
-	// Path to katalog główny, a nie worktree zadania. Dla repozytorium bez
-	// katalogu roboczego to katalog Gita.
 	Path string `json:"path"`
 }
 
@@ -40,7 +34,6 @@ type file struct {
 	Repos         []Repo `json:"repos"`
 }
 
-// Of opisuje repozytorium, do którego należy worktree.
 func Of(r gitx.Repo) Repo {
 	path := r.Common
 	if filepath.Base(path) == ".git" {
@@ -49,7 +42,6 @@ func Of(r gitx.Repo) Repo {
 	return Repo{ID: r.ID(), Name: strings.TrimSuffix(filepath.Base(path), ".git"), Path: path}
 }
 
-// Load zwraca znane repozytoria w kolejności dodania.
 func (x Index) Load() ([]Repo, error) {
 	path := filepath.Join(x.Root, indexFile)
 	data, err := os.ReadFile(path)
@@ -61,21 +53,19 @@ func (x Index) Load() ([]Repo, error) {
 	}
 	var f file
 	if err := json.Unmarshal(data, &f); err != nil {
-		return nil, fmt.Errorf("uszkodzony plik %s: %w", path, err)
+		return nil, fmt.Errorf("corrupted file %s: %w", path, err)
 	}
 	if f.SchemaVersion != schemaVersion {
-		return nil, fmt.Errorf("plik %s ma wersję %d, a ten flow obsługuje %d", path, f.SchemaVersion, schemaVersion)
+		return nil, fmt.Errorf("file %s has version %d, but this flow supports %d", path, f.SchemaVersion, schemaVersion)
 	}
 	for _, r := range f.Repos {
-		// repo_id trafia do ścieżki katalogu stanu.
 		if r.ID == "" || r.ID != filepath.Base(r.ID) || strings.HasPrefix(r.ID, ".") || !filepath.IsAbs(r.Path) {
-			return nil, fmt.Errorf("uszkodzony plik %s: zły wpis %q", path, r.ID)
+			return nil, fmt.Errorf("corrupted file %s: bad entry %q", path, r.ID)
 		}
 	}
 	return f.Repos, nil
 }
 
-// Add dopisuje repozytorium albo aktualizuje jego wpis.
 func (x Index) Add(ctx context.Context, r Repo) error {
 	lock, err := state.WaitLock(ctx, filepath.Join(x.Root, indexFile+".lock"))
 	if err != nil {
@@ -100,36 +90,26 @@ func (x Index) Add(ctx context.Context, r Repo) error {
 	return state.Task{Dir: x.Root}.Write(indexFile, append(data, '\n'))
 }
 
-// Overview to stan wszystkich zadań użytkownika.
 type Overview struct {
-	// LimitUntil: do tej chwili limit subskrypcji jest wyczerpany. Jest
-	// wspólny dla wszystkich zadań.
 	LimitUntil time.Time `json:"usage_limit_until,omitzero"`
 	Repos      []Status  `json:"repos"`
-	// Errors to zadania, których stanu nie da się odczytać.
-	Errors []string `json:"errors"`
+	Errors     []string  `json:"errors"`
 }
 
 type Status struct {
 	Repo
-	// Label to nazwa, która odróżnia repozytorium od pozostałych.
-	Label string `json:"label"`
-	// Available jest fałszem, gdy ścieżka zniknęła. Stan zadań zostaje.
-	Available bool `json:"available"`
-	// Tasks to zadania, w których to repozytorium jest główne.
-	Tasks []Task `json:"tasks"`
+	Label     string `json:"label"`
+	Available bool   `json:"available"`
+	Tasks     []Task `json:"tasks"`
 }
 
 type Task struct {
-	State   state.State `json:"state"`
-	Running bool        `json:"running"`
-	// WorkspaceMissing: katalog roboczy zadania zniknął.
+	State            state.State    `json:"state"`
+	Running          bool           `json:"running"`
 	WorkspaceMissing bool           `json:"workspace_missing"`
 	Allowed          []state.Action `json:"allowed"`
 }
 
-// Collect zbiera stany bez brania blokad. Błąd jednego zadania trafia do
-// Errors i nie zasłania pozostałych.
 func (x Index) Collect(now time.Time) (Overview, error) {
 	list, err := x.Load()
 	if err != nil {
@@ -203,7 +183,6 @@ func isDir(path string) bool {
 	return err == nil && info.IsDir()
 }
 
-// labels dodaje katalogi nadrzędne tylko tym nazwom, które się powtarzają.
 func labels(list []Repo) []string {
 	out := make([]string, len(list))
 	for i, r := range list {

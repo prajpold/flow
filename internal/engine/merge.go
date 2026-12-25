@@ -10,33 +10,25 @@ import (
 	"github.com/prajpold/flow/internal/state"
 )
 
-// MergeInfo to dane, które człowiek widzi przed zgodą na merge.
 type MergeInfo struct {
 	Branch string
-	Repos  []RepoMerge // tylko te, które czekają na merge
+	Repos  []RepoMerge
 }
 
 type RepoMerge struct {
 	Name          string
 	Base          string
-	Commit        string // approved_commit
+	Commit        string
 	BaseHead      string
 	Commits       int
 	CriticalFiles []string
-	// BehindOrigin: lokalny główny branch jest za origin.
-	BehindOrigin bool
-	// BaseMoved: główny branch ma zmiany, z którymi nikt tego kodu nie testował.
-	BaseMoved bool
-	// AlreadyMerged: kod jest już w głównym branchu, na przykład po ręcznym
-	// merge albo awarii tuż przed zapisem stanu.
+	BehindOrigin  bool
+	BaseMoved     bool
 	AlreadyMerged bool
 }
 
-// Merged to repozytorium, w którym merge się udał.
 type Merged struct{ Name, Base, Commit string }
 
-// MergePreview sprawdza warunki merge we wszystkich repozytoriach i niczego
-// nie zmienia.
 func (e *Engine) MergePreview(ctx context.Context) (info MergeInfo, err error) {
 	err = e.withTask(ctx, state.ActMerge, func(ctx context.Context, s *session) error {
 		info, err = s.mergeInfo(ctx)
@@ -45,10 +37,6 @@ func (e *Engine) MergePreview(ctx context.Context) (info MergeInfo, err error) {
 	return info, err
 }
 
-// Merge łączy zaakceptowane commity z głównymi branchami, zaczynając od
-// głównego repozytorium. Przyjmuje MergeInfo, które człowiek potwierdził: jeśli
-// od tego czasu coś się zmieniło, odmawia. Po awarii w połowie zwraca też to,
-// co się udało, a następny Merge dokończy resztę.
 func (e *Engine) Merge(ctx context.Context, confirmed MergeInfo) (done []Merged, err error) {
 	err = e.withTask(ctx, state.ActMerge, func(ctx context.Context, s *session) error {
 		info, err := s.mergeInfo(ctx)
@@ -58,14 +46,14 @@ func (e *Engine) Merge(ctx context.Context, confirmed MergeInfo) (done []Merged,
 		if !slices.EqualFunc(info.Repos, confirmed.Repos, func(a, b RepoMerge) bool {
 			return a.Name == b.Name && a.Commit == b.Commit && a.Base == b.Base && a.BaseHead == b.BaseHead
 		}) {
-			return usage("branch %s albo główny branch zmienił się po potwierdzeniu, uruchom flow merge ponownie", info.Branch)
+			return usage("branch %s or the main branch changed after confirmation, run flow merge again", info.Branch)
 		}
 		for _, m := range info.Repos {
 			i := slices.IndexFunc(s.st.Repos, func(r state.Repo) bool { return r.Name == m.Name })
 			commit, err := s.mergeRepo(ctx, i, m)
 			if err != nil {
 				if len(done) > 0 {
-					err = fmt.Errorf("%w; połączone są już: %s, resztę dokończy flow merge", err, names(done))
+					err = fmt.Errorf("%w; already merged: %s, flow merge will finish the rest", err, names(done))
 				}
 				return s.named(i, err)
 			}
@@ -107,7 +95,7 @@ func (s *session) conflict(base string, err error) error {
 	if !errors.Is(err, ErrMergeConflict) {
 		return err
 	}
-	return fmt.Errorf("%w: włącz %s do %s, rozwiąż konflikt, a potem uruchom flow verify, flow done i flow merge",
+	return fmt.Errorf("%w: merge %s into %s, resolve the conflict, then run flow verify, flow done and flow merge",
 		err, base, s.st.Branch)
 }
 
@@ -134,12 +122,12 @@ func (s *session) repoMerge(ctx context.Context, i int, r state.Repo, git Repo) 
 		return m, err
 	}
 	if head != m.Commit {
-		return m, errors.New("branch zmienił się po flow done, uruchom: flow verify")
+		return m, errors.New("the branch changed after flow done, run: flow verify")
 	}
 	if clean, err := git.Clean(ctx); err != nil {
 		return m, err
 	} else if !clean {
-		return m, errors.New("w katalogu są niezacommitowane zmiany, najpierw je zacommituj")
+		return m, errors.New("the directory has uncommitted changes, commit them first")
 	}
 	if m.BaseHead, err = git.Resolve(ctx, m.Base); err != nil {
 		return m, err
@@ -166,7 +154,6 @@ func (s *session) repoMerge(ctx context.Context, i int, r state.Repo, git Repo) 
 	return m, err
 }
 
-// criticalFiles zwraca zmienione pliki krytyczne, ze ścieżkami w repozytorium.
 func (s *session) criticalFiles(ctx context.Context, i int, to string) ([]string, error) {
 	diff, err := s.Repos[i].Git.Diff(ctx, s.st.Repos[i].BaseCommit, to, "")
 	return s.cfg[i].CriticalFiles(diff.Files), err

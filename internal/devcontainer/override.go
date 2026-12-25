@@ -22,7 +22,6 @@ import (
 
 const workspaceVar = "${containerWorkspaceFolder}"
 
-// config czyta zatwierdzoną konfigurację głównego repozytorium.
 func (c *Container) config() (name string, cfg map[string]any, err error) {
 	files, err := c.Trust.Approved(c.Hash)
 	if err != nil {
@@ -38,8 +37,6 @@ func (c *Container) config() (name string, cfg map[string]any, err error) {
 	return name, cfg, nil
 }
 
-// Dirs zwraca katalogi repozytoriów w kontenerze. Pozostałe leżą obok
-// głównego, więc ../<nazwa> działa tak samo jak na hoście.
 func (c *Container) Dirs() ([]string, error) {
 	_, cfg, err := c.config()
 	if err != nil {
@@ -58,10 +55,10 @@ func (c *Container) dirs(cfg map[string]any) ([]string, error) {
 	for _, r := range c.Repos[1:] {
 		dir := path.Join(parent, r.Name)
 		if !path.IsAbs(dir) || strings.ContainsAny(dir, ",\"") {
-			return nil, fmt.Errorf("katalog %s w kontenerze ma niedozwoloną nazwę", dir)
+			return nil, fmt.Errorf("directory %s in the container has a forbidden name", dir)
 		}
 		if parent == "/" && systemDirs[r.Name] {
-			return nil, fmt.Errorf("repozytorium %s zasłoniłoby katalog systemowy %s w kontenerze; ustaw workspaceFolder na podkatalog, na przykład /workspaces/%s", r.Name, dir, path.Base(main))
+			return nil, fmt.Errorf("repository %s would hide the system directory %s in the container; set workspaceFolder to a subdirectory, for example /workspaces/%s", r.Name, dir, path.Base(main))
 		}
 		out = append(out, dir)
 	}
@@ -74,9 +71,6 @@ var systemDirs = map[string]bool{
 	"sys": true, "tmp": true, "usr": true, "var": true,
 }
 
-// override dopisuje do zatwierdzonej konfiguracji montowanie repozytoriów
-// i etykiety. --override-config zastępuje całą konfigurację, a --mount nie
-// przyjmuje readonly. hash nie obejmuje etykiet, bo jest jedną z nich.
 func (c *Container) override() (data []byte, hash string, err error) {
 	name, cfg, err := c.config()
 	if err != nil {
@@ -93,18 +87,18 @@ func (c *Container) override() (data []byte, hash string, err error) {
 	}
 	mounts, ok := cfg["mounts"].([]any)
 	if !ok && cfg["mounts"] != nil {
-		return nil, "", fmt.Errorf("%s: mounts musi być listą", name)
+		return nil, "", fmt.Errorf("%s: mounts must be a list", name)
 	}
 	env, ok := cfg["containerEnv"].(map[string]any)
 	if !ok {
 		if cfg["containerEnv"] != nil {
-			return nil, "", fmt.Errorf("%s: containerEnv musi być obiektem", name)
+			return nil, "", fmt.Errorf("%s: containerEnv must be an object", name)
 		}
 		env = map[string]any{}
 	}
 	for i, r := range c.Repos {
 		if strings.ContainsAny(r.agentGit()+r.Git.Root, ",\"") {
-			return nil, "", fmt.Errorf("ścieżka %s albo %s zawiera znak, którego nie przyjmuje Docker", r.agentGit(), r.Git.Root)
+			return nil, "", fmt.Errorf("path %s or %s contains a character that Docker does not accept", r.agentGit(), r.Git.Root)
 		}
 		dir := dirs[i]
 		if i == 0 {
@@ -131,7 +125,7 @@ func (c *Container) override() (data []byte, hash string, err error) {
 	hash = hex.EncodeToString(sum[:])
 	args, ok := cfg["runArgs"].([]any)
 	if !ok && cfg["runArgs"] != nil {
-		return nil, "", fmt.Errorf("%s: runArgs musi być listą", name)
+		return nil, "", fmt.Errorf("%s: runArgs must be a list", name)
 	}
 	cfg["runArgs"] = append(args, "--label", taskLabel+"="+c.Task, "--label", configLabel+"="+hash)
 	data, err = encode(cfg)
@@ -147,14 +141,12 @@ func encode(cfg map[string]any) ([]byte, error) {
 	return out.Bytes(), err
 }
 
-// safeDirectory dodaje do ustawień Gita w kontenerze safe.directory. Bez tego
-// Git na Colimie przez chwilę po starcie zgłasza "dubious ownership".
 func safeDirectory(env map[string]any, dir string) error {
 	n := 0
 	if v, ok := env["GIT_CONFIG_COUNT"]; ok {
 		var err error
 		if n, err = strconv.Atoi(fmt.Sprint(v)); err != nil || n < 0 {
-			return fmt.Errorf("GIT_CONFIG_COUNT w containerEnv musi być liczbą, a jest %v", v)
+			return fmt.Errorf("GIT_CONFIG_COUNT in containerEnv must be a number, got %v", v)
 		}
 	}
 	i := strconv.Itoa(n)
@@ -164,19 +156,17 @@ func safeDirectory(env map[string]any, dir string) error {
 	return nil
 }
 
-const allowHint = "; jeśli to świadoma decyzja, ustaw allow_unsafe_container w ~/.config/flow/config.json"
+const allowHint = "; if this is intended, set allow_unsafe_container in ~/.config/flow/config.json"
 
-// safeConfig odmawia przed startem, gdy zagrożenie widać w devcontainer.json.
-// Resztę, na przykład features i metadane obrazu, sprawdza safe po starcie.
 func (c *Container) safeConfig(cfg map[string]any) error {
 	if cfg["initializeCommand"] != nil {
-		return errors.New("initializeCommand działa na Twoim komputerze, poza kontenerem, a skrypty, które uruchamia, może zmienić agent" + allowHint)
+		return errors.New("initializeCommand runs on your computer, outside the container, and the agent can change the scripts it runs" + allowHint)
 	}
 	if cfg["dockerComposeFile"] != nil {
-		return errors.New("Docker Compose nie jest jeszcze wspierany bezpiecznie: include, extends i .env mogą wskazywać pliki, których flow trust nie pilnuje" + allowHint)
+		return errors.New("Docker Compose is not safely supported yet: include, extends and .env can point to files that flow trust does not guard" + allowHint)
 	}
 	if cfg["privileged"] == true {
-		return errors.New("kontener ma opcję privileged" + allowHint)
+		return errors.New("the container has the privileged option" + allowHint)
 	}
 	var sources []string
 	mount := func(v any) {
@@ -210,7 +200,7 @@ func (c *Container) safeConfig(cfg map[string]any) error {
 		switch name {
 		case "--privileged":
 			if !joined || value != "false" {
-				return errors.New("kontener ma opcję --privileged" + allowHint)
+				return errors.New("the container has the --privileged option" + allowHint)
 			}
 			continue
 		case "--mount":
@@ -220,7 +210,6 @@ func (c *Container) safeConfig(cfg map[string]any) error {
 			volume(value)
 			continue
 		}
-		// Krótka opcja może mieć wartość bez odstępu: -v/a:/b.
 		if v, ok := strings.CutPrefix(arg, "-v"); ok {
 			volume(v)
 		}
@@ -241,7 +230,6 @@ func (c *Container) safeConfig(cfg map[string]any) error {
 
 var variable = regexp.MustCompile(`\$\{([^}]*)\}`)
 
-// expand podstawia zmienne devcontainer.json, które mogą być w ścieżce hosta.
 func (c *Container) expand(s string) string {
 	return variable.ReplaceAllStringFunc(s, func(m string) string {
 		name := m[2 : len(m)-1]
@@ -261,8 +249,6 @@ func (c *Container) expand(s string) string {
 	})
 }
 
-// hostPaths zamienia źródło na ścieżki bezwzględne. Docker liczy względne od
-// katalogu, w którym działa, a człowiek zwykle od projektu, więc sprawdzamy oba.
 func (c *Container) hostPaths(source string) []string {
 	switch {
 	case filepath.IsAbs(source):
@@ -270,10 +256,9 @@ func (c *Container) hostPaths(source string) []string {
 	case strings.Contains(source, "/"), strings.HasPrefix(source, "."):
 		return []string{filepath.Join(c.root(), source), filepath.Join(c.Home, source)}
 	}
-	return nil // nazwa wolumenu
+	return nil
 }
 
-// bindPath odróżnia względną ścieżkę od nazwy wolumenu.
 func bindPath(source string) string {
 	if source == "" || filepath.IsAbs(source) || strings.HasPrefix(source, "$") {
 		return source
@@ -298,9 +283,6 @@ func mountSource(mount string) string {
 	return source
 }
 
-// insideWorkspace odrzuca montowanie części projektu. Agent może podmienić
-// taki katalog na dowiązanie do dowolnego miejsca na hoście, a Docker
-// zamontuje jego cel.
 func (c *Container) insideWorkspace(source string) string {
 	for _, r := range c.Repos {
 		if why := insideOf(r.Git.Root, source); why != "" {
@@ -313,30 +295,28 @@ func (c *Container) insideWorkspace(source string) string {
 func insideOf(workspace, source string) string {
 	root, err := os.Stat(workspace)
 	if err != nil {
-		return "nie można sprawdzić katalogu projektu: " + err.Error()
+		return "cannot check the project directory: " + err.Error()
 	}
 	for _, src := range realPaths(source) {
 		if src == workspace {
 			continue
 		}
 		inside := contains(workspace, src)
-		// Porównanie plików wykrywa inną wielkość liter i dowiązania w ścieżce.
 		for dir := filepath.Dir(src); !inside && dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
 			info, err := os.Stat(dir)
 			inside = err == nil && os.SameFile(info, root)
 		}
 		if inside {
-			return "kontener montuje osobno część katalogu projektu (" + source + "), którą agent może podmienić na dowiązanie do innego miejsca na Twoim komputerze"
+			return "the container separately mounts a part of the project directory (" + source + "), which the agent could replace with a link to another place on your computer"
 		}
 	}
 	return ""
 }
 
-// danger rozpoznaje montowanie, które oddaje agentowi hosta.
 func (c *Container) danger(source string) string {
 	for _, src := range realPaths(source) {
 		if contains(src, c.Home) {
-			return "kontener ma dostęp do całego katalogu domowego (" + source + ")"
+			return "the container has access to the whole home directory (" + source + ")"
 		}
 		sockets := []string{"/var/run/docker.sock", "/run/docker.sock", filepath.Join(c.Home, ".docker/run/docker.sock")}
 		if path, ok := strings.CutPrefix(os.Getenv("DOCKER_HOST"), "unix://"); ok {
@@ -345,52 +325,46 @@ func (c *Container) danger(source string) string {
 		for _, s := range sockets {
 			for _, sock := range realPaths(s) {
 				if contains(src, sock) {
-					return "kontener ma dostęp do gniazda Dockera (" + source + ")"
+					return "the container has access to the Docker socket (" + source + ")"
 				}
 			}
 		}
 		if filepath.Base(src) == "docker.sock" {
-			return "kontener ma dostęp do gniazda Dockera (" + source + ")"
+			return "the container has access to the Docker socket (" + source + ")"
 		}
 	}
 	return ""
 }
 
-// forbidden to montowania zakazane zawsze, także z allow_unsafe_container:
-// stan i token flow oraz prawdziwe .git. dirs to katalogi repozytoriów
-// w kontenerze.
 func (c *Container) forbidden(source, target string, dirs []string) string {
 	for _, src := range realPaths(source) {
 		if c.agentPath(src) {
 			return ""
 		}
 		if contains(src, c.Home) {
-			return "" // cały katalog domowy to świadoma zgoda, patrz danger
+			return ""
 		}
 		for _, private := range c.Private {
 			if contains(src, private) || contains(private, src) {
-				return "kontener ma dostęp do katalogu flow (" + source + ")"
+				return "the container has access to the flow directory (" + source + ")"
 			}
 		}
 		for i, r := range c.Repos {
-			// W katalogu projektu prawdziwe .git zasłania repozytorium agenta.
 			if src == r.Git.Root && target == dirs[i] {
 				continue
 			}
 			if contains(src, r.Git.Common) || contains(r.Git.Common, src) {
-				return "kontener ma dostęp do prawdziwego .git (" + source + ")"
+				return "the container has access to the real .git (" + source + ")"
 			}
 		}
 	}
 	return ""
 }
 
-// agentPath: to montowanie dodał sam flow.
 func (c *Container) agentPath(src string) bool {
 	return slices.ContainsFunc(c.Repos, func(r Repo) bool { return src == r.agentGit() || src == r.gitFile() })
 }
 
-// contains mówi, czy inner to outer albo coś w nim.
 func contains(outer, inner string) bool {
 	rel, err := filepath.Rel(outer, inner)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
@@ -398,7 +372,6 @@ func contains(outer, inner string) bool {
 
 func realPaths(p string) []string {
 	p = filepath.Clean(p)
-	// Docker Desktop dopisuje ten przedrostek do ścieżek hosta.
 	if s, ok := strings.CutPrefix(p, "/host_mnt/"); ok {
 		p = "/" + s
 	}
@@ -429,14 +402,13 @@ func (c *Container) inspect(ctx context.Context, ids ...string) ([]containerInfo
 	return info, nil
 }
 
-// safe sprawdza to, co naprawdę powstało, razem z innymi usługami Compose.
 func (c *Container) safe(ctx context.Context, res upResult) error {
 	info, err := c.inspect(ctx, res.ContainerID)
 	if err != nil {
 		return err
 	}
 	if len(info) != 1 {
-		return errors.New("docker inspect nie zna kontenera")
+		return errors.New("docker inspect does not know the container")
 	}
 	if project := info[0].Config.Labels["com.docker.compose.project"]; project != "" {
 		var out bytes.Buffer
@@ -454,7 +426,7 @@ func (c *Container) safe(ctx context.Context, res upResult) error {
 	dirs[0] = res.WorkspaceFolder
 	for _, box := range info {
 		if box.HostConfig.Privileged && !c.AllowUnsafe {
-			return errors.New("kontener działa jako privileged" + allowHint)
+			return errors.New("the container runs as privileged" + allowHint)
 		}
 		for _, m := range box.Mounts {
 			if m.Type != "bind" {

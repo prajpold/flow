@@ -23,68 +23,67 @@ import (
 func (a *app) addCommands(root *cobra.Command) {
 	var asJSON, all, forceDone, forceReset bool
 
-	status := command("status [--all] [--json]", "pokazuje stan zadania i następny krok", 0, 0,
+	status := command("status [--all] [--json]", "shows the task state and the next step", 0, 0,
 		func(ctx context.Context, _ []string) error {
 			if all {
 				return a.statusAll(asJSON)
 			}
 			return a.status(ctx, asJSON)
 		})
-	status.Flags().BoolVar(&all, "all", false, "pokazuje zadania ze wszystkich znanych repozytoriów")
-	status.Flags().BoolVar(&asJSON, "json", false, "wypisuje stan jako JSON")
+	status.Flags().BoolVar(&all, "all", false, "shows tasks from all known repositories")
+	status.Flags().BoolVar(&asJSON, "json", false, "prints the state as JSON")
 
-	done := command("done [--force]", "zapisuje Twoją zgodę na kod, bez merge", 0, 0,
+	done := command("done [--force]", "records your approval of the code, without merging", 0, 0,
 		func(ctx context.Context, _ []string) error { return a.done(ctx, forceDone) })
-	done.Flags().BoolVar(&forceDone, "force", false, "przyjmuje kod inny niż ten, który przeszedł testy i review")
+	done.Flags().BoolVar(&forceDone, "force", false, "accepts code other than the code that passed tests and review")
 
-	reset := command("reset [--force]", "archiwizuje zadanie i wraca do IDLE, kodu nie zmienia", 0, 0,
+	reset := command("reset [--force]", "archives the task and returns to IDLE without changing the code", 0, 0,
 		func(ctx context.Context, _ []string) error { return a.reset(ctx, forceReset) })
-	reset.Flags().BoolVar(&forceReset, "force", false, "porzuca commity agenta, których nie udało się przenieść")
+	reset.Flags().BoolVar(&forceReset, "force", false, "drops agent commits that could not be imported")
 
 	root.AddCommand(
-		command("login", "zapisuje token subskrypcji z claude setup-token", 0, 0, a.login),
-		command("trust", "zatwierdza konfigurację projektu i kontenera", 0, 0, a.trust),
-		command("up", "podnosi kontener i sprawdza wymagania", 0, 0, a.up),
-		command("down", "zatrzymuje kontener", 0, 0, a.down),
-		command(`plan "<opis>"`, "zaczyna zadanie: agent przygotowuje plan", 1, 1,
+		command("login", "saves the subscription token from claude setup-token", 0, 0, a.login),
+		command("trust", "approves the project and container configuration", 0, 0, a.trust),
+		command("up", "starts the container and checks the requirements", 0, 0, a.up),
+		command("down", "stops the container", 0, 0, a.down),
+		command(`plan "<description>"`, "starts a task: the agent prepares a plan", 1, 1,
 			func(ctx context.Context, args []string) error {
 				return a.work(ctx, "plan", func(e *engine.Engine) error { return e.Plan(ctx, args[0]) })
 			}),
-		command("edit-plan", "otwiera plan w edytorze", 0, 0, a.editPlan),
-		command("approve", "przyjmuje plan: implementacja, testy, review i poprawki", 0, 0,
+		command("edit-plan", "opens the plan in an editor", 0, 0, a.editPlan),
+		command("approve", "accepts the plan: implementation, tests, review and fixes", 0, 0,
 			func(ctx context.Context, _ []string) error {
 				return a.work(ctx, "approve", func(e *engine.Engine) error { return e.Approve(ctx) })
 			}),
-		command("verify", "ponawia testy i review, na przykład po ręcznej poprawce", 0, 0,
+		command("verify", "repeats tests and review, for example after a manual fix", 0, 0,
 			func(ctx context.Context, _ []string) error {
 				return a.work(ctx, "verify", func(e *engine.Engine) error { return e.Verify(ctx) })
 			}),
-		command("review", "otwiera zmiany do Twojego review i zapisuje uwagi", 0, 0, a.review),
-		command(`rework ["<uwagi>"]`, "zleca agentowi poprawki według Twoich uwag", 0, 1,
+		command("review", "opens the changes for your review and saves your notes", 0, 0, a.review),
+		command(`rework ["<notes>"]`, "asks the agent for fixes based on your notes", 0, 1,
 			func(ctx context.Context, args []string) error {
 				return a.work(ctx, "rework", func(e *engine.Engine) error { return e.Rework(ctx, strings.Join(args, "")) })
 			}),
 		done,
-		command("merge", "łączy zaakceptowany kod z głównym branchem", 0, 0, a.merge),
-		command("resume", "wznawia zatrzymaną pracę", 0, 0,
+		command("merge", "merges the approved code into the main branch", 0, 0, a.merge),
+		command("resume", "resumes stopped work", 0, 0,
 			func(ctx context.Context, _ []string) error {
 				return a.work(ctx, "resume", func(e *engine.Engine) error { return e.Resume(ctx) })
 			}),
-		command("cancel", "przerywa trwającą pracę, także z innego terminala", 0, 0, a.cancel),
-		command("reset-loops", "daje zadaniu nowy limit poprawek", 0, 0, a.resetLoops),
+		command("cancel", "interrupts running work, also from another terminal", 0, 0, a.cancel),
+		command("reset-loops", "gives the task a new fix limit", 0, 0, a.resetLoops),
 		reset,
 		status,
-		command("tui", "otwiera interfejs pełnoekranowy", 0, 0, a.notBuilt("tui")),
+		command("tui", "opens the full-screen interface", 0, 0, a.notBuilt("tui")),
 	)
 }
 
 func (a *app) notBuilt(name string) func(context.Context, []string) error {
 	return func(context.Context, []string) error {
-		return fmt.Errorf("flow %s jeszcze nie działa, dojdzie w następnym etapie", name)
+		return fmt.Errorf("flow %s does not work yet, it comes in the next stage", name)
 	}
 }
 
-// work prowadzi komendę, w której pracuje agent, i pokazuje wynik.
 func (a *app) work(ctx context.Context, name string, fn func(*engine.Engine) error) error {
 	e, err := a.engine(ctx)
 	if err != nil {
@@ -96,13 +95,11 @@ func (a *app) work(ctx context.Context, name string, fn func(*engine.Engine) err
 	a.working.Store(false)
 	var blocked *engine.BlockedError
 	if err == nil || errors.As(err, &blocked) {
-		// Po Ctrl+C context jest już anulowany, a stan i tak chcemy pokazać.
 		err = errors.Join(err, a.finish(context.WithoutCancel(ctx), e))
 	}
 	return err
 }
 
-// finish wypisuje artefakt, o którym teraz decyduje człowiek, i stan.
 func (a *app) finish(ctx context.Context, e *engine.Engine) error {
 	st, running, err := e.Status(ctx)
 	if err != nil {
@@ -123,12 +120,11 @@ func (a *app) finish(ctx context.Context, e *engine.Engine) error {
 }
 
 func (a *app) login(ctx context.Context, _ []string) error {
-	// Zły auth_mode ma wyjść na jaw przed wklejeniem tokenu.
 	if _, err := a.Config(); err != nil {
 		return err
 	}
 	if a.Interactive {
-		fmt.Fprint(a.err, "Token subskrypcji tworzy komenda claude setup-token. Uruchom ją tam, gdzie masz Claude Code, może być na innym komputerze.\nWklej token (nie będzie widoczny): ")
+		fmt.Fprint(a.err, "Create a subscription token with claude setup-token. Run it wherever you have Claude Code, it can be another computer.\nPaste the token (it will not be shown): ")
 	}
 	text, err := a.ReadToken(ctx)
 	if a.Interactive {
@@ -144,9 +140,9 @@ func (a *app) login(ctx context.Context, _ []string) error {
 	if err := a.Tokens.Save(ctx, token); err != nil {
 		return err
 	}
-	fmt.Fprintln(a.out, "Token zapisany.")
+	fmt.Fprintln(a.out, "Token saved.")
 	if name, set := auth.EnvOverride(); set {
-		fmt.Fprintf(a.out, "Uwaga: zmienna %s jest ustawiona i ma pierwszeństwo przed zapisanym tokenem.\n", name)
+		fmt.Fprintf(a.out, "Note: %s is set and takes precedence over the saved token.\n", name)
 	}
 	return nil
 }
@@ -166,12 +162,11 @@ func (a *app) editPlan(ctx context.Context, _ []string) error {
 	}
 	err = a.runChild(ctx, filepath.Dir(path), append(slices.Clone(cfg.EditorCmd), path), a.Stdout)
 	if errors.Is(err, exec.ErrNotFound) {
-		return fmt.Errorf("nie ma programu %q, zmień editor_cmd w ~/.config/flow/config.json", cfg.EditorCmd[0])
+		return fmt.Errorf("%q not found, change editor_cmd in ~/.config/flow/config.json", cfg.EditorCmd[0])
 	}
 	if err != nil {
 		return err
 	}
-	// Edytor mógł utworzyć plik od nowa z szerszymi prawami.
 	if err := os.Chmod(path, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -194,7 +189,7 @@ func (a *app) review(ctx context.Context, _ []string) error {
 	many := len(infos) > 1
 	infos = slices.DeleteFunc(infos, func(i engine.ReviewInfo) bool { return many && !i.Changed })
 	if len(infos) == 0 {
-		fmt.Fprintln(a.out, "Żadne repozytorium nie ma zmian.")
+		fmt.Fprintln(a.out, "No repository has changes.")
 		return nil
 	}
 
@@ -212,17 +207,17 @@ func (a *app) review(ctx context.Context, _ []string) error {
 		argv := expandReview(cfg.ReviewCmd, info)
 		err = a.runChild(ctx, info.Worktree, argv, &text)
 		if errors.Is(err, exec.ErrNotFound) {
-			fmt.Fprintf(a.out, "Nie ma programu %q, pokazuję git diff.\n", argv[0])
+			fmt.Fprintf(a.out, "%q not found, showing git diff.\n", argv[0])
 			if err := a.gitDiff(ctx, repo, info.Base); err != nil {
 				return err
 			}
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("%w; uwagi nie zostały zapisane", err)
+			return fmt.Errorf("%w; the notes were not saved", err)
 		}
 		if many && strings.TrimSpace(text.String()) != "" {
-			fmt.Fprintf(&notes, "## Repozytorium %s\n\n", info.Name)
+			fmt.Fprintf(&notes, "## Repository %s\n\n", info.Name)
 		}
 		notes.WriteString(text.String())
 		if many {
@@ -230,22 +225,20 @@ func (a *app) review(ctx context.Context, _ []string) error {
 		}
 	}
 	if errors.Is(err, exec.ErrNotFound) {
-		fmt.Fprintln(a.out, "Uwagi podasz przez: flow rework \"<uwagi>\"")
+		fmt.Fprintln(a.out, "Pass your notes with: flow rework \"<notes>\"")
 		return nil
 	}
 	if err := e.SaveHumanReview(ctx, notes.String()); err != nil {
 		return err
 	}
 	if strings.TrimSpace(notes.String()) == "" {
-		fmt.Fprintln(a.out, "Bez uwag. Zgodę zapisze: flow done")
+		fmt.Fprintln(a.out, "No notes. Record your approval with: flow done")
 		return nil
 	}
-	fmt.Fprintf(a.out, "%s\n\nUwagi zapisane. Agent poprawi kod po: flow rework\n", strings.TrimSpace(notes.String()))
+	fmt.Fprintf(a.out, "%s\n\nNotes saved. The agent will fix the code after: flow rework\n", strings.TrimSpace(notes.String()))
 	return nil
 }
 
-// expandReview rozwija {scope} i {base}. Komenda startuje bez powłoki, więc
-// {scope} musi zamienić się w osobne argumenty.
 func expandReview(cmd []string, info engine.ReviewInfo) []string {
 	var out []string
 	for _, arg := range cmd {
@@ -265,9 +258,8 @@ func (a *app) critical(files []string) {
 	if len(files) == 0 {
 		return
 	}
-	fmt.Fprintln(a.out, "Zmienione pliki krytyczne:")
+	fmt.Fprintln(a.out, "Changed critical files:")
 	for _, f := range files {
-		// %q pokazuje końce linii w nazwie, które udawałyby kolejny plik.
 		fmt.Fprintln(a.out, "  "+strings.Trim(fmt.Sprintf("%q", f), `"`))
 	}
 }
@@ -288,15 +280,15 @@ func (a *app) done(ctx context.Context, force bool) error {
 		return err
 	}
 	if force {
-		fmt.Fprintln(a.out, "Uwaga: --force przyjmuje kod także wtedy, gdy zmienił się po ostatnich testach i review.")
+		fmt.Fprintln(a.out, "Note: --force accepts the code even if it changed after the last tests and review.")
 	}
-	if err := a.confirm(ctx, fmt.Sprintf("Zaakceptować kod na branchu %s? To jeszcze nie jest merge.", st.Branch)); err != nil {
+	if err := a.confirm(ctx, fmt.Sprintf("Accept the code on branch %s? This is not a merge yet.", st.Branch)); err != nil {
 		return err
 	}
 	if err := e.Done(ctx, force); err != nil {
 		return err
 	}
-	fmt.Fprintf(a.out, "Zgoda zapisana. Dalej możesz:\n  połączyć kod lokalnie:   flow merge\n  albo wysłać branch i otworzyć pull request:\n")
+	fmt.Fprintf(a.out, "Approval recorded. Now you can:\n  merge the code locally:   flow merge\n  or push the branch and open a pull request:\n")
 	for _, r := range st.Repos {
 		fmt.Fprintf(a.out, "    git%s push -u origin %s\n", in(st, r.Worktree), quote(st.Branch))
 	}
@@ -326,27 +318,27 @@ func (a *app) merge(ctx context.Context, _ []string) error {
 			fmt.Fprintf(a.out, "\n%s\n", r.Name)
 		}
 		if r.AlreadyMerged {
-			fmt.Fprintf(a.out, "Kod jest już w %s, zapiszę tylko, że jest połączony.\n", r.Base)
+			fmt.Fprintf(a.out, "The code is already in %s, only recording it as merged.\n", r.Base)
 			merged = append(merged, r.Base)
 			continue
 		}
-		join := info.Branch + " z " + r.Base
+		join := info.Branch + " into " + r.Base
 		if many {
 			join = r.Name + ": " + join
 		}
 		joins = append(joins, join)
-		fmt.Fprintf(a.out, "Merge: %s -> %s\nCommity: %d\n", info.Branch, r.Base, r.Commits)
+		fmt.Fprintf(a.out, "Merge: %s -> %s\nCommits: %d\n", info.Branch, r.Base, r.Commits)
 		a.critical(r.CriticalFiles)
 		if r.BehindOrigin {
-			fmt.Fprintf(a.out, "Uwaga: lokalny %s jest za origin według ostatniego git fetch.\n", r.Base)
+			fmt.Fprintf(a.out, "Note: local %s is behind origin according to the last git fetch.\n", r.Base)
 		}
 		if r.BaseMoved {
-			fmt.Fprintf(a.out, "Uwaga: %s zmienił się od początku zadania, a połączonego kodu nikt nie testował.\n", r.Base)
+			fmt.Fprintf(a.out, "Note: %s has changed since the task started and nobody has tested the merged code.\n", r.Base)
 		}
 	}
-	question := "Połączyć " + strings.Join(joins, ", ") + "?"
+	question := "Merge " + strings.Join(joins, ", ") + "?"
 	if len(joins) == 0 {
-		question = "Zapisać zadanie jako połączone?"
+		question = "Record the task as merged?"
 	}
 	if err := a.confirm(ctx, question); err != nil {
 		return err
@@ -357,12 +349,12 @@ func (a *app) merge(ctx context.Context, _ []string) error {
 		if many {
 			name = m.Name + ": " + name
 		}
-		fmt.Fprintf(a.out, "Gotowe, %s wskazuje na %s.\n", name, short(m.Commit))
+		fmt.Fprintf(a.out, "Done, %s points to %s.\n", name, short(m.Commit))
 	}
 	if err != nil {
 		return err
 	}
-	fmt.Fprintln(a.out, "Niczego nie wysłałem, zrobi to:")
+	fmt.Fprintln(a.out, "Nothing was pushed. To push:")
 	for _, r := range st.Repos {
 		if r.ToMerge() || r.MergeCommit != "" {
 			fmt.Fprintf(a.out, "  git%s push origin %s\n", in(st, r.Worktree), quote(r.BaseBranch))
@@ -371,7 +363,6 @@ func (a *app) merge(ctx context.Context, _ []string) error {
 	return nil
 }
 
-// in dodaje katalog do komendy Gita, gdy zadanie ma kilka repozytoriów.
 func in(st state.State, dir string) string {
 	if len(st.Repos) < 2 {
 		return ""
@@ -387,7 +378,7 @@ func (a *app) cancel(ctx context.Context, _ []string) error {
 	if err := e.Cancel(); err != nil {
 		return err
 	}
-	fmt.Fprintln(a.out, "Wysłałem przerwanie. Wynik pokaże: flow status")
+	fmt.Fprintln(a.out, "Interrupt requested. See the result with: flow status")
 	return nil
 }
 
@@ -416,21 +407,19 @@ func (a *app) reset(ctx context.Context, force bool) error {
 		if err := e.Check(ctx, state.ActReset); err != nil {
 			return err
 		}
-		if err := a.confirm(ctx, "Porzucić zadanie razem z commitami agenta, które nie trafiły na hosta?"); err != nil {
+		if err := a.confirm(ctx, "Drop the task together with agent commits that did not reach the host?"); err != nil {
 			return err
 		}
 	}
 	if err := e.Reset(ctx, force); err != nil {
 		return err
 	}
-	fmt.Fprintln(a.out, "Zadanie zarchiwizowane. Kod na branchu się nie zmienił.")
+	fmt.Fprintln(a.out, "Task archived. The code on the branch did not change.")
 	return nil
 }
 
 func short(commit string) string { return commit[:min(len(commit), 12)] }
 
-// quote przygotowuje nazwę brancha do wklejenia w powłoce. Git pozwala w niej
-// na znaki takie jak $ i ;.
 func quote(s string) string {
 	safe := func(r rune) bool {
 		return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("/._-", r)
@@ -450,7 +439,7 @@ func (a *app) up(ctx context.Context, _ []string) error {
 	if err := e.Up(ctx); err != nil {
 		return err
 	}
-	fmt.Fprintln(a.out, "\nKontener działa i spełnia wymagania.")
+	fmt.Fprintln(a.out, "\nThe container is running and meets the requirements.")
 	return nil
 }
 
@@ -462,7 +451,7 @@ func (a *app) down(ctx context.Context, _ []string) error {
 	if err := e.Down(ctx); err != nil {
 		return err
 	}
-	fmt.Fprintln(a.out, "Kontener zatrzymany.")
+	fmt.Fprintln(a.out, "Container stopped.")
 	return nil
 }
 
@@ -489,8 +478,6 @@ func (a *app) trust(ctx context.Context, _ []string) error {
 	return nil
 }
 
-// trustTargets wybiera repozytorium z podanego katalogu, a spoza katalogów
-// zadania wszystkie jego repozytoria.
 func (a *app) trustTargets(ctx context.Context, st state.State) []state.Repo {
 	dir, err := filepath.Abs(a.repo.Value.String())
 	if err != nil {
@@ -512,8 +499,6 @@ func (a *app) trustRepo(ctx context.Context, e *engine.Engine, st state.State, r
 	if err != nil {
 		return err
 	}
-	// Zadanie wymaga dokładnie swojego odcisku, więc powrót do wersji
-	// zatwierdzonej kiedyś też potrzebuje zgody.
 	old, err := store.Approved(r.TrustHash)
 	if err != nil {
 		return err
@@ -529,7 +514,7 @@ func (a *app) trustRepo(ctx context.Context, e *engine.Engine, st state.State, r
 		}
 	}
 	if old != nil && old.Fingerprint() == now.Fingerprint() {
-		fmt.Fprintln(a.out, "Konfiguracja jest już zatwierdzona i się nie zmieniła.")
+		fmt.Fprintln(a.out, "The configuration is already approved and has not changed.")
 		return a.remember(ctx, r)
 	}
 	diff, err := trust.Diff(ctx, old, now)
@@ -542,38 +527,35 @@ func (a *app) trustRepo(ctx context.Context, e *engine.Engine, st state.State, r
 	}
 	fmt.Fprintln(a.out, diff)
 	if len(access) > 0 {
-		fmt.Fprintln(a.out, "Ustawienia, które sięgają Twojego komputera:")
+		fmt.Fprintln(a.out, "Settings that reach your computer:")
 		for _, line := range access {
 			fmt.Fprintln(a.out, "  "+line)
 		}
 	}
 	if now.HasInitializeCommand() {
-		fmt.Fprintln(a.out, "Uwaga: initializeCommand działa na Twoim komputerze, poza kontenerem, przy każdym jego starcie. Skryptów spoza .devcontainer, które uruchamia, flow nie pilnuje, a agent może je zmienić. Dlatego flow up odmówi, dopóki nie ustawisz allow_unsafe_container w ~/.config/flow/config.json.")
+		fmt.Fprintln(a.out, "Note: initializeCommand runs on your computer, outside the container, every time it starts. flow does not guard scripts outside .devcontainer that it runs, and the agent can change them. That is why flow up refuses until you set allow_unsafe_container in ~/.config/flow/config.json.")
 	}
-	if err := a.confirm(ctx, "Zatwierdzić tę konfigurację dla "+r.Worktree+"?"); err != nil {
+	if err := a.confirm(ctx, "Approve this configuration for "+r.Worktree+"?"); err != nil {
 		return err
 	}
-	// Zapis obejmuje to, co człowiek zobaczył, nawet gdy pliki już są inne.
 	if err := e.ApproveTrust(ctx, r.Worktree, func() (string, error) { return store.Approve(now) }); err != nil {
 		return err
 	}
-	fmt.Fprintln(a.out, "Zatwierdzone.")
+	fmt.Fprintln(a.out, "Approved.")
 	return a.remember(ctx, r)
 }
 
-// remember dopisuje repozytorium do listy dla flow status --all.
 func (a *app) remember(ctx context.Context, r state.Repo) error {
 	if err := a.Repos.Add(ctx, repos.Of(gitx.Repo{Common: r.CommonDir})); err != nil {
-		return fmt.Errorf("konfiguracja jest zatwierdzona, ale flow status --all nie pokaże tego repozytorium: %w", err)
+		return fmt.Errorf("the configuration is approved, but flow status --all will not show this repository: %w", err)
 	}
 	return nil
 }
 
-// warnHooks: własny git człowieka uruchomiłby hooki, które może zmienić agent.
 func (a *app) warnHooks(ctx context.Context, repo gitx.Repo) error {
 	path, err := repo.HooksInWorkspace(ctx)
 	if path != "" {
-		fmt.Fprintf(a.out, "Uwaga: core.hooksPath wskazuje na %s w projekcie. Sprawdź te pliki, zanim użyjesz własnego gita, bo agent może je zmienić.\n", path)
+		fmt.Fprintf(a.out, "Note: core.hooksPath points to %s in the project. Check these files before you use your own git, because the agent can change them.\n", path)
 	}
 	return err
 }

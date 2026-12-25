@@ -15,8 +15,6 @@ import (
 )
 
 const (
-	// shortTimeout ogranicza krótkie operacje w kontenerze, na przykład
-	// przeniesienie commitów, żeby zawieszony Docker nie zatrzymał flow.
 	shortTimeout = 5 * time.Minute
 	probeTimeout = 15 * time.Second
 	signalGrace  = 10 * time.Second
@@ -24,8 +22,6 @@ const (
 	pollInterval = 200 * time.Millisecond
 )
 
-// start zapisuje przejście do fazy roboczej i prowadzi pracę, aż zadanie
-// stanie w fazie, w której decyduje człowiek.
 func (s *session) start(ctx context.Context, change func(*state.State)) error {
 	err := s.update(func(st *state.State) {
 		change(st)
@@ -37,8 +33,6 @@ func (s *session) start(ctx context.Context, change func(*state.State)) error {
 	}
 	for s.st.Phase.Working() {
 		if err := s.next(ctx); err != nil {
-			// Krok mógł już zapisać fazę końcową i nie udać się dopiero przy
-			// porządkach. Takiego wyniku nie cofamy.
 			if !s.st.Phase.Working() {
 				return err
 			}
@@ -51,7 +45,6 @@ func (s *session) start(ctx context.Context, change func(*state.State)) error {
 	return nil
 }
 
-// next wykonuje jeden krok i zapisuje jego wynik.
 func (s *session) next(ctx context.Context) error {
 	switch s.st.Phase {
 	case state.Plan:
@@ -67,12 +60,9 @@ func (s *session) next(ctx context.Context) error {
 	case state.StepFix:
 		return s.fix(ctx)
 	}
-	return fmt.Errorf("nieznany krok %q w fazie %s", s.st.Step, s.st.Phase)
+	return fmt.Errorf("unknown step %q in phase %s", s.st.Step, s.st.Phase)
 }
 
-// ready to kontrola przed każdym krokiem (§5.5 pkt 5) i start kontenera.
-// Zatwierdzenie sprawdza przed startem, bo devcontainer up może wykonać
-// komendę na hoście.
 func (s *session) ready(ctx context.Context, needsClaude bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -83,7 +73,7 @@ func (s *session) ready(ctx context.Context, needsClaude bool) error {
 			return err
 		}
 		if branch != s.st.Branch {
-			return stop(state.GitChanged, "zmienił się branch, wróć na %s", s.st.Branch)
+			return stop(state.GitChanged, "the branch changed, go back to %s", s.st.Branch)
 		}
 		head, err := git.Head(ctx)
 		if err != nil {
@@ -94,7 +84,7 @@ func (s *session) ready(ctx context.Context, needsClaude bool) error {
 			return err
 		}
 		if !ok {
-			return stop(state.GitChanged, "commit początkowy zadania %s nie należy już do brancha", r.BaseCommit)
+			return stop(state.GitChanged, "the task's starting commit %s is no longer part of the branch", r.BaseCommit)
 		}
 		return nil
 	})
@@ -131,7 +121,7 @@ func (s *session) up(ctx context.Context) error {
 			return ctx.Err()
 		}
 		if upCtx.Err() != nil {
-			return stop(state.Timeout, "kontener nie wstał w czasie %s", time.Duration(s.Timeouts.Up))
+			return stop(state.Timeout, "the container did not start within %s", time.Duration(s.Timeouts.Up))
 		}
 		return stop(state.ContainerError, "%v", err)
 	}
@@ -141,10 +131,8 @@ func (s *session) up(ctx context.Context) error {
 	return s.update(func(st *state.State) { st.Devcontainer.ContainerID = id })
 }
 
-var errTimeout = errors.New("przekroczony limit czasu")
+var errTimeout = errors.New("time limit exceeded")
 
-// exec uruchamia długą komendę w kontenerze. Gdy skończy się błędem, pilnuje,
-// żeby nie został po niej działający proces.
 func (s *session) exec(ctx context.Context, limit config.Duration, fn func(ctx context.Context, runID string) error) error {
 	now := time.Now().UTC()
 	runID := rand.Text()
@@ -167,7 +155,7 @@ func (s *session) exec(ctx context.Context, limit config.Duration, fn func(ctx c
 	if killErr := s.terminate(ctx, runID); killErr != nil {
 		s.orphan = true
 		if ctx.Err() == nil {
-			return stop(state.ContainerError, "nie udało się zatrzymać procesu w kontenerze: %v", killErr)
+			return stop(state.ContainerError, "could not stop the process in the container: %v", killErr)
 		}
 	}
 	switch {
@@ -179,7 +167,6 @@ func (s *session) exec(ctx context.Context, limit config.Duration, fn func(ctx c
 	return err
 }
 
-// claudeErr rozpoznaje błąd fazy Claude'a.
 func claudeErr(err error, limit config.Duration) error {
 	var (
 		h *halt
@@ -187,15 +174,13 @@ func claudeErr(err error, limit config.Duration) error {
 	)
 	switch {
 	case errors.Is(err, errTimeout):
-		return stop(state.Timeout, "faza nie skończyła się w czasie %s", time.Duration(limit))
+		return stop(state.Timeout, "the phase did not finish within %s", time.Duration(limit))
 	case errors.As(err, &h), errors.As(err, &c), errors.Is(err, ErrContainer), errors.Is(err, context.Canceled):
 		return err
 	}
 	return stop(state.ClaudeError, "%v", err)
 }
 
-// terminate zatrzymuje grupę procesów: SIGINT, SIGTERM, SIGKILL, a na końcu
-// cały kontener. Działa także po anulowaniu ctx.
 func (t *Tools) terminate(ctx context.Context, runID string) error {
 	ctx = context.WithoutCancel(ctx)
 	gone := func() (bool, error) {
@@ -212,7 +197,6 @@ func (t *Tools) terminate(ctx context.Context, runID string) error {
 			grace time.Duration
 		}{{syscall.SIGINT, signalGrace}, {syscall.SIGTERM, signalGrace}, {syscall.SIGKILL, killGrace}} {
 			c, cancel := context.WithTimeout(ctx, probeTimeout)
-			// Błąd sygnału nie przerywa: o wyniku decyduje sprawdzenie grupy.
 			_ = t.Container.Signal(c, runID, step.sig)
 			cancel()
 			for end := time.Now().Add(step.grace); time.Now().Before(end); time.Sleep(pollInterval) {
@@ -231,8 +215,6 @@ func (t *Tools) terminate(ctx context.Context, runID string) error {
 	return t.Container.Stop(c)
 }
 
-// settle przenosi commity, które zostały w repozytorium agenta po przerwanej
-// pracy. Zadanie jest wtedy w BLOCKED i przy błędzie w nim zostaje.
 func (s *session) settle(ctx context.Context) error {
 	if !s.st.ImportPending() {
 		return nil
@@ -247,8 +229,6 @@ func (s *session) settle(ctx context.Context) error {
 	return nil
 }
 
-// importCommits przenosi commity z każdego repozytorium osobno. Błąd w jednym
-// nie zatrzymuje pozostałych, a następna próba dotyczy tylko nieudanych.
 func (s *session) importCommits(ctx context.Context) error {
 	var first error
 	for i, r := range s.st.Repos {
@@ -274,7 +254,7 @@ func (s *session) importRepo(ctx context.Context, i int, r state.Repo) error {
 		return err
 	}
 	if err != nil {
-		return stop(state.GitImportFailed, "nie udało się przenieść commitów agenta: %v", err)
+		return stop(state.GitImportFailed, "could not import the agent commits: %v", err)
 	}
 	return s.update(func(st *state.State) {
 		st.Repos[i].ImportedCommit = head
@@ -282,7 +262,6 @@ func (s *session) importRepo(ctx context.Context, i int, r state.Repo) error {
 	})
 }
 
-// prepareAgentRepos daje agentowi aktualny branch, razem z commitami człowieka.
 func (s *session) prepareAgentRepos(ctx context.Context) error {
 	return s.each(func(i int, _ state.Repo, git Repo) error {
 		head, err := git.Head(ctx)
@@ -295,14 +274,12 @@ func (s *session) prepareAgentRepos(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			return stop(state.ContainerError, "nie udało się przygotować repozytorium agenta: %v", err)
+			return stop(state.ContainerError, "could not prepare the agent repository: %v", err)
 		}
 		return s.update(func(st *state.State) { st.Repos[i].ImportedCommit = head })
 	})
 }
 
-// agentWork prowadzi krok, w którym agent zmienia kod: implement albo fix.
-// Commity trafiają na hosta także wtedy, gdy krok został przerwany.
 func (s *session) agentWork(ctx context.Context, name string, limit config.Duration, fn func(context.Context, Call) error) error {
 	if err := s.prepareAgentRepos(ctx); err != nil {
 		return err
@@ -317,8 +294,6 @@ func (s *session) agentWork(ctx context.Context, name string, limit config.Durat
 	}
 	if err := s.claude(ctx, limit, fn); err != nil {
 		if !s.orphan {
-			// Po niepowodzeniu ImportPending zostaje i przeniesienie
-			// powtórzy następna komenda. Ważniejszy jest pierwszy powód.
 			_ = s.importCommits(context.WithoutCancel(ctx))
 		}
 		return err
@@ -326,11 +301,11 @@ func (s *session) agentWork(ctx context.Context, name string, limit config.Durat
 	err = s.each(func(i int, _ state.Repo, _ Repo) error {
 		c, cancel := context.WithTimeout(ctx, shortTimeout)
 		defer cancel()
-		if err := s.Repos[i].Agent.CommitLeftovers(c, "flow: pozostałe zmiany po "+name); err != nil {
+		if err := s.Repos[i].Agent.CommitLeftovers(c, "flow: remaining changes after "+name); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			return stop(state.ContainerError, "nie udało się zacommitować zmian agenta: %v", err)
+			return stop(state.ContainerError, "could not commit the agent changes: %v", err)
 		}
 		return nil
 	})
@@ -340,7 +315,6 @@ func (s *session) agentWork(ctx context.Context, name string, limit config.Durat
 	return s.importCommits(ctx)
 }
 
-// tee dopisuje do logu i pokazuje to samo człowiekowi.
 func (e *Engine) tee(log io.Writer) io.Writer {
 	if e.Output == nil {
 		return log
@@ -348,7 +322,6 @@ func (e *Engine) tee(log io.Writer) io.Writer {
 	return io.MultiWriter(log, e.Output)
 }
 
-// claude uruchamia jedną fazę Claude'a z logami zadania.
 func (s *session) claude(ctx context.Context, limit config.Duration, fn func(context.Context, Call) error) error {
 	file, err := s.task.OpenLog(state.AgentLog)
 	if err != nil {
@@ -361,7 +334,7 @@ func (s *session) claude(ctx context.Context, limit config.Duration, fn func(con
 		return err
 	}
 	defer raw.Close()
-	fmt.Fprintf(log, "\n=== %s, runda %d, %s ===\n", s.st.Label(), s.st.Round, time.Now().Format(time.RFC3339))
+	fmt.Fprintf(log, "\n=== %s, round %d, %s ===\n", s.st.Label(), s.st.Round, time.Now().Format(time.RFC3339))
 	var repos []CallRepo
 	if len(s.st.Repos) > 1 {
 		dirs, err := s.Container.Dirs()

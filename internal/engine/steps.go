@@ -52,10 +52,10 @@ func (s *session) plan(ctx context.Context) error {
 		return err
 	}
 	if !slices.Equal(after, before) {
-		return stop(state.WorkspaceModified, "pliki projektu zmieniły się podczas planowania")
+		return stop(state.WorkspaceModified, "project files changed during planning")
 	}
 	if strings.TrimSpace(plan) == "" {
-		return stop(state.PlanMissing, "Claude nie zwrócił planu")
+		return stop(state.PlanMissing, "Claude returned no plan")
 	}
 	if err := s.task.Write(state.PlanFile, []byte(plan)); err != nil {
 		return err
@@ -91,7 +91,7 @@ func (s *session) implement(ctx context.Context) error {
 		return err
 	}
 	if !changed {
-		return stop(state.NoChanges, "implementacja nie zmieniła kodu")
+		return stop(state.NoChanges, "the implementation did not change the code")
 	}
 	return s.update(func(st *state.State) {
 		st.Phase, st.Step = state.AutoReview, state.StepTests
@@ -99,7 +99,6 @@ func (s *session) implement(ctx context.Context) error {
 	})
 }
 
-// trees liczy odcisk kodu w każdym repozytorium.
 func (s *session) trees(ctx context.Context) ([]string, error) {
 	out := make([]string, len(s.st.Repos))
 	err := s.each(func(i int, _ state.Repo, git Repo) (err error) {
@@ -114,8 +113,6 @@ func (s *session) sameTrees(ctx context.Context, it state.Iteration) (bool, erro
 	return slices.EqualFunc(now, it.Repos, func(tree string, r state.RepoResult) bool { return tree == r.Tree }), err
 }
 
-// tests uruchamia testy wszystkich repozytoriów, także tych bez zmian i także
-// po nieudanych wcześniejszych, bo zmiana w jednym może zepsuć drugie.
 func (s *session) tests(ctx context.Context) error {
 	if err := s.ready(ctx, false); err != nil {
 		return err
@@ -134,7 +131,7 @@ func (s *session) tests(ctx context.Context) error {
 	}
 	defer file.Close()
 	log := s.tee(file)
-	fmt.Fprintf(log, "\n=== runda %d, iteracja %d/%d, %s ===\n",
+	fmt.Fprintf(log, "\n=== round %d, iteration %d/%d, %s ===\n",
 		s.st.Round, s.st.LoopCount+1, s.st.MaxLoops, time.Now().Format(time.RFC3339))
 
 	it := state.Iteration{}
@@ -162,7 +159,6 @@ func (s *session) tests(ctx context.Context) error {
 	if err := s.task.Write(state.TestsTail, []byte(tails.String())); err != nil {
 		return err
 	}
-	// Druga kontrola jest po review. Ta pierwsza oszczędza limit Claude'a.
 	if err := s.unchanged(ctx, it); err != nil {
 		return err
 	}
@@ -178,7 +174,6 @@ func (s *session) testRepo(ctx context.Context, i int, dir string, log io.Writer
 		var err error
 		res.TestsExitCode, err = s.Container.RunTests(ctx, runID, dir, cmd, log)
 		if err == nil && res.TestsExitCode != 0 {
-			// Kod testów ubitych sygnałem to nie ich wynik.
 			return ctx.Err()
 		}
 		return err
@@ -186,15 +181,15 @@ func (s *session) testRepo(ctx context.Context, i int, dir string, log io.Writer
 	switch {
 	case errors.Is(err, errTimeout):
 		res.TestsTimedOut = true
-		fmt.Fprintf(log, "\n=== przekroczony limit czasu %s ===\n", time.Duration(s.Timeouts.Tests))
+		fmt.Fprintf(log, "\n=== time limit of %s exceeded ===\n", time.Duration(s.Timeouts.Tests))
 	case err != nil:
 		var h *halt
 		if errors.As(err, &h) || errors.Is(err, context.Canceled) {
 			return res, err
 		}
-		return res, stop(state.ContainerError, "nie udało się uruchomić testów: %v", err)
+		return res, stop(state.ContainerError, "could not run the tests: %v", err)
 	case res.TestsExitCode == 126 || res.TestsExitCode == 127:
-		return res, stop(state.TestCmdError, "nie da się uruchomić test_cmd %q (kod %d)", cmd, res.TestsExitCode)
+		return res, stop(state.TestCmdError, "cannot run test_cmd %q (code %d)", cmd, res.TestsExitCode)
 	}
 	return res, nil
 }
@@ -205,7 +200,7 @@ func (s *session) unchanged(ctx context.Context, it state.Iteration) error {
 		return err
 	}
 	if !same {
-		return stop(state.WorkspaceModified, "kod zmienił się w trakcie iteracji")
+		return stop(state.WorkspaceModified, "the code changed during the iteration")
 	}
 	return nil
 }
@@ -236,8 +231,6 @@ func (s *session) review(ctx context.Context) error {
 
 	count := s.st.LoopCount + 1
 	if verdict == state.Fail && count >= s.st.MaxLoops {
-		// Licznik i BLOCKED zapisują się razem, żeby awaria pomiędzy nimi nie
-		// dała dodatkowej iteracji.
 		b := &state.Block{
 			Reason: state.MaxLoops, Message: "max review/fix loops reached", ResumePhase: state.AutoReview,
 		}
@@ -305,7 +298,6 @@ func (s *session) reviewRequest(ctx context.Context, it state.Iteration) (Review
 	return req, nil
 }
 
-// prefix to nazwa repozytorium przed ścieżkami plików. Przy jednym jest pusta.
 func (s *session) prefix(i int) string {
 	if len(s.st.Repos) == 1 {
 		return ""
@@ -313,7 +305,6 @@ func (s *session) prefix(i int) string {
 	return s.st.Repos[i].Name
 }
 
-// diff zwraca zmiany zadania w jednym repozytorium, ze ścieżkami jak w review.
 func (s *session) diff(ctx context.Context, i int, to string) (Diff, error) {
 	d, err := s.Repos[i].Git.Diff(ctx, s.st.Repos[i].BaseCommit, to, s.prefix(i))
 	files := make([]string, len(d.Files))
@@ -324,8 +315,6 @@ func (s *session) diff(ctx context.Context, i int, to string) (Diff, error) {
 	return d, err
 }
 
-// askReview ponawia review raz, gdy wynik jest nieczytelny. Inne błędy, na
-// przykład wyczerpany limit, kończą krok od razu.
 func (s *session) askReview(ctx context.Context, req ReviewRequest) (Review, error) {
 	for range 2 {
 		var rev Review
@@ -344,7 +333,7 @@ func (s *session) askReview(ctx context.Context, req ReviewRequest) (Review, err
 			return rev, err
 		}
 	}
-	return Review{}, stop(state.ReviewUnreadable, "Claude dwa razy nie zwrócił poprawnego wyniku review")
+	return Review{}, stop(state.ReviewUnreadable, "Claude failed twice to return a valid review result")
 }
 
 func valid(r Review) bool {
@@ -371,13 +360,11 @@ func judge(it state.Iteration, r Review) state.Verdict {
 	return state.Pass
 }
 
-// formatReview tworzy review.md dla człowieka i dla kroku fix. Ostatnia linia
-// to werdykt całej iteracji, więc przy nieudanych testach jest nim FAIL.
 func formatReview(tests []TestResult, r Review, verdict state.Verdict) string {
 	var b strings.Builder
 	b.WriteString("# Review\n\n")
 	for _, t := range tests {
-		fmt.Fprintf(&b, "Testy: %s\n", t)
+		fmt.Fprintf(&b, "Tests: %s\n", t)
 	}
 	b.WriteString("\n")
 	if r.Summary != "" {
@@ -427,7 +414,6 @@ func (s *session) fix(ctx context.Context) error {
 	return s.update(func(st *state.State) { st.Step = state.StepTests })
 }
 
-// isTestFile zgaduje po nazwie, czy plik jest testem.
 func isTestFile(file string) bool {
 	dir, name := path.Split(file)
 	for _, part := range strings.Split(strings.ToLower(dir), "/") {

@@ -15,7 +15,6 @@ import (
 	"github.com/prajpold/flow/internal/state"
 )
 
-// newRepo tworzy prawdziwe repozytorium bez konfiguracji użytkownika.
 func newRepo(t *testing.T) (dir string, run func(args ...string)) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
@@ -24,7 +23,7 @@ func newRepo(t *testing.T) (dir string, run func(args ...string)) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir = filepath.Join(root, "projekt")
+	dir = filepath.Join(root, "project")
 	run = func(args ...string) {
 		t.Helper()
 		cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
@@ -35,14 +34,12 @@ func newRepo(t *testing.T) (dir string, run func(args ...string)) {
 	}
 	os.Mkdir(dir, 0o700)
 	run("init", "-q", "-b", "main")
-	os.WriteFile(filepath.Join(dir, "plik"), []byte("stara\n"), 0o600)
+	os.WriteFile(filepath.Join(dir, "file"), []byte("old\n"), 0o600)
 	run("add", ".")
 	run("commit", "-q", "-m", "start")
 	return dir, run
 }
 
-// project to prawdziwe repozytorium i silnik z prawdziwymi modułami, ale bez
-// Dockera i Claude'a.
 func project(t *testing.T) (h *world, dir string, run func(args ...string)) {
 	t.Helper()
 	dir, run = newRepo(t)
@@ -82,10 +79,9 @@ func TestHostStateCommands(t *testing.T) {
 
 	t.Chdir(t.TempDir())
 	h.want(2, "", "status")
-	h.contains(&h.stderr, "repozytorium Gita")
+	h.contains(&h.stderr, "Git repository")
 }
 
-// Zgoda i merge na prawdziwym repozytorium.
 func TestHostDoneAndMerge(t *testing.T) {
 	h, dir, run := project(t)
 	e, _ := h.env.Engine(t.Context(), "")
@@ -94,9 +90,9 @@ func TestHostDoneAndMerge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	os.WriteFile(filepath.Join(dir, "CLAUDE.md"), []byte("nowe\n"), 0o600)
+	os.WriteFile(filepath.Join(dir, "CLAUDE.md"), []byte("new\n"), 0o600)
 	run("add", ".")
-	run("commit", "-q", "-m", "zadanie")
+	run("commit", "-q", "-m", "task")
 	tree, err := git.WorkTree(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -112,48 +108,47 @@ func TestHostDoneAndMerge(t *testing.T) {
 	run("config", "core.hooksPath", ".husky")
 	h.user.ReviewCmd = []string{"true"}
 	h.want(0, "", "review")
-	h.contains(&h.stdout, "CLAUDE.md", "core.hooksPath wskazuje na .husky")
-	h.want(0, "tak\n", "done")
+	h.contains(&h.stdout, "CLAUDE.md", "core.hooksPath points to .husky")
+	h.want(0, "yes\n", "done")
 	run("config", "user.name", "t")
 	run("config", "user.email", "t@example.com")
-	h.want(0, "tak\n", "merge")
-	h.contains(&h.stdout, "feat/x -> main", "Commity: 1", "git push origin main")
+	h.want(0, "yes\n", "merge")
+	h.contains(&h.stdout, "feat/x -> main", "Commits: 1", "git push origin main")
 	run("merge-base", "--is-ancestor", "feat/x", "main")
 }
 
 func TestHostTrust(t *testing.T) {
 	h, dir, _ := project(t)
-	h.want(1, "tak\n", "trust")
+	h.want(1, "yes\n", "trust")
 	h.contains(&h.stderr, "devcontainer.json")
 	os.Mkdir(filepath.Join(dir, ".devcontainer"), 0o700)
 	path := filepath.Join(dir, ".devcontainer", "devcontainer.json")
-	os.WriteFile(path, []byte("{\"image\":\"x\",\"initializeCommand\":\"echo \x1b]0;tytuł\x07host\"}\n"), 0o600)
+	os.WriteFile(path, []byte("{\"image\":\"x\",\"initializeCommand\":\"echo \x1b]0;title\x07host\"}\n"), 0o600)
 	h.want(2, "", "up")
 	h.contains(&h.stderr, "flow trust")
-	h.want(1, "tak\n", "trust") // surowy znak sterujący w JSON to błąd
+	h.want(1, "yes\n", "trust")
 
 	os.WriteFile(path, []byte("{\"image\":\"x\",\"initializeCommand\":\"echo host\"} // \x1b[2J\n"), 0o600)
-	h.want(130, "nie\n", "trust")
+	h.want(130, "no\n", "trust")
 	h.want(2, "", "up")
-	h.want(0, "tak\n", "trust")
-	h.contains(&h.stdout, `+{"image":"x"`, "initializeCommand: \"echo host\"", "poza kontenerem", "Zatwierdzone.")
+	h.want(0, "yes\n", "trust")
+	h.contains(&h.stdout, `+{"image":"x"`, "initializeCommand: \"echo host\"", "outside the container", "Approved.")
 	if strings.Contains(h.stdout.String(), "\x1b") {
-		t.Fatal("sekwencja sterująca w diffie")
+		t.Fatal("control sequence in the diff")
 	}
 	h.want(0, "", "trust")
-	h.contains(&h.stdout, "już zatwierdzona")
-	os.WriteFile(path, []byte("{\"image\":\"inny\"}\n"), 0o600)
+	h.contains(&h.stdout, "already approved")
+	os.WriteFile(path, []byte("{\"image\":\"other\"}\n"), 0o600)
 	h.want(2, "", "up")
 	h.env.Interactive = false
-	h.want(2, "tak\n", "trust")
+	h.want(2, "yes\n", "trust")
 }
 
-// Zadania z kilku repozytoriów widać z dowolnego katalogu.
 func TestStatusAll(t *testing.T) {
 	h, dir, run := project(t)
 	outside := t.TempDir()
 	h.want(0, "", "status", "--all")
-	h.contains(&h.stdout, "nie zna jeszcze")
+	h.contains(&h.stdout, "does not know any")
 
 	os.Mkdir(filepath.Join(dir, ".devcontainer"), 0o700)
 	os.WriteFile(filepath.Join(dir, ".devcontainer", "devcontainer.json"), []byte(`{"image":"x"}`), 0o600)
@@ -162,10 +157,10 @@ func TestStatusAll(t *testing.T) {
 	h.want(2, "", "status")
 	h.want(2, "", "--repo", "", "status")
 	h.want(2, "", "status", "--repo", outside)
-	h.want(2, "", "status", "--repo", filepath.Join(outside, "nie-ma"))
+	h.want(2, "", "status", "--repo", filepath.Join(outside, "missing"))
 	h.want(2, "", "status", "--all", "--repo", dir)
-	h.want(0, "tak\n", "trust", "--repo", dir)
-	h.want(0, "", "trust", "--repo", dir) // drugi raz nie dubluje wpisu
+	h.want(0, "yes\n", "trust", "--repo", dir)
+	h.want(0, "", "trust", "--repo", dir)
 	h.want(0, "", "status", "--repo", dir)
 	h.contains(&h.stdout, "[IDLE] feat/x")
 	h.want(0, "", "status", "--repo", dir+"-y")
@@ -186,9 +181,9 @@ func TestStatusAll(t *testing.T) {
 		}
 	}
 	h.want(0, "", "status", "--all")
-	h.contains(&h.stdout, "projekt ("+dir+")", "[PLAN_REVIEW] feat/x\n    Dalej: flow approve", "[BLOCKED usage_limit] feat/y\n    Katalog: "+dir+"-y")
+	h.contains(&h.stdout, "project ("+dir+")", "[PLAN_REVIEW] feat/x\n    Next: flow approve", "[BLOCKED usage_limit] feat/y\n    Directory: "+dir+"-y")
 	if n := strings.Count(h.stdout.String(), localTime(until)); n != 1 {
-		t.Fatalf("limit pokazany %d razy:\n%s", n, &h.stdout)
+		t.Fatalf("limit shown %d times:\n%s", n, &h.stdout)
 	}
 	h.want(0, "", "status", "--all", "--json")
 	var got repos.Overview
@@ -197,16 +192,16 @@ func TestStatusAll(t *testing.T) {
 	}
 	os.RemoveAll(dir + "-y")
 	h.want(0, "", "status", "--all")
-	h.contains(&h.stdout, "Katalog zadania zniknął")
-	os.Rename(dir, dir+"-przeniesiony")
+	h.contains(&h.stdout, "The task directory is gone")
+	os.Rename(dir, dir+"-moved")
 	h.want(0, "", "status", "--all")
-	h.contains(&h.stdout, "Niedostępne", "feat/x")
+	h.contains(&h.stdout, "Unavailable", "feat/x")
 }
 
 func TestUpAndDown(t *testing.T) {
 	h := newHost(t)
 	h.want(0, "", "up")
-	h.contains(&h.stdout, "spełnia wymagania")
+	h.contains(&h.stdout, "meets the requirements")
 	h.want(0, "", "down")
 	lock, err := state.Store{Root: h.root}.Lock(h.slug("feat/x"))
 	if err != nil {
@@ -219,15 +214,15 @@ func TestUpAndDown(t *testing.T) {
 
 func TestReviewWithoutTool(t *testing.T) {
 	dir, run := newRepo(t)
-	run("tag", "c0") // atrapa nazywa tak commit początkowy
-	os.WriteFile(filepath.Join(dir, "plik"), []byte("nowa\x1b]0;x\x07\n"), 0o600)
+	run("tag", "c0")
+	os.WriteFile(filepath.Join(dir, "file"), []byte("new\x1b]0;x\x07\n"), 0o600)
 	h := newHost(t)
 	h.ws = dir
-	h.want(0, "", "plan", "zadanie")
+	h.want(0, "", "plan", "task")
 	h.want(0, "", "approve")
 	h.user = config.DefaultUser()
-	h.user.ReviewCmd = []string{"flow-nie-ma-takiego-programu", "{scope}"}
+	h.user.ReviewCmd = []string{"flow-no-such-program", "{scope}"}
 	h.env.Interactive = false
 	h.want(0, "", "review")
-	h.contains(&h.stdout, "-stara\n+nowa\n", "flow rework")
+	h.contains(&h.stdout, "-old\n+new\n", "flow rework")
 }

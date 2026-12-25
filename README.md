@@ -1,45 +1,50 @@
 # flow
 
-Narzędzie terminalowe w Go, które prowadzi Claude Code przez plan, implementację, testy, review i poprawki w Dev Containerze. Do głównego brancha nic nie trafia bez zgody człowieka.
+A terminal tool in Go that takes Claude Code through a plan, implementation, tests, review and fixes in a Dev Container. Nothing reaches the main branch without human approval.
 
-## Stan prac
+## Status
 
-Działa cała droga w terminalu: plan, implementacja, testy, review, poprawki, zgoda człowieka i merge. Sprawdzona jest z atrapą Claude'a w prawdziwym kontenerze, a z prawdziwym Claude'em jeszcze nie. Brakuje TUI.
+The whole path works in the terminal: plan, implementation, tests, review, fixes, human approval and merge. It has been checked with a fake Claude in a real container, but not with the real Claude yet. The TUI is missing.
 
-| Pakiet | Co robi |
+| Package | What it does |
 |---|---|
-| `internal/state` | `state.json`, artefakty zadania, blokada katalogu roboczego, reguły przejść |
-| `internal/config` | konfiguracja użytkownika i projektu |
-| `internal/auth` | logowanie za interfejsem `Provider`; jedyna implementacja to subskrypcja |
-| `internal/engine` | maszyna stanów i pętla; `ports.go` opisuje, czego silnik potrzebuje od kontenera, Gita i Claude'a |
-| `internal/gitx` | repozytorium na hoście: odcisk kodu, import commitów agenta, merge |
-| `internal/trust` | zatwierdzanie konfiguracji projektu i kontenera (`flow trust`) |
-| `internal/devcontainer` | kontener i osobne repozytorium agenta |
-| `internal/claude` | wywołania Claude Code, podanie tokenu, odczyt strumienia zdarzeń, prompty |
-| `internal/repos` | lista znanych repozytoriów i stany ich zadań |
-| `internal/cli` | komendy, potwierdzenia człowieka, wypisywanie stanu |
-| `internal/termtext` | usuwa z logów sekwencje sterujące terminala |
+| `internal/state` | `state.json`, task artifacts, locks, transition rules |
+| `internal/config` | user and project configuration |
+| `internal/auth` | login behind the `Provider` interface; the only implementation is the subscription |
+| `internal/engine` | the state machine and the loop; `ports.go` describes what the engine needs from the container, Git and Claude |
+| `internal/gitx` | the repository on the host: code fingerprint, import of agent commits, merge |
+| `internal/trust` | approval of the project and container configuration (`flow trust`) |
+| `internal/devcontainer` | the container and the separate agent repository |
+| `internal/claude` | Claude Code calls, passing the token, reading the event stream, prompts |
+| `internal/repos` | the list of known repositories and the state of their tasks |
+| `internal/host` | connects the engine to the real Git, Docker and Claude |
+| `internal/cli` | commands, human confirmations, printing the state |
+| `internal/termtext` | removes terminal control sequences from logs |
 
-## Uruchomienie
+## Running
 
-Potrzebne są: Go 1.25, git 2.38, Docker i [devcontainer CLI](https://github.com/devcontainers/cli) (`npm install -g @devcontainers/cli`), wszystkie w tej lub nowszej wersji. W kontenerze projektu musi być Claude Code 2.1.259 lub nowszy.
+You need Go 1.25, git 2.38, Docker and the [devcontainer CLI](https://github.com/devcontainers/cli) (`npm install -g @devcontainers/cli`), each in this version or newer. The project container must have Claude Code 2.1.259 or newer.
 
 ```sh
 go build -o flow ./cmd/flow
 ./flow --help
 ```
 
-Komendy działają na repozytorium z bieżącego katalogu albo z podanego przez `--repo <ścieżka>`. `flow status --all` pokazuje zadania ze wszystkich repozytoriów, w których był wykonany `flow trust`, i działa z dowolnego katalogu.
+Commands work on the repository in the current directory or in the one given with `--repo <path>`. `flow status --all` shows tasks from all repositories where `flow trust` was run, and works from any directory.
 
-Kody wyjścia: 0 sukces, 1 błąd albo zatrzymana praca, 2 złe użycie, 3 w katalogu działa już inny proces flow, 130 przerwane przez użytkownika.
+Exit codes: 0 success, 1 error or stopped work, 2 wrong usage, 3 another flow process is already working on the task or in its directory, 130 interrupted by the user.
 
-## Bezpieczeństwo
+The plan, review, summaries and commit messages are always written in English, whatever the language of the task description.
 
-Agent pracuje w kontenerze bez pytania o zgodę na komendy, więc granicą jest kontener i to, co do niego wpuścisz.
+## Security
 
-`flow up` odmawia konfiguracji, która oddaje agentowi hosta: `privileged`, gniazda Dockera, całego katalogu domowego, `initializeCommand`, Docker Compose oraz osobnego montowania części katalogu projektu. Świadomy wyjątek to `"allow_unsafe_container": true` w `~/.config/flow/config.json`; wyłącza wszystkie te odmowy naraz. Katalogów flow i prawdziwego `.git` kontener nie dostanie nawet wtedy, chyba że wpuścisz do niego cały katalog domowy.
+The agent works in the container without asking for permission to run commands, so the boundary is the container and whatever you let into it.
 
-**Wersja Claude Code.** Feature `claude-code` instaluje zawsze najnowszą wersję. Żeby ją przypiąć, zainstaluj Claude Code w Dockerfile i wyłącz aktualizacje w `devcontainer.json`:
+`flow up` refuses a configuration that gives the host to the agent: `privileged`, the Docker socket, the whole home directory, `initializeCommand`, Docker Compose and separate mounts of parts of the project directory. The deliberate exception is `"allow_unsafe_container": true` in `~/.config/flow/config.json`; it turns off all these refusals at once. Even then the container does not get the flow directories or the real `.git`, unless you let the whole home directory in.
+
+When the approved configuration changes, flow recreates the container it made for the task. It never touches a container made by something else.
+
+**Claude Code version.** The `claude-code` feature always installs the latest version. To pin it, install Claude Code in a Dockerfile and turn off updates in `devcontainer.json`:
 
 ```dockerfile
 RUN npm install -g @anthropic-ai/claude-code@X.Y.Z
@@ -49,21 +54,21 @@ RUN npm install -g @anthropic-ai/claude-code@X.Y.Z
 "containerEnv": { "DISABLE_AUTOUPDATER": "1" }
 ```
 
-**Ruch wychodzący.** Domyślnie kontener ma pełny dostęp do internetu, więc agent może wysłać na zewnątrz kod i token. Możesz to ograniczyć zaporą, na przykład według [`init-firewall.sh`](https://github.com/anthropics/claude-code/blob/main/.devcontainer/init-firewall.sh) z repozytorium Claude Code. Zapora w kontenerze wymaga uprawnień `NET_ADMIN` i `NET_RAW`, a użytkownik z `sudo` może ją zdjąć. Potrzebne adresy opisuje [dokumentacja](https://code.claude.com/docs/en/network-config#network-access-requirements), a do tego dochodzą rejestry pakietów Twojego projektu.
+**Outgoing traffic.** By default the container has full internet access, so the agent can send code and the token out. You can limit this with a firewall, for example based on [`init-firewall.sh`](https://github.com/anthropics/claude-code/blob/main/.devcontainer/init-firewall.sh) from the Claude Code repository. A firewall in the container needs the `NET_ADMIN` and `NET_RAW` capabilities, and a user with `sudo` can remove it. The [documentation](https://code.claude.com/docs/en/network-config#network-access-requirements) lists the addresses it needs, plus the package registries of your project.
 
-**Główny branch.** flow pyta o zgodę przed merge, ale nie pilnuje zdalnego repozytorium. Włącz na GitHubie ochronę głównego brancha (Settings > Rules lub Branches): wymagany pull request i zakaz force push. Nie wkładaj do kontenera kluczy SSH ani tokenu GitHuba.
+**Main branch.** flow asks for approval before a merge, but it does not guard the remote repository. Turn on protection of the main branch on GitHub (Settings > Rules or Branches): require a pull request and forbid force pushes. Do not put SSH keys or a GitHub token into the container.
 
-**Token.** `flow login` zapisuje roczny token z `claude setup-token` w pęku kluczy macOS, a na Linuksie w pliku z prawami 0600. Do kontenera trafia tylko przez stdin, a w logach flow jest zastąpiony gwiazdkami. W czasie pracy agenta jest w środowisku procesu `claude`, więc agent może go odczytać. Gdy podejrzewasz wyciek, unieważnij go w ustawieniach swojego konta na claude.ai, utwórz nowy przez `claude setup-token` i uruchom `flow login`. Samo usunięcie tokenu z komputera go nie unieważnia.
+**Token.** `flow login` saves a one-year token from `claude setup-token` in the macOS keychain, or on Linux in a file with 0600 permissions. It reaches the container only through stdin, and flow logs show asterisks instead. While the agent works, the token is in the environment of the `claude` process, so the agent can read it. If you suspect a leak, revoke it in your account settings on claude.ai, create a new one with `claude setup-token` and run `flow login`. Deleting the token from the computer does not revoke it.
 
-**Koszty.** flow używa tylko subskrypcji i przerywa fazę, gdy Claude zgłosi inny sposób logowania. Po wyczerpaniu limitu Claude Code może korzystać z płatnych usage credits, jeśli masz je włączone. Sprawdzisz i wyłączysz je w [Settings > Usage](https://claude.ai/settings/usage).
+**Costs.** flow uses only the subscription and stops the phase when Claude reports another way of logging in. After the limit is used up, Claude Code can use paid usage credits if you have them turned on. You can check and turn them off in [Settings > Usage](https://claude.ai/settings/usage).
 
-## Testy
+## Tests
 
 ```sh
 go test ./...
 ```
 
-Próby w prawdziwym kontenerze są domyślnie wyłączone. Używają atrapy Claude'a i usuwają tylko kontenery i obrazy, które same utworzyły:
+Trials in a real container are off by default. They use a fake Claude and remove only the containers and images they created:
 
 ```sh
 FLOW_E2E=1 go test -run TestE2E ./internal/devcontainer ./internal/cli

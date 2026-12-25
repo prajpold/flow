@@ -1,5 +1,3 @@
-// Package claude uruchamia Claude Code w kontenerze i zamienia jego strumień
-// zdarzeń na wynik fazy. O sposobie logowania wie tylko auth.Provider.
 package claude
 
 import (
@@ -17,15 +15,13 @@ import (
 	"github.com/prajpold/flow/internal/state"
 )
 
-// Box uruchamia skrypt w kontenerze. Robi to devcontainer.Container.
 type Box interface {
 	Exec(ctx context.Context, runID, script string, args []string, in io.Reader, out, errOut io.Writer) (exitCode int, err error)
 }
 
 type Claude struct {
-	Box  Box
-	Auth auth.Provider
-	// ExtraArgs to claude_extra_args z konfiguracji użytkownika.
+	Box       Box
+	Auth      auth.Provider
 	ExtraArgs []string
 }
 
@@ -98,8 +94,6 @@ func parseReview(data []byte) (engine.Review, error) {
 	return rev, nil
 }
 
-// run wykonuje jedną fazę i zwraca structured_output, jeśli Claude go podał.
-// Proces, który został w kontenerze po błędzie, zatrzymuje silnik.
 func (c *Claude) run(ctx context.Context, call engine.Call, prompt string, args ...string) (json.RawMessage, error) {
 	secret, err := c.Auth.Secret(ctx)
 	if err != nil {
@@ -109,12 +103,11 @@ func (c *Claude) run(ctx context.Context, call engine.Call, prompt string, args 
 		return nil, authFailure(err)
 	}
 	if secret == "" || strings.ContainsAny(secret, "\r\n\x00") {
-		return nil, authFailure(errors.New("token Claude'a ma zły format, uruchom ponownie: flow login"))
+		return nil, authFailure(errors.New("the Claude token has a wrong format, run again: flow login"))
 	}
 	env := c.Auth.Env()
 	argv := slices.Clone(c.ExtraArgs)
 	if len(call.Repos) > 1 {
-		// Bez tej zmiennej Claude nie czyta CLAUDE.md dodatkowych katalogów.
 		env.Set = maps.Clone(env.Set)
 		if env.Set == nil {
 			env.Set = map[string]string{}
@@ -128,7 +121,6 @@ func (c *Claude) run(ctx context.Context, call engine.Call, prompt string, args 
 	if err != nil {
 		return nil, err
 	}
-	// Opcje flow są na końcu, więc wygrywają z opcjami użytkownika.
 	argv = append(append(argv, commonArgs...), args...)
 
 	runCtx, abort := context.WithCancelCause(ctx)
@@ -149,7 +141,6 @@ func (c *Claude) run(ctx context.Context, call engine.Call, prompt string, args 
 	flushErr := errors.Join(out.flush(), errOut.flush())
 	events.end()
 
-	// Zły sposób logowania jest ważniejszy niż wynik, który zdążył nadejść.
 	var failure *engine.ClaudeFailure
 	if errors.As(context.Cause(runCtx), &failure) {
 		return nil, failure
@@ -158,7 +149,7 @@ func (c *Claude) run(ctx context.Context, call engine.Call, prompt string, args 
 		return nil, ctx.Err()
 	}
 	if flushErr != nil {
-		return nil, fmt.Errorf("zapis logu agenta: %w", flushErr)
+		return nil, fmt.Errorf("writing the agent log: %w", flushErr)
 	}
 	if err != nil {
 		if text := stderr.String(); text != "" {

@@ -15,7 +15,6 @@ import (
 	"github.com/prajpold/flow/internal/state"
 )
 
-// add tworzy katalog z repozytorium i dopisuje go do indeksu.
 func add(t *testing.T, x Index, path string) (Repo, string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Join(path, ".git"), 0o700); err != nil {
@@ -28,7 +27,6 @@ func add(t *testing.T, x Index, path string) (Repo, string) {
 	return r, path
 }
 
-// save zapisuje zadanie w repozytorium r; folder to jego worktree.
 func save(t *testing.T, x Index, r Repo, branch, folder string, change func(*state.State)) state.Task {
 	t.Helper()
 	slug := state.Slug(r.ID, branch)
@@ -55,21 +53,20 @@ func collect(t *testing.T, x Index) Overview {
 
 func TestCollect(t *testing.T) {
 	dir := t.TempDir()
-	x := Index{Root: filepath.Join(dir, "stan")}
+	x := Index{Root: filepath.Join(dir, "state")}
 	if all := collect(t, x); len(all.Repos) != 0 {
 		t.Fatal(all)
 	}
-	a, _ := add(t, x, filepath.Join(dir, "praca", "api"))
-	b, _ := add(t, x, filepath.Join(dir, "dom", "api"))
-	c, _ := add(t, x, filepath.Join(dir, "inne"))
+	a, _ := add(t, x, filepath.Join(dir, "work", "api"))
+	b, _ := add(t, x, filepath.Join(dir, "home", "api"))
+	c, _ := add(t, x, filepath.Join(dir, "different"))
 	save(t, x, a, "feat/a", a.Path, nil)
 	taskB := save(t, x, b, "feat/b", b.Path, nil)
-	save(t, x, b, "stare", b.Path, func(st *state.State) { st.Phase = state.Idle })
-	save(t, x, c, "dobre", c.Path, nil)
-	// Zadanie z repozytorium spoza indeksu też widać.
-	unknown := Of(gitx.Repo{Common: filepath.Join(dir, "nieznane", ".git")})
+	save(t, x, b, "old", b.Path, func(st *state.State) { st.Phase = state.Idle })
+	save(t, x, c, "good", c.Path, nil)
+	unknown := Of(gitx.Repo{Common: filepath.Join(dir, "unknown", ".git")})
 	save(t, x, unknown, "feat/n", unknown.Path, nil)
-	bad := state.Store{Root: x.Root}.Task("zepsute")
+	bad := state.Store{Root: x.Root}.Task("broken")
 	if err := bad.Write(state.StateFile, []byte("{")); err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +77,7 @@ func TestCollect(t *testing.T) {
 	for _, r := range all.Repos {
 		labels = append(labels, r.Label)
 	}
-	if !slices.Equal(labels, []string{"praca/api", "dom/api", "inne", "nieznane"}) {
+	if !slices.Equal(labels, []string{"work/api", "home/api", "different", "unknown"}) {
 		t.Fatal(labels)
 	}
 	first, gone := all.Repos[0], all.Repos[1]
@@ -94,7 +91,7 @@ func TestCollect(t *testing.T) {
 		t.Fatalf("%+v", all)
 	}
 	if _, err := taskB.Load(); err != nil {
-		t.Fatal("stan zniknął:", err)
+		t.Fatal("the state is gone:", err)
 	}
 }
 
@@ -104,15 +101,15 @@ func TestRunningBelongsToOneTask(t *testing.T) {
 	run := func(pid int) func(*state.State) {
 		return func(st *state.State) { st.Phase, st.Run = state.Implement, state.Run{Active: true, PID: pid} }
 	}
-	mine := save(t, x, r, "moje", r.Path, run(os.Getpid()))
-	save(t, x, r, "martwe", r.Path, run(1))
+	mine := save(t, x, r, "mine", r.Path, run(os.Getpid()))
+	save(t, x, r, "dead", r.Path, run(1))
 	lock, err := state.Store{Root: x.Root}.Lock(filepath.Base(mine.Dir))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer lock.Release()
 	for _, task := range collect(t, x).Repos[0].Tasks {
-		if task.Running != (task.State.Branch == "moje") {
+		if task.Running != (task.State.Branch == "mine") {
 			t.Fatalf("%s: %v", task.State.Branch, task.Running)
 		}
 	}
@@ -137,11 +134,10 @@ func TestSharedLimit(t *testing.T) {
 }
 
 func TestConcurrentAdd(t *testing.T) {
-	x := Index{Root: filepath.Join(t.TempDir(), "stan")}
+	x := Index{Root: filepath.Join(t.TempDir(), "state")}
 	var wg sync.WaitGroup
 	for i := range 40 {
 		wg.Go(func() {
-			// Co drugie wywołanie powtarza to samo repozytorium.
 			n := i / 2
 			if err := x.Add(t.Context(), Repo{ID: fmt.Sprint("r-", n), Name: "r", Path: fmt.Sprint("/r/", n)}); err != nil {
 				t.Error(err)
@@ -166,7 +162,7 @@ func TestDamagedIndex(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := x.Add(t.Context(), Repo{ID: "a", Path: "/a"}); err == nil {
-			t.Fatalf("%s: nadpisany", text)
+			t.Fatalf("%s: overwritten", text)
 		}
 	}
 }
@@ -178,7 +174,6 @@ func TestLabels(t *testing.T) {
 	}
 }
 
-// Worktree zadania należy do tego samego wpisu co katalog główny.
 func TestOfWorktree(t *testing.T) {
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

@@ -18,107 +18,104 @@ import (
 
 func TestFromPlanToMerge(t *testing.T) {
 	h := newHost(t)
-	h.log = "\x1b[31mczytam kod\x1b[0m\n"
-	h.want(0, "", "plan", "zadanie")
-	h.contains(&h.stdout, "czytam kod", "# Plan zadania", "[PLAN_REVIEW] feat/x", "Dalej: flow approve")
+	h.log = "\x1b[31mreading the code\x1b[0m\n"
+	h.want(0, "", "plan", "task")
+	h.contains(&h.stdout, "reading the code", "# Task plan", "[PLAN_REVIEW] feat/x", "Next: flow approve")
 	if strings.ContainsAny(h.stdout.String(), "\x1b\a") {
-		t.Fatalf("sekwencje sterujące na ekranie: %q", &h.stdout)
+		t.Fatalf("control sequences on the screen: %q", &h.stdout)
 	}
 
 	h.want(0, "", "approve")
-	h.contains(&h.stdout, "testy: ok", "VERDICT: PASS", "[HUMAN_REVIEW]", "Dalej: flow review")
+	h.contains(&h.stdout, "tests: ok", "VERDICT: PASS", "[HUMAN_REVIEW]", "Next: flow review")
 
 	h.diff.Files = []string{"main.go", "CLAUDE.md"}
 	h.user.ReviewCmd = []string{h.script(`echo "args: $@"`), "{scope}", "{base}"}
 	h.want(0, "", "review")
-	h.contains(&h.stdout, "Zmienione pliki krytyczne:\n  CLAUDE.md\n", "args: -r c0..HEAD -w c0", "flow rework")
+	h.contains(&h.stdout, "Changed critical files:\n  CLAUDE.md\n", "args: -r c0..HEAD -w c0", "flow rework")
 
-	h.want(0, "", "rework", "popraw nazwy")
+	h.want(0, "", "rework", "improve the names")
 	h.wantPhase(state.HumanReview)
 
-	h.want(0, "tak\n", "done")
+	h.want(0, "yes\n", "done")
 	h.contains(&h.stdout, "flow merge", "git push -u origin feat/x")
 	h.wantPhase(state.Done)
 
 	h.main, h.behind = "c9", true
-	h.want(0, "tak\n", "merge")
-	h.contains(&h.stdout, "feat/x -> main", "Commity: 3", "CLAUDE.md", "za origin", "nikt nie testował", "git push origin main")
-	if st := h.wantPhase(state.Done); st.Main().MergeCommit != "scalony" {
-		t.Fatalf("stan: %+v", st)
+	h.want(0, "yes\n", "merge")
+	h.contains(&h.stdout, "feat/x -> main", "Commits: 3", "CLAUDE.md", "behind origin", "nobody has tested", "git push origin main")
+	if st := h.wantPhase(state.Done); st.Main().MergeCommit != "merged" {
+		t.Fatalf("state: %+v", st)
 	}
 }
 
 func TestMergeConflict(t *testing.T) {
 	h := reviewed(t)
-	h.want(0, "tak\n", "done")
+	h.want(0, "yes\n", "done")
 	h.conflict = true
-	h.want(1, "tak\n", "merge")
+	h.want(1, "yes\n", "merge")
 	if st := h.wantPhase(state.Done); st.Main().MergeCommit != "" {
-		t.Fatal("konflikt zapisano jako merge")
+		t.Fatal("a conflict was recorded as a merge")
 	}
 }
 
 func reviewed(t *testing.T) *world {
 	t.Helper()
 	h := newHost(t)
-	h.want(0, "", "plan", "zadanie")
+	h.want(0, "", "plan", "task")
 	h.want(0, "", "approve")
 	return h
 }
 
 func TestConfirmationNeedsHuman(t *testing.T) {
 	h := reviewed(t)
-	for _, answer := range []string{"", "\n", "nie\n", "t\n"} {
+	for _, answer := range []string{"", "\n", "no\n", "t\n"} {
 		h.want(130, answer, "done")
 		h.wantPhase(state.HumanReview)
 		h.want(130, answer, "reset", "--force")
 		h.wantPhase(state.HumanReview)
 	}
-	// Potok z "tak" to nie człowiek przy terminalu.
 	h.env.Interactive = false
-	h.want(2, "tak\n", "done")
-	h.want(2, "tak\n", "done", "--force")
-	h.want(2, "tak\n", "reset", "--force")
+	h.want(2, "yes\n", "done")
+	h.want(2, "yes\n", "done", "--force")
+	h.want(2, "yes\n", "reset", "--force")
 	h.wantPhase(state.HumanReview)
 
 	h.env.Interactive = true
-	h.want(0, "tak\n", "done")
-	h.want(130, "nie\n", "merge")
+	h.want(0, "yes\n", "done")
+	h.want(130, "no\n", "merge")
 	h.env.Interactive = false
-	h.want(2, "tak\n", "merge")
+	h.want(2, "yes\n", "merge")
 	if h.main != "c0" {
-		t.Fatal("merge bez zgody")
+		t.Fatal("merge without approval")
 	}
-	// Zwykły reset niczego nie porzuca, więc nie pyta.
 	h.want(0, "", "reset")
 	h.wantPhase(state.Idle)
 }
 
-// Odmowa ma przyjść przed pytaniem o zgodę.
 func TestRefusesBeforeAsking(t *testing.T) {
 	h := newHost(t)
 	for _, cmd := range []string{"done", "merge"} {
-		h.want(2, "tak\n", cmd)
+		h.want(2, "yes\n", cmd)
 		if h.stdout.Len() != 0 {
-			t.Fatalf("flow %s zapytał: %s", cmd, &h.stdout)
+			t.Fatalf("flow %s asked: %s", cmd, &h.stdout)
 		}
 	}
 }
 
 func TestDoneForce(t *testing.T) {
 	h := reviewed(t)
-	h.head = "ręczna zmiana"
-	h.want(2, "tak\n", "done")
+	h.head = "manual change"
+	h.want(2, "yes\n", "done")
 	h.contains(&h.stderr, "flow verify")
-	h.want(0, "tak\n", "done", "--force")
+	h.want(0, "yes\n", "done", "--force")
 	h.wantPhase(state.Done)
 }
 
 func TestUsageErrors(t *testing.T) {
 	h := newHost(t)
 	for _, args := range [][]string{
-		{"nieznana"}, {"plan"}, {"plan", ""}, {"plan", "a", "b"}, {"status", "x"}, {"status", "--xml"},
-		{"rework", "a", "b"}, {"approve"}, {"rework", "x"}, {"edit-plan"}, {"cancel"}, {"help", "nieznana"},
+		{"unknown"}, {"plan"}, {"plan", ""}, {"plan", "a", "b"}, {"status", "x"}, {"status", "--xml"},
+		{"rework", "a", "b"}, {"approve"}, {"rework", "x"}, {"edit-plan"}, {"cancel"}, {"help", "unknown"},
 	} {
 		h.want(2, "", args...)
 		if !strings.HasPrefix(h.stderr.String(), "flow: ") {
@@ -126,14 +123,14 @@ func TestUsageErrors(t *testing.T) {
 		}
 	}
 	h.wantPhase(state.Idle)
-	reviewed(t).want(2, "", "rework") // brak uwag
+	reviewed(t).want(2, "", "rework")
 }
 
 func TestHelp(t *testing.T) {
 	h := newHost(t)
 	for _, args := range [][]string{{}, {"--help"}, {"help"}} {
 		h.want(0, "", args...)
-		h.contains(&h.stdout, "Komendy:", "approve", "reset-loops")
+		h.contains(&h.stdout, "Commands:", "approve", "reset-loops")
 	}
 	h.want(0, "", "done", "--help")
 	h.contains(&h.stdout, "flow done [--force]", "--force")
@@ -146,7 +143,7 @@ func TestLocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lock.Release()
-	h.want(3, "", "plan", "zadanie")
+	h.want(3, "", "plan", "task")
 	h.want(0, "", "status", "--json")
 	var got statusJSON
 	if err := json.Unmarshal(h.stdout.Bytes(), &got); err != nil {
@@ -171,26 +168,26 @@ func TestStatusJSON(t *testing.T) {
 }
 
 func TestEscapeControls(t *testing.T) {
-	in := "{\n\"a\": \"ż\u009b31m\u202e\"\n}"
+	in := "{\n\"a\": \"é\u009b31m\u202e\"\n}"
 	out := escapeControls([]byte(in))
 	if bytes.ContainsAny(out, "\u009b\u202e") {
 		t.Fatalf("%q", out)
 	}
 	var a, b any
 	if json.Unmarshal([]byte(in), &a) != nil || json.Unmarshal(out, &b) != nil || a.(map[string]any)["a"] != b.(map[string]any)["a"] {
-		t.Fatalf("dane się zmieniły: %q", out)
+		t.Fatalf("the data changed: %q", out)
 	}
 }
 
 func TestDescribeBlocked(t *testing.T) {
 	retry := time.Date(2027, 1, 1, 15, 0, 0, 0, time.UTC)
 	st := state.State{Branch: "feat/x", Phase: state.Blocked, MaxLoops: 2, Blocked: &state.Block{
-		Reason: state.UsageLimit, Message: "limit planu", ResumePhase: state.Implement, RetryAfter: retry,
+		Reason: state.UsageLimit, Message: "plan limit", ResumePhase: state.Implement, RetryAfter: retry,
 	}}
 	got := describe(st, false)
-	for _, want := range []string{"[BLOCKED usage_limit]", "limit planu", retry.Local().Format("2006-01-02 15:04"), "Dalej: flow resume"} {
+	for _, want := range []string{"[BLOCKED usage_limit]", "plan limit", retry.Local().Format("2006-01-02 15:04"), "Next: flow resume"} {
 		if !strings.Contains(got, want) {
-			t.Fatalf("brak %q w:\n%s", want, got)
+			t.Fatalf("missing %q in:\n%s", want, got)
 		}
 	}
 	st.Blocked.Reason, st.Blocked.ResumePhase, st.LoopCount = state.MaxLoops, state.AutoReview, 2
@@ -205,7 +202,7 @@ func TestDescribeBlocked(t *testing.T) {
 	if got := describe(st, true); !strings.Contains(got, "[AUTO_REVIEW 2/2]") || !strings.Contains(got, "flow cancel") {
 		t.Fatal(got)
 	}
-	if got := describe(st, false); !strings.Contains(got, "został zabity") {
+	if got := describe(st, false); !strings.Contains(got, "was killed") {
 		t.Fatal(got)
 	}
 }
@@ -213,13 +210,13 @@ func TestDescribeBlocked(t *testing.T) {
 func TestLoopLimitThenReset(t *testing.T) {
 	h := newHost(t)
 	h.verdict = state.Fail
-	h.want(0, "", "plan", "zadanie")
+	h.want(0, "", "plan", "task")
 	h.want(1, "", "approve")
 	h.contains(&h.stderr, "max_loops")
-	h.contains(&h.stdout, "Dalej: flow reset-loops")
+	h.contains(&h.stdout, "Next: flow reset-loops")
 	h.want(2, "", "resume")
 	h.want(0, "", "reset-loops")
-	h.contains(&h.stdout, "Dalej: flow resume")
+	h.contains(&h.stdout, "Next: flow resume")
 	h.verdict = state.Pass
 	h.want(0, "", "resume")
 	h.wantPhase(state.HumanReview)
@@ -238,43 +235,42 @@ func TestInterrupt(t *testing.T) {
 				<-ctx.Done()
 				return ctx.Err()
 			}
-			h.want(130, "", "plan", "zadanie")
+			h.want(130, "", "plan", "task")
 			if st := h.wantPhase(state.Blocked); st.Blocked.Reason != state.Interrupted {
-				t.Fatalf("stan: %+v", st)
+				t.Fatalf("state: %+v", st)
 			}
-			h.contains(&h.stdout, "Dalej: flow resume")
+			h.contains(&h.stdout, "Next: flow resume")
 			if name != "flow cancel" {
-				h.contains(&h.stderr, "Przerywam")
+				h.contains(&h.stderr, "Interrupting")
 			}
 		})
 	}
 }
 
-// Ctrl+C w edytorze trafia też do flow, ale nie przerywa komendy.
 func TestInterruptInChildIsIgnored(t *testing.T) {
 	h := newHost(t)
-	h.want(0, "", "plan", "zadanie")
+	h.want(0, "", "plan", "task")
 	h.user.EditorCmd = []string{h.script("kill -INT $PPID; sleep 0.2")}
 	h.want(0, "", "edit-plan")
 }
 
 func TestEditPlan(t *testing.T) {
 	h := newHost(t)
-	h.want(0, "", "plan", "zadanie")
-	h.user.EditorCmd = []string{h.script(`pwd -P > pwd.txt; echo "$1" > "$2"; chmod 644 "$2"`), "nowy plan"}
+	h.want(0, "", "plan", "task")
+	h.user.EditorCmd = []string{h.script(`pwd -P > pwd.txt; echo "$1" > "$2"; chmod 644 "$2"`), "new plan"}
 	h.want(0, "", "edit-plan")
 	task := state.Store{Root: h.root}.Task(h.slug("feat/x"))
-	if got, _ := task.Read(state.PlanFile); got != "nowy plan\n" {
+	if got, _ := task.Read(state.PlanFile); got != "new plan\n" {
 		t.Fatalf("plan: %q", got)
 	}
 	want, _ := filepath.EvalSymlinks(task.Dir)
 	if got, _ := task.Read("pwd.txt"); strings.TrimSpace(got) != want {
-		t.Fatalf("edytor wystartował w %s", got)
+		t.Fatalf("the editor started in %s", got)
 	}
 	if info, _ := os.Stat(task.Path(state.PlanFile)); info.Mode().Perm() != 0o600 {
 		t.Fatal(info.Mode())
 	}
-	h.user.EditorCmd = []string{"flow-nie-ma-takiego-edytora"}
+	h.user.EditorCmd = []string{"flow-no-such-editor"}
 	h.want(1, "", "edit-plan")
 	h.contains(&h.stderr, "editor_cmd")
 }
@@ -282,18 +278,18 @@ func TestEditPlan(t *testing.T) {
 func TestReviewReplacesNotes(t *testing.T) {
 	h := reviewed(t)
 	task := state.Store{Root: h.root}.Task(h.slug("feat/x"))
-	h.user.ReviewCmd = []string{h.script("echo pierwsze")}
+	h.user.ReviewCmd = []string{h.script("echo first")}
 	h.want(0, "", "review")
-	h.user.ReviewCmd = []string{h.script("echo drugie; exit 3")}
+	h.user.ReviewCmd = []string{h.script("echo second; exit 3")}
 	h.want(1, "", "review")
-	if got, _ := task.Read(state.HumanReviewFile); got != "pierwsze\n" {
-		t.Fatalf("nieudane review nadpisało uwagi: %q", got)
+	if got, _ := task.Read(state.HumanReviewFile); got != "first\n" {
+		t.Fatalf("a failed review overwrote the notes: %q", got)
 	}
 	h.user.ReviewCmd = []string{"true"}
 	h.want(0, "", "review")
 	h.contains(&h.stdout, "flow done")
 	if got, _ := task.Read(state.HumanReviewFile); got != "" {
-		t.Fatalf("zostały stare uwagi: %q", got)
+		t.Fatalf("old notes left behind: %q", got)
 	}
 }
 
@@ -312,31 +308,31 @@ func TestExpandReview(t *testing.T) {
 func TestLogin(t *testing.T) {
 	h := newHost(t)
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
-	token := "sk-ant-oat01-tajne\n"
+	token := "sk-ant-oat01-secret\n"
 	h.env.ReadToken = func(context.Context) (string, error) { return token, nil }
 	h.want(0, "", "login")
-	if h.saved != "sk-ant-oat01-tajne" {
+	if h.saved != "sk-ant-oat01-secret" {
 		t.Fatal(h.saved)
 	}
-	if strings.Contains(h.stdout.String()+h.stderr.String(), "tajne") {
-		t.Fatal("token na ekranie")
+	if strings.Contains(h.stdout.String()+h.stderr.String(), "secret") {
+		t.Fatal("token on the screen")
 	}
-	token = "sk-ant-api03-tajne"
+	token = "sk-ant-api03-secret"
 	h.want(2, "", "login")
-	h.contains(&h.stderr, "subskrypcji")
-	if strings.Contains(h.stderr.String(), "tajne") || h.saved != "sk-ant-oat01-tajne" {
-		t.Fatal("klucz API zapisany albo pokazany")
+	h.contains(&h.stderr, "subscription")
+	if strings.Contains(h.stderr.String(), "secret") || h.saved != "sk-ant-oat01-secret" {
+		t.Fatal("API key saved or shown")
 	}
 	token = "sk-ant-oat01-b"
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "x")
 	h.want(0, "", "login")
-	h.contains(&h.stdout, "ma pierwszeństwo")
+	h.contains(&h.stdout, "takes precedence")
 }
 
 func TestTUINotBuilt(t *testing.T) {
 	h := newHost(t)
 	h.want(1, "", "tui")
-	h.contains(&h.stderr, "następnym etapie")
+	h.contains(&h.stderr, "next stage")
 }
 
 func TestQuote(t *testing.T) {

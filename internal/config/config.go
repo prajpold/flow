@@ -1,8 +1,3 @@
-// Package config wczytuje konfigurację użytkownika i repozytorium.
-//
-// Konfiguracja użytkownika leży poza workspace i tylko z niej pochodzą komendy
-// uruchamiane na hoście. Konfigurację repozytorium może zmienić agent, więc
-// dopuszcza ona jedynie cztery klucze.
 package config
 
 import (
@@ -17,7 +12,6 @@ import (
 	"time"
 )
 
-// Subscription to jedyny sposób logowania w v1.
 const Subscription = "subscription"
 
 type Duration time.Duration
@@ -25,11 +19,11 @@ type Duration time.Duration
 func (d *Duration) UnmarshalJSON(data []byte) error {
 	var s string
 	if err := json.Unmarshal(data, &s); err != nil {
-		return errors.New(`limit czasu musi być tekstem, na przykład "20m"`)
+		return errors.New(`a timeout must be a string, for example "20m"`)
 	}
 	v, err := time.ParseDuration(s)
 	if err != nil {
-		return fmt.Errorf("zły limit czasu %q, przykład poprawnego: \"20m\"", s)
+		return fmt.Errorf("bad timeout %q, a correct example: \"20m\"", s)
 	}
 	*d = Duration(v)
 	return nil
@@ -68,7 +62,6 @@ func DefaultUser() User {
 	}
 }
 
-// LoadUser wczytuje plik użytkownika. Brak pliku oznacza wartości domyślne.
 func LoadUser(path string) (User, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -90,17 +83,17 @@ func ParseUser(data []byte) (User, error) {
 		return User{}, err
 	}
 	if len(u.EditorCmd) == 0 || u.EditorCmd[0] == "" {
-		return User{}, errors.New("editor_cmd nie może być puste")
+		return User{}, errors.New("editor_cmd must not be empty")
 	}
 	if len(u.ReviewCmd) == 0 || u.ReviewCmd[0] == "" {
-		return User{}, errors.New("review_cmd nie może być puste")
+		return User{}, errors.New("review_cmd must not be empty")
 	}
 	if u.AuthMode != Subscription {
-		return User{}, fmt.Errorf("auth_mode %q nie jest obsługiwane, jedyna wartość to %q", u.AuthMode, Subscription)
+		return User{}, fmt.Errorf("auth_mode %q is not supported, the only value is %q", u.AuthMode, Subscription)
 	}
 	for _, arg := range u.ClaudeExtraArgs {
 		if name, _, _ := strings.Cut(arg, "="); reservedArgs[name] {
-			return User{}, fmt.Errorf("claude_extra_args nie może zawierać %s, tę opcję ustawia flow", name)
+			return User{}, fmt.Errorf("claude_extra_args must not contain %s, flow sets this option", name)
 		}
 	}
 	t := u.Timeouts
@@ -109,14 +102,12 @@ func ParseUser(data []byte) (User, error) {
 		"tests": t.Tests, "review": t.Review, "fix": t.Fix,
 	} {
 		if d <= 0 {
-			return User{}, fmt.Errorf("timeouts.%s musi być większe od zera", name)
+			return User{}, fmt.Errorf("timeouts.%s must be greater than zero", name)
 		}
 	}
 	return u, nil
 }
 
-// reservedArgs to flagi, które zmieniłyby uprawnienia, format wyjścia albo
-// sposób logowania. --settings mogłoby wskazać apiKeyHelper.
 var reservedArgs = map[string]bool{
 	"--bare": true, "-p": true, "--print": true, "--settings": true,
 	"--output-format": true, "--input-format": true, "--json-schema": true, "--verbose": true,
@@ -133,7 +124,6 @@ type Repo struct {
 	CriticalPathPatterns []string `json:"critical_path_patterns"`
 }
 
-// ParseRepo sprawdza .flow/config.json i uzupełnia wartości domyślne.
 func ParseRepo(data []byte) (Repo, error) {
 	r := Repo{
 		MaxLoops: 2,
@@ -148,14 +138,14 @@ func ParseRepo(data []byte) (Repo, error) {
 		}
 	}
 	if strings.TrimSpace(r.TestCmd) == "" {
-		return Repo{}, errors.New(`brak test_cmd w .flow/config.json, przykład: {"test_cmd": "./gradlew test"}`)
+		return Repo{}, errors.New(`no test_cmd in .flow/config.json, example: {"test_cmd": "./gradlew test"}`)
 	}
 	if r.MaxLoops < 1 || r.MaxLoops > 10 {
-		return Repo{}, fmt.Errorf("max_loops musi być od 1 do 10, a jest %d", r.MaxLoops)
+		return Repo{}, fmt.Errorf("max_loops must be from 1 to 10, got %d", r.MaxLoops)
 	}
 	for _, p := range r.CriticalPathPatterns {
 		if err := checkPattern(p); err != nil {
-			return Repo{}, fmt.Errorf("zły wzorzec w critical_path_patterns: %q", p)
+			return Repo{}, fmt.Errorf("bad pattern in critical_path_patterns: %q", p)
 		}
 	}
 	return r, nil
@@ -168,7 +158,7 @@ func decodeStrict(data []byte, v any) error {
 		return err
 	}
 	if _, err := dec.Token(); err != io.EOF {
-		return errors.New("dodatkowa treść po końcu JSON")
+		return errors.New("extra content after the end of JSON")
 	}
 	return nil
 }

@@ -18,30 +18,27 @@ import (
 
 const branch = "feat/x"
 
-// slug to katalog zadania z newWorld.
-var slug = state.Slug("projekt-1", branch)
+var slug = state.Slug("project-1", branch)
 
-// gitWorld to atrapa jednego repozytorium na hoście i w kontenerze. Drzewo
-// plików to po prostu tekst.
 type gitWorld struct {
 	t         *testing.T
 	repo      state.Repo
-	id        string // przedrostek commitów
+	id        string
 	branch    string
-	head      map[string]string   // branch -> commit
-	parents   map[string][]string // commit -> rodzice
-	trees     map[string]string   // commit -> drzewo
-	work      string              // drzewo workspace
-	agent     []string            // drzewa commitów agenta, jeszcze nieprzeniesione
+	head      map[string]string
+	parents   map[string][]string
+	trees     map[string]string
+	work      string
+	agent     []string
 	agentGone bool
-	prepared  string // commit, od którego zaczął agent
+	prepared  string
 	n         int
 	conflict  bool
 	mergeErr  error
 	diff      Diff
 	prefixes  []string
 
-	testCode    []int // kolejne kody testów; ostatni się powtarza
+	testCode    []int
 	testCmds    []string
 	importErr   error
 	leftoverMsg []string
@@ -50,13 +47,11 @@ type gitWorld struct {
 	trustHash   string
 }
 
-// world to atrapa całego świata silnika: repozytoria, Docker i Claude.
 type world struct {
-	*gitWorld // główne repozytorium
-	others    []*gitWorld
-	dir       string
+	*gitWorld
+	others []*gitWorld
+	dir    string
 
-	// Kontener
 	up       bool
 	removed  bool
 	upErr    error
@@ -68,13 +63,12 @@ type world struct {
 	stops    int
 	stopErr  error
 
-	// Claude
 	calls       []string
 	onPlan      func(ctx context.Context) (string, error)
 	onImplement func(ctx context.Context) error
 	onFix       func(ctx context.Context) error
 	onReview    func(ctx context.Context) (Review, error)
-	verdicts    []state.Verdict // kolejne werdykty; ostatni się powtarza
+	verdicts    []state.Verdict
 	fixes       []FixRequest
 	reviews     []ReviewRequest
 	impls       []ImplementRequest
@@ -93,14 +87,13 @@ func newGit(t *testing.T, name, id string) *gitWorld {
 		work:       "start",
 		testCode:   []int{0},
 		repoConfig: `{"test_cmd": "make test"}`,
-		trustHash:  "zaufany",
+		trustHash:  "trusted",
 	}
 }
 
-// newWorld: nazwy z others to dodatkowe repozytoria zadania.
 func newWorld(t *testing.T, others ...string) (*world, *Engine) {
 	w := &world{
-		gitWorld: newGit(t, "projekt", ""), dir: t.TempDir(),
+		gitWorld: newGit(t, "project", ""), dir: t.TempDir(),
 		verdicts: []state.Verdict{state.Pass}, diesOn: syscall.SIGINT,
 	}
 	for _, name := range others {
@@ -148,13 +141,11 @@ func (w *gitWorld) commit(on, tree string) string {
 	return c
 }
 
-// humanCommit to ręczna zmiana zacommitowana na hoście.
 func (w *gitWorld) humanCommit(tree string) {
 	w.work = tree
 	w.commit(w.branch, tree)
 }
 
-// agentCommits to praca agenta: każdy tekst jest osobnym commitem.
 func (w *gitWorld) agentCommits(trees ...string) {
 	w.agent = append(w.agent, trees...)
 	w.work = trees[len(trees)-1]
@@ -208,7 +199,7 @@ func (f fakeContainer) RunTests(ctx context.Context, _, dir, cmd string, out io.
 	if f.w.onTests != nil {
 		return f.w.onTests(ctx)
 	}
-	fmt.Fprintln(out, "wynik testów "+g.repo.Name)
+	fmt.Fprintln(out, "test output "+g.repo.Name)
 	return pop(&g.testCode), nil
 }
 
@@ -242,7 +233,7 @@ func (f fakeAgentRepo) Prepare(_ context.Context, b, head string) error {
 		return ErrContainer
 	}
 	if len(f.g.agent) > 0 {
-		f.g.t.Errorf("Prepare skasowałoby nieprzeniesione commity: %v", f.g.agent)
+		f.g.t.Errorf("Prepare would delete commits that were not imported: %v", f.g.agent)
 	}
 	if b != branch || head != f.g.head[branch] {
 		f.g.t.Errorf("Prepare(%s, %s)", b, head)
@@ -274,7 +265,7 @@ func (f fakeAgentRepo) Import(_ context.Context, b, since string) (string, error
 	case len(f.g.agent) == 0:
 		return since, nil
 	case f.g.head[b] != since:
-		return "", errors.New("rozbieżna historia")
+		return "", errors.New("diverged history")
 	}
 	for _, tree := range f.g.agent {
 		f.g.commit(b, tree)
@@ -333,7 +324,7 @@ func (f fakeRepo) Merge(_ context.Context, base, baseHead, commit, _ string) (st
 		return "", f.w.mergeErr
 	}
 	if f.w.head[base] != baseHead {
-		return "", errors.New("główny branch się zmienił")
+		return "", errors.New("the main branch changed")
 	}
 	c := f.w.commit(base, f.w.trees[commit])
 	f.w.parents[c] = append(f.w.parents[c], commit)
@@ -366,7 +357,7 @@ func (f fakeClaude) Review(ctx context.Context, r ReviewRequest) (Review, error)
 	if f.w.onReview != nil {
 		return f.w.onReview(ctx)
 	}
-	return Review{Verdict: pop(&f.w.verdicts), Summary: "podsumowanie"}, nil
+	return Review{Verdict: pop(&f.w.verdicts), Summary: "summary"}, nil
 }
 
 func (f fakeClaude) Fix(ctx context.Context, r FixRequest) error {
@@ -396,8 +387,6 @@ type fakeAuth struct{ w *world }
 
 func (f fakeAuth) Preflight(context.Context, string) error { return f.w.authErr }
 
-// Pomocnicze asercje.
-
 func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
@@ -408,7 +397,7 @@ func must(t *testing.T, err error) {
 func wantCode(t *testing.T, err error, code int) {
 	t.Helper()
 	if got := ExitCode(err); got != code {
-		t.Fatalf("kod wyjścia %d, chcę %d (błąd: %v)", got, code, err)
+		t.Fatalf("exit code %d, want %d (error: %v)", got, code, err)
 	}
 }
 
@@ -417,7 +406,7 @@ func (w *world) state(e *Engine) state.State {
 	st, running, err := e.Status(w.t.Context())
 	must(w.t, err)
 	if running {
-		w.t.Fatal("blokada nie została zwolniona")
+		w.t.Fatal("the lock was not released")
 	}
 	return st
 }
@@ -426,10 +415,10 @@ func (w *world) wantPhase(e *Engine, p state.Phase) state.State {
 	w.t.Helper()
 	st := w.state(e)
 	if st.Phase != p {
-		w.t.Fatalf("faza %s, chcę %s (blocked: %+v)", st.Phase, p, st.Blocked)
+		w.t.Fatalf("phase %s, want %s (blocked: %+v)", st.Phase, p, st.Blocked)
 	}
 	if st.Run.Active {
-		w.t.Fatal("run.active zostało włączone")
+		w.t.Fatal("run.active was left on")
 	}
 	return st
 }
@@ -438,11 +427,11 @@ func (w *world) wantBlocked(e *Engine, err error, r state.Reason) state.State {
 	w.t.Helper()
 	var b *BlockedError
 	if !errors.As(err, &b) || b.Reason != r {
-		w.t.Fatalf("błąd %v, chcę BLOCKED (%s)", err, r)
+		w.t.Fatalf("error %v, want BLOCKED (%s)", err, r)
 	}
 	st := w.wantPhase(e, state.Blocked)
 	if st.Blocked.Reason != r {
-		w.t.Fatalf("powód %s, chcę %s", st.Blocked.Reason, r)
+		w.t.Fatalf("reason %s, want %s", st.Blocked.Reason, r)
 	}
 	return st
 }
@@ -450,7 +439,7 @@ func (w *world) wantBlocked(e *Engine, err error, r state.Reason) state.State {
 func (w *world) wantCalls(want ...string) {
 	w.t.Helper()
 	if !slices.Equal(w.calls, want) {
-		w.t.Fatalf("wywołania %v, chcę %v", w.calls, want)
+		w.t.Fatalf("calls %v, want %v", w.calls, want)
 	}
 }
 
@@ -461,10 +450,9 @@ func (w *world) read(e *Engine, name string) string {
 	return string(data)
 }
 
-// planned doprowadza zadanie do PLAN_REVIEW, a reviewed do HUMAN_REVIEW.
 func (w *world) planned(e *Engine) {
 	w.t.Helper()
-	must(w.t, e.Plan(w.t.Context(), "zadanie"))
+	must(w.t, e.Plan(w.t.Context(), "task"))
 }
 
 func (w *world) reviewed(e *Engine) {

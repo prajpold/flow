@@ -15,7 +15,6 @@ import (
 	"github.com/prajpold/flow/internal/repos"
 )
 
-// Main uruchamia flow na prawdziwym hoście.
 func Main() int {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -38,7 +37,6 @@ func Main() int {
 	}, os.Args[1:])
 }
 
-// gitDiff zastępuje narzędzie do review. W terminalu git sam włącza pager.
 func (a *app) gitDiff(ctx context.Context, repo gitx.Repo, base string) error {
 	cmd := repo.Command(ctx, gitx.ShowArgs(base)...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = a.Stdin, a.Stdout, a.Stderr

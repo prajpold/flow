@@ -1,4 +1,3 @@
-// Komenda flow prowadzi zadanie od planu do merge z Claude Code.
 package main
 
 import (

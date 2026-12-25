@@ -15,7 +15,7 @@ func TestSlug(t *testing.T) {
 		t.Fatal(got)
 	}
 	if Slug("r", "feat/a-b") == Slug("r", "feat-a/b") || Slug("r", "x") == Slug("q", "x") {
-		t.Fatal("różne zadania mają ten sam katalog")
+		t.Fatal("different tasks have the same directory")
 	}
 	if got := Slug("r", ".."); got == ".." || strings.Contains(Slug("r", "a/../b"), "/") {
 		t.Fatal(got)
@@ -35,7 +35,7 @@ func TestSaveLoad(t *testing.T) {
 	raw, _ := task.Read(StateFile)
 	for _, want := range []string{`"step": null`, `"blocked": null`} {
 		if !strings.Contains(raw, want) {
-			t.Fatalf("brak %s w %s", want, raw)
+			t.Fatalf("no %s in %s", want, raw)
 		}
 	}
 	if got, err := task.Load(); err != nil || !reflect.DeepEqual(got, st) {
@@ -48,7 +48,7 @@ func TestSaveLoad(t *testing.T) {
 	}
 	entries, _ := os.ReadDir(task.Dir)
 	if len(entries) != 1 {
-		t.Fatalf("zostały pliki tymczasowe: %v", entries)
+		t.Fatalf("temporary files left behind: %v", entries)
 	}
 }
 
@@ -63,7 +63,7 @@ func TestLoadRejectsBadFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := task.Load(); err == nil {
-			t.Errorf("przyjęto %s", data)
+			t.Errorf("accepted %s", data)
 		}
 	}
 }
@@ -78,7 +78,7 @@ func TestLock(t *testing.T) {
 	if _, err := s.Lock("w"); !errors.As(err, &locked) || locked.PID != os.Getpid() {
 		t.Fatal(err)
 	}
-	other, err := s.Lock("inny")
+	other, err := s.Lock("other")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,9 +136,8 @@ func TestAllowedAfterLimit(t *testing.T) {
 	}
 	done := State{Phase: Done, Repos: []Repo{{BaseCommit: "a", ApprovedCommit: "b", MergeCommit: "m"}, {BaseCommit: "a", ApprovedCommit: "a"}}}
 	if done.Allows(ActVerify) || done.Allows(ActMerge) || slices.Contains(State{Phase: HumanReview}.Allowed(), ActMerge) {
-		t.Fatal("niedozwolone przejście")
+		t.Fatal("forbidden transition")
 	}
-	// Drugie repozytorium ma zmiany bez merge.
 	done.Repos[1].ApprovedCommit = "c"
 	if !done.Allows(ActVerify) || !done.Allows(ActMerge) {
 		t.Fatal(done.Allowed())

@@ -21,24 +21,21 @@ func (a *app) needTerminal(name string) error {
 	if a.Interactive {
 		return nil
 	}
-	return &engine.UsageError{Message: fmt.Sprintf("flow %s wymaga potwierdzenia człowieka w interaktywnym terminalu", name)}
+	return &engine.UsageError{Message: fmt.Sprintf("flow %s needs a human confirmation in an interactive terminal", name)}
 }
 
-// confirm czeka na wpisanie "tak". Każda inna odpowiedź to rezygnacja.
 func (a *app) confirm(ctx context.Context, question string) error {
-	fmt.Fprintf(a.out, "%s Wpisz tak: ", question)
+	fmt.Fprintf(a.out, "%s Type yes: ", question)
 	answer, err := await(ctx, func() (string, error) { return readLine(a.Stdin) })
 	if err != nil {
 		return err
 	}
-	if !strings.EqualFold(strings.TrimSpace(answer), "tak") {
-		return fmt.Errorf("brak zgody: %w", context.Canceled)
+	if !strings.EqualFold(strings.TrimSpace(answer), "yes") {
+		return fmt.Errorf("not confirmed: %w", context.Canceled)
 	}
 	return nil
 }
 
-// await przerywa czekanie na człowieka po anulowaniu ctx. Odczyt zostaje w tle,
-// ale proces i tak zaraz się kończy.
 func await[T any](ctx context.Context, read func() (T, error)) (T, error) {
 	type result struct {
 		v   T
@@ -66,7 +63,6 @@ func readLine(r io.Reader) (string, error) {
 	return line, err
 }
 
-// readToken czyta token ze stdin: z terminala bez echa, z potoku zwyczajnie.
 func readToken(ctx context.Context) (string, error) {
 	fd := int(os.Stdin.Fd())
 	if !term.IsTerminal(fd) {
@@ -76,7 +72,6 @@ func readToken(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// Po Ctrl+C odczyt zostaje w tle, więc echo trzeba przywrócić tutaj.
 	defer term.Restore(fd, before)
 	return await(ctx, func() (string, error) {
 		data, err := term.ReadPassword(fd)
@@ -84,7 +79,6 @@ func readToken(ctx context.Context) (string, error) {
 	})
 }
 
-// runChild oddaje terminal programowi człowieka.
 func (a *app) runChild(ctx context.Context, dir string, argv []string, stdout io.Writer) error {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = dir
@@ -93,7 +87,6 @@ func (a *app) runChild(ctx context.Context, dir string, argv []string, stdout io
 }
 
 func (a *app) runCmd(ctx context.Context, cmd *exec.Cmd) error {
-	// SIGTERM pozwala edytorowi zapisać plik odzyskiwania i oddać terminal.
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 5 * time.Second
 	a.child.Store(true)

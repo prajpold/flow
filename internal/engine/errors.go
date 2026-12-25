@@ -10,8 +10,6 @@ import (
 	"github.com/prajpold/flow/internal/state"
 )
 
-// UsageError to odmowa: złe użycie albo niedozwolone przejście. Stan się nie
-// zmienił.
 type UsageError struct{ Message string }
 
 func (e *UsageError) Error() string { return e.Message }
@@ -25,17 +23,15 @@ func notAllowed(st state.State, a state.Action) error {
 	for _, x := range st.Allowed() {
 		names = append(names, "flow "+string(x))
 	}
-	return usage("flow %s nie działa w stanie %s; dozwolone: %s", a, st.Label(), strings.Join(names, ", "))
+	return usage("flow %s does not work in state %s; allowed: %s", a, st.Label(), strings.Join(names, ", "))
 }
 
-// BlockedError oznacza, że zadanie przeszło w BLOCKED.
 type BlockedError struct{ state.Block }
 
 func (e *BlockedError) Error() string {
-	return fmt.Sprintf("praca zatrzymana (%s): %s", e.Reason, e.Message)
+	return fmt.Sprintf("work stopped (%s): %s", e.Reason, e.Message)
 }
 
-// ExitCode zamienia błąd silnika na kod wyjścia z §7.
 func ExitCode(err error) int {
 	var (
 		u *UsageError
@@ -60,7 +56,6 @@ func ExitCode(err error) int {
 	return 1
 }
 
-// halt to wewnętrzny sygnał kroku: zatrzymaj pracę z tym powodem.
 type halt struct {
 	reason     state.Reason
 	message    string
@@ -73,7 +68,6 @@ func stop(reason state.Reason, format string, args ...any) error {
 	return &halt{reason: reason, message: fmt.Sprintf(format, args...)}
 }
 
-// asHalt nadaje powód każdemu błędowi, który przerwał krok.
 func asHalt(err error) *halt {
 	var (
 		h *halt
@@ -81,7 +75,6 @@ func asHalt(err error) *halt {
 	)
 	switch {
 	case errors.As(err, &h):
-		// err może mieć na początku nazwę repozytorium.
 		return &halt{reason: h.reason, message: err.Error(), retryAfter: h.retryAfter}
 	case errors.As(err, &c):
 		return &halt{reason: c.Reason, message: c.Message, retryAfter: c.RetryAfter}
@@ -90,7 +83,7 @@ func asHalt(err error) *halt {
 	case errors.Is(err, ErrContainer):
 		return &halt{reason: state.ContainerError, message: err.Error()}
 	case errors.Is(err, context.Canceled):
-		return &halt{reason: state.Interrupted, message: "przerwane przez użytkownika"}
+		return &halt{reason: state.Interrupted, message: "interrupted by the user"}
 	}
 	return &halt{reason: state.InternalError, message: err.Error()}
 }

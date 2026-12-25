@@ -13,27 +13,19 @@ import (
 	"time"
 )
 
-// LockedError oznacza, że nad zadaniem albo w jego katalogu pracuje inny proces
-// flow.
 type LockedError struct{ PID int }
 
 func (e *LockedError) Error() string {
 	if e.PID == 0 {
-		return "nad tym zadaniem albo w jego katalogu działa już inny proces flow"
+		return "another flow process is already working on this task or in its directory"
 	}
-	return fmt.Sprintf("nad tym zadaniem albo w jego katalogu działa już inny proces flow (PID %d)", e.PID)
+	return fmt.Sprintf("another flow process is already working on this task or in its directory (PID %d)", e.PID)
 }
 
-// Lock to flock na pliku. System zwalnia go sam po śmierci procesu,
-// a deskryptor nie przechodzi do procesów potomnych.
 type Lock struct{ f *os.File }
 
-// WorktreeLock to nazwa blokady katalogu roboczego. Sama blokada zadania nie
-// wystarcza, bo w jednym katalogu mogą być zadania na różnych branchach.
 func WorktreeLock(path string) string { return "worktree-" + WorkspaceID(path) }
 
-// Lock bierze blokadę o tej nazwie (slug zadania albo WorktreeLock) albo od
-// razu zwraca *LockedError.
 func (s Store) Lock(name string) (*Lock, error) {
 	dir := filepath.Join(s.Root, "locks")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -58,8 +50,6 @@ func (s Store) Lock(name string) (*Lock, error) {
 	return &Lock{f: f}, nil
 }
 
-// WaitLock czeka na blokadę podanego pliku. Służy do krótkich operacji na
-// danych wspólnych dla wielu procesów.
 func WaitLock(ctx context.Context, path string) (*Lock, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
@@ -86,20 +76,15 @@ func WaitLock(ctx context.Context, path string) (*Lock, error) {
 	}
 }
 
-// LockRepo chroni krótkie operacje na całym repozytorium: dodanie i usunięcie
-// worktree oraz merge.
 func (s Store) LockRepo(ctx context.Context, repoID string) (*Lock, error) {
 	return WaitLock(ctx, filepath.Join(s.RepoDir(repoID), "repo.lock"))
 }
 
-// Release zwalnia blokadę. Plik zostaje: jego usunięcie pozwoliłoby dwóm
-// procesom zablokować dwa różne pliki o tej samej nazwie.
 func (l *Lock) Release() {
 	l.f.Truncate(0)
 	l.f.Close()
 }
 
-// LockOwner sprawdza, czy blokada jest zajęta, i podaje PID właściciela.
 func (s Store) LockOwner(name string) (pid int, held bool, err error) {
 	f, err := os.Open(filepath.Join(s.Root, "locks", name+".lock"))
 	if errors.Is(err, os.ErrNotExist) {

@@ -13,21 +13,17 @@ import (
 	"github.com/prajpold/flow/internal/termtext"
 )
 
-// maxLine chroni pamięć. Dłuższe zdarzenie zostaje w agent.jsonl, ale flow go
-// nie czyta.
 const maxLine = 64 << 20
 
-// Format zdarzeń: https://code.claude.com/docs/en/agent-sdk/typescript
-// i https://code.claude.com/docs/en/headless.
 type event struct {
 	Type    string `json:"type"`
 	Subtype string `json:"subtype"`
 
-	APIKeySource string `json:"apiKeySource"` // system/init
+	APIKeySource string `json:"apiKeySource"`
 	Version      string `json:"claude_code_version"`
 	Model        string `json:"model"`
 
-	Error   json.RawMessage `json:"error"` // assistant i system/api_retry
+	Error   json.RawMessage `json:"error"`
 	Attempt int             `json:"attempt"`
 
 	Message struct {
@@ -40,7 +36,6 @@ type event struct {
 		ErrorCode string  `json:"errorCode"`
 	} `json:"rate_limit_info"`
 
-	// result; brak is_error nie może oznaczać sukcesu.
 	IsError    *bool           `json:"is_error"`
 	Result     string          `json:"result"`
 	Errors     []string        `json:"errors"`
@@ -56,8 +51,6 @@ type block struct {
 	Input map[string]json.RawMessage `json:"input"`
 }
 
-// stream czyta stream-json linia po linii, pisze czytelny log i pamięta to,
-// z czego wynika powodzenie fazy.
 type stream struct {
 	log         io.Writer
 	checkSource func(string)
@@ -67,11 +60,11 @@ type stream struct {
 	tooLong bool
 
 	init       bool
-	category   string // ostatnia kategoria błędu API
-	rejected   bool   // ostatni rate_limit_event miał status rejected
+	category   string
+	rejected   bool
 	credits    bool
 	resetsAt   float64
-	last       *event // ostatnie zdarzenie result
+	last       *event
 	structured json.RawMessage
 }
 
@@ -92,10 +85,9 @@ func (s *stream) Write(p []byte) (int, error) {
 	return n, s.logErr
 }
 
-// end kończy linię. Ostatnia może nie mieć znaku końca.
 func (s *stream) end() {
 	if s.tooLong {
-		s.printf("[pominięte zdarzenie dłuższe niż %d MB]", maxLine>>20)
+		s.printf("[skipped an event longer than %d MB]", maxLine>>20)
 	} else if len(bytes.TrimSpace(s.line)) > 0 {
 		s.handle(s.line)
 	}
@@ -111,9 +103,8 @@ func (s *stream) printf(format string, args ...any) {
 func (s *stream) handle(line []byte) {
 	var e event
 	if err := json.Unmarshal(line, &e); err != nil {
-		// Pole innego typu niż w dokumentacji nie unieważnia reszty zdarzenia.
 		if _, ok := err.(*json.UnmarshalTypeError); !ok {
-			s.printf("[nieczytelna linia: %s]", short(string(line)))
+			s.printf("[unreadable line: %s]", short(string(line)))
 			return
 		}
 	}
@@ -126,7 +117,7 @@ func (s *stream) handle(line []byte) {
 			s.checkSource(e.APIKeySource)
 		case "api_retry":
 			s.category = text(e.Error)
-			s.printf("[błąd API: %s, ponowienie %d]", s.category, e.Attempt)
+			s.printf("[API error: %s, retry %d]", s.category, e.Attempt)
 		}
 	case "assistant":
 		s.category = text(e.Error)
@@ -139,20 +130,18 @@ func (s *stream) handle(line []byte) {
 		s.resetsAt = e.RateLimit.ResetsAt
 		s.credits = e.RateLimit.ErrorCode == "credits_required"
 		if e.RateLimit.Status != "allowed" {
-			s.printf("[limit subskrypcji: %s]", e.RateLimit.Status)
+			s.printf("[subscription limit: %s]", e.RateLimit.Status)
 		}
 	case "result":
-		// Praca w tle może dać kilka wyników. Liczy się ostatni, ale
-		// structured_output mógł być we wcześniejszym.
 		s.last = &e
 		if len(e.Structured) > 0 && string(e.Structured) != "null" {
 			s.structured = e.Structured
 		}
-		name := "koniec"
+		name := "done"
 		if e.IsError == nil || *e.IsError {
-			name = "błąd"
+			name = "error"
 		}
-		s.printf("[%s: tury %d, czas %s] %s", name, e.Turns,
+		s.printf("[%s: turns %d, time %s] %s", name, e.Turns,
 			(time.Duration(e.DurationMS) * time.Millisecond).Round(time.Second), e.message())
 	}
 }
@@ -164,7 +153,7 @@ func (s *stream) assistant(content json.RawMessage) {
 	}
 	for _, r := range raw {
 		var b block
-		_ = json.Unmarshal(r, &b) // nieznany blok zostaje pusty
+		_ = json.Unmarshal(r, &b)
 		switch b.Type {
 		case "text":
 			s.printf("%s", b.Text)
@@ -174,7 +163,6 @@ func (s *stream) assistant(content json.RawMessage) {
 	}
 }
 
-// toolInput wybiera pole, które najlepiej opisuje użycie narzędzia.
 func toolInput(input map[string]json.RawMessage) string {
 	for _, key := range []string{"command", "file_path", "pattern", "path", "url", "query", "description"} {
 		if v := text(input[key]); v != "" {
@@ -184,7 +172,6 @@ func toolInput(input map[string]json.RawMessage) string {
 	return ""
 }
 
-// text zwraca napis z JSON, a dla innych wartości pusty tekst.
 func text(raw json.RawMessage) string {
 	var s string
 	_ = json.Unmarshal(raw, &s)
@@ -212,16 +199,14 @@ func (e *event) message() string {
 	return ""
 }
 
-// result ocenia skończoną fazę. subtype nie wystarcza, bo przy błędzie API
-// zostaje "success".
 func (s *stream) result(code int, stderr string) (json.RawMessage, error) {
 	if s.logErr != nil {
-		return nil, fmt.Errorf("zapis logu agenta: %w", s.logErr)
+		return nil, fmt.Errorf("writing the agent log: %w", s.logErr)
 	}
 	if code == 0 && s.last != nil && s.last.IsError != nil && !*s.last.IsError {
 		if !s.init {
 			return nil, &engine.ClaudeFailure{Reason: state.ClaudeError,
-				Message: "Claude nie podał sposobu logowania (brak zdarzenia init), więc nie wiadomo, czy użył subskrypcji"}
+				Message: "Claude did not say how it logged in (no init event), so it is unknown whether it used the subscription"}
 		}
 		return s.structured, nil
 	}
@@ -234,19 +219,19 @@ func (s *stream) result(code int, stderr string) (json.RawMessage, error) {
 	}
 	switch {
 	case s.rejected:
-		f := &engine.ClaudeFailure{Reason: state.UsageLimit, Message: "wyczerpany limit subskrypcji"}
+		f := &engine.ClaudeFailure{Reason: state.UsageLimit, Message: "the subscription limit is used up"}
 		if s.credits {
-			f.Message = "wyczerpany limit subskrypcji, a dalsza praca wymagałaby płatnych usage credits"
+			f.Message = "the subscription limit is used up and further work would need paid usage credits"
 		}
 		f.RetryAfter = unixTime(s.resetsAt)
 		return nil, with(f, detail)
 	case s.category == "authentication_failed":
-		return nil, with(&engine.ClaudeFailure{Reason: state.AuthError, Message: "Claude odrzucił token, uruchom ponownie: flow login"}, detail)
+		return nil, with(&engine.ClaudeFailure{Reason: state.AuthError, Message: "Claude rejected the token, run again: flow login"}, detail)
 	case s.last == nil:
 		return nil, with(&engine.ClaudeFailure{Reason: state.ClaudeError,
-			Message: fmt.Sprintf("Claude skończył bez wyniku (kod %d)", code)}, detail)
+			Message: fmt.Sprintf("Claude finished without a result (code %d)", code)}, detail)
 	}
-	return nil, with(&engine.ClaudeFailure{Reason: state.ClaudeError, Message: fmt.Sprintf("Claude skończył z błędem (kod %d)", code)}, detail)
+	return nil, with(&engine.ClaudeFailure{Reason: state.ClaudeError, Message: fmt.Sprintf("Claude finished with an error (code %d)", code)}, detail)
 }
 
 func with(f *engine.ClaudeFailure, detail string) *engine.ClaudeFailure {
@@ -256,8 +241,6 @@ func with(f *engine.ClaudeFailure, detail string) *engine.ClaudeFailure {
 	return f
 }
 
-// unixTime: dokumentacja nie podaje jednostki resetsAt. Sąsiednie pole
-// resets_at w api_retry jest w sekundach, a milisekundy poznajemy po wielkości.
 func unixTime(v float64) time.Time {
 	switch {
 	case v <= 0:
