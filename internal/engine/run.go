@@ -77,37 +77,50 @@ func (s *session) ready(ctx context.Context, needsClaude bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	branch, err := s.Repo.Branch(ctx)
+	err := s.each(func(_ int, r state.Repo, git Repo) error {
+		branch, err := git.Branch(ctx)
+		if err != nil {
+			return err
+		}
+		if branch != s.st.Branch {
+			return stop(state.GitChanged, "zmienił się branch, wróć na %s", s.st.Branch)
+		}
+		head, err := git.Head(ctx)
+		if err != nil {
+			return err
+		}
+		ok, err := git.IsAncestor(ctx, r.BaseCommit, head)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return stop(state.GitChanged, "commit początkowy zadania %s nie należy już do brancha", r.BaseCommit)
+		}
+		return nil
+	})
 	if err != nil {
 		return err
-	}
-	if branch != s.st.Branch {
-		return stop(state.GitChanged, "zmienił się branch, wróć na %s", s.st.Branch)
-	}
-	head, err := s.Repo.Head(ctx)
-	if err != nil {
-		return err
-	}
-	ok, err := s.Repo.IsAncestor(ctx, s.st.BaseCommit, head)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return stop(state.GitChanged, "commit początkowy zadania %s nie należy już do brancha", s.st.BaseCommit)
 	}
 	if needsClaude {
-		if err := s.Auth.Preflight(ctx, s.Workspace); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
+		err := s.each(func(_ int, r state.Repo, _ Repo) error {
+			if err := s.Auth.Preflight(ctx, r.Worktree); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				return stop(state.AuthError, "%v", err)
 			}
-			return stop(state.AuthError, "%v", err)
+			return nil
+		})
+		if err != nil {
+			return err
 		}
 	}
 	return s.up(ctx)
 }
 
 func (s *session) up(ctx context.Context) error {
-	if err := s.Trust.Check(ctx); err != nil {
+	err := s.each(func(i int, r state.Repo, _ Repo) error { return s.Repos[i].Trust.Check(ctx, r.TrustHash) })
+	if err != nil {
 		return err
 	}
 	upCtx, cancel := context.WithTimeout(ctx, time.Duration(s.Timeouts.Up))
@@ -183,12 +196,12 @@ func claudeErr(err error, limit config.Duration) error {
 
 // terminate zatrzymuje grupę procesów: SIGINT, SIGTERM, SIGKILL, a na końcu
 // cały kontener. Działa także po anulowaniu ctx.
-func (e *Engine) terminate(ctx context.Context, runID string) error {
+func (t *Tools) terminate(ctx context.Context, runID string) error {
 	ctx = context.WithoutCancel(ctx)
 	gone := func() (bool, error) {
 		c, cancel := context.WithTimeout(ctx, probeTimeout)
 		defer cancel()
-		alive, err := e.Container.Alive(c, runID)
+		alive, err := t.Container.Alive(c, runID)
 		return !alive, err
 	}
 	if ok, err := gone(); err == nil && ok {
@@ -200,7 +213,7 @@ func (e *Engine) terminate(ctx context.Context, runID string) error {
 		}{{syscall.SIGINT, signalGrace}, {syscall.SIGTERM, signalGrace}, {syscall.SIGKILL, killGrace}} {
 			c, cancel := context.WithTimeout(ctx, probeTimeout)
 			// Błąd sygnału nie przerywa: o wyniku decyduje sprawdzenie grupy.
-			_ = e.Container.Signal(c, runID, step.sig)
+			_ = t.Container.Signal(c, runID, step.sig)
 			cancel()
 			for end := time.Now().Add(step.grace); time.Now().Before(end); time.Sleep(pollInterval) {
 				ok, err := gone()
@@ -215,13 +228,13 @@ func (e *Engine) terminate(ctx context.Context, runID string) error {
 	}
 	c, cancel := context.WithTimeout(ctx, shortTimeout)
 	defer cancel()
-	return e.Container.Stop(c)
+	return t.Container.Stop(c)
 }
 
 // settle przenosi commity, które zostały w repozytorium agenta po przerwanej
 // pracy. Zadanie jest wtedy w BLOCKED i przy błędzie w nim zostaje.
 func (s *session) settle(ctx context.Context) error {
-	if !s.st.ImportPending {
+	if !s.st.ImportPending() {
 		return nil
 	}
 	err := s.up(ctx)
@@ -234,49 +247,72 @@ func (s *session) settle(ctx context.Context) error {
 	return nil
 }
 
+// importCommits przenosi commity z każdego repozytorium osobno. Błąd w jednym
+// nie zatrzymuje pozostałych, a następna próba dotyczy tylko nieudanych.
 func (s *session) importCommits(ctx context.Context) error {
-	c, cancel := context.WithTimeout(ctx, shortTimeout)
-	defer cancel()
-	head, err := s.AgentRepo.Import(c, s.st.Branch, s.st.ImportedCommit)
-	if err != nil {
+	var first error
+	for i, r := range s.st.Repos {
+		if !r.ImportPending {
+			continue
+		}
+		err := s.importRepo(ctx, i, r)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if errors.Is(err, ErrContainer) {
-			return err
+		if first == nil {
+			first = s.named(i, err)
 		}
+	}
+	return first
+}
+
+func (s *session) importRepo(ctx context.Context, i int, r state.Repo) error {
+	c, cancel := context.WithTimeout(ctx, shortTimeout)
+	defer cancel()
+	head, err := s.Repos[i].Agent.Import(c, s.st.Branch, r.ImportedCommit)
+	if errors.Is(err, ErrContainer) {
+		return err
+	}
+	if err != nil {
 		return stop(state.GitImportFailed, "nie udało się przenieść commitów agenta: %v", err)
 	}
 	return s.update(func(st *state.State) {
-		st.ImportedCommit = head
-		st.ImportPending = false
+		st.Repos[i].ImportedCommit = head
+		st.Repos[i].ImportPending = false
 	})
 }
 
-// prepareAgentRepo daje agentowi aktualny branch, razem z commitami człowieka.
-func (s *session) prepareAgentRepo(ctx context.Context) error {
-	head, err := s.Repo.Head(ctx)
-	if err != nil {
-		return err
-	}
-	c, cancel := context.WithTimeout(ctx, shortTimeout)
-	defer cancel()
-	if err := s.AgentRepo.Prepare(c, s.st.Branch, head); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+// prepareAgentRepos daje agentowi aktualny branch, razem z commitami człowieka.
+func (s *session) prepareAgentRepos(ctx context.Context) error {
+	return s.each(func(i int, _ state.Repo, git Repo) error {
+		head, err := git.Head(ctx)
+		if err != nil {
+			return err
 		}
-		return stop(state.ContainerError, "nie udało się przygotować repozytorium agenta: %v", err)
-	}
-	return s.update(func(st *state.State) { st.ImportedCommit = head })
+		c, cancel := context.WithTimeout(ctx, shortTimeout)
+		defer cancel()
+		if err := s.Repos[i].Agent.Prepare(c, s.st.Branch, head); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return stop(state.ContainerError, "nie udało się przygotować repozytorium agenta: %v", err)
+		}
+		return s.update(func(st *state.State) { st.Repos[i].ImportedCommit = head })
+	})
 }
 
 // agentWork prowadzi krok, w którym agent zmienia kod: implement albo fix.
 // Commity trafiają na hosta także wtedy, gdy krok został przerwany.
 func (s *session) agentWork(ctx context.Context, name string, limit config.Duration, fn func(context.Context, Call) error) error {
-	if err := s.prepareAgentRepo(ctx); err != nil {
+	if err := s.prepareAgentRepos(ctx); err != nil {
 		return err
 	}
-	if err := s.update(func(st *state.State) { st.ImportPending = true }); err != nil {
+	err := s.update(func(st *state.State) {
+		for i := range st.Repos {
+			st.Repos[i].ImportPending = true
+		}
+	})
+	if err != nil {
 		return err
 	}
 	if err := s.claude(ctx, limit, fn); err != nil {
@@ -287,13 +323,19 @@ func (s *session) agentWork(ctx context.Context, name string, limit config.Durat
 		}
 		return err
 	}
-	c, cancel := context.WithTimeout(ctx, shortTimeout)
-	defer cancel()
-	if err := s.AgentRepo.CommitLeftovers(c, "flow: pozostałe zmiany po "+name); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	err = s.each(func(i int, _ state.Repo, _ Repo) error {
+		c, cancel := context.WithTimeout(ctx, shortTimeout)
+		defer cancel()
+		if err := s.Repos[i].Agent.CommitLeftovers(c, "flow: pozostałe zmiany po "+name); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return stop(state.ContainerError, "nie udało się zacommitować zmian agenta: %v", err)
 		}
-		return stop(state.ContainerError, "nie udało się zacommitować zmian agenta: %v", err)
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	return s.importCommits(ctx)
 }
@@ -320,10 +362,20 @@ func (s *session) claude(ctx context.Context, limit config.Duration, fn func(con
 	}
 	defer raw.Close()
 	fmt.Fprintf(log, "\n=== %s, runda %d, %s ===\n", s.st.Label(), s.st.Round, time.Now().Format(time.RFC3339))
+	var repos []CallRepo
+	if len(s.st.Repos) > 1 {
+		dirs, err := s.Container.Dirs()
+		if err != nil {
+			return stop(state.ContainerError, "%v", err)
+		}
+		for i, r := range s.st.Repos {
+			repos = append(repos, CallRepo{Name: r.Name, Dir: dirs[i]})
+		}
+	}
 	partial := s.partial
 	s.partial = false
 	err = s.exec(ctx, limit, func(ctx context.Context, runID string) error {
-		return fn(ctx, Call{RunID: runID, Partial: partial, Log: log, Raw: raw})
+		return fn(ctx, Call{RunID: runID, Partial: partial, Log: log, Raw: raw, Repos: repos})
 	})
 	if err != nil {
 		return claudeErr(err, limit)

@@ -40,6 +40,35 @@ const commitRules = `Zasady pracy z Gitem:
 - Nie twórz innych branchy i nie przełączaj się na nie.
 - Na końcu nie zostawiaj niezacommitowanych zmian.`
 
+const commitRulesMany = `
+- Każde repozytorium ma własną historię: commituj osobno w katalogu każdego zmienionego repozytorium.`
+
+// repos opisuje zadanie w kilku repozytoriach. note mówi, co z tego wynika
+// w danym kroku.
+func (p *prompt) repos(call engine.Call, note string) {
+	if len(call.Repos) < 2 {
+		return
+	}
+	var b strings.Builder
+	b.WriteString("Zadanie obejmuje kilka repozytoriów, każde w swoim katalogu:\n")
+	for i, r := range call.Repos {
+		fmt.Fprintf(&b, "- %s: %s", r.Name, r.Dir)
+		if i == 0 {
+			b.WriteString(" (główne, tu zaczynasz)")
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString(note)
+	p.text(b.String())
+}
+
+func rules(call engine.Call) string {
+	if len(call.Repos) < 2 {
+		return commitRules
+	}
+	return commitRules + commitRulesMany
+}
+
 const partialNote = `Uwaga: poprzednia próba tego kroku została przerwana. Część pracy może już być w kodzie i w commitach. Najpierw sprawdź git log, git status i kod, a potem dokończ to, czego brakuje, zamiast robić wszystko od nowa.`
 
 func planPrompt(req engine.PlanRequest) string {
@@ -48,13 +77,15 @@ func planPrompt(req engine.PlanRequest) string {
 Najpierw przeczytaj kod, którego zadanie dotyczy, i zasady projektu. Plan przeczyta i zatwierdzi człowiek, a potem wykona go inny agent, który nie zna tej rozmowy. Podaj w nim: cel, kolejne kroki z plikami do zmiany, testy do dodania lub zmiany, ryzyka i pytania, na które człowiek powinien odpowiedzieć przed startem. Pisz krótko i konkretnie, po polsku.
 
 Zwróć cały plan jako Markdown w polu plan_markdown.`)
+	p.repos(req.Call, "Przeczytaj zasady i kod każdego z nich, którego dotyczy zadanie. Przy każdym kroku planu podaj, w którym repozytorium jest zmiana.")
 	p.data("zadanie", req.Task)
 	return p.String()
 }
 
 func implementPrompt(req engine.ImplementRequest) string {
 	p := newPrompt(`Wykonaj zatwierdzony plan w tym projekcie. Trzymaj się jego zakresu. Dodaj lub zmień testy, które plan przewiduje, i sprawdź, czy przechodzą. Nie osłabiaj istniejących testów, żeby przeszły.`)
-	p.text(commitRules)
+	p.repos(req.Call, "Plan mówi, którego repozytorium dotyczy każdy krok.")
+	p.text(rules(req.Call))
 	if req.Partial {
 		p.text(partialNote)
 	}
@@ -72,6 +103,7 @@ Waga uwagi:
 - "minor": cała reszta.
 
 Werdykt to FAIL, gdy jest choć jedna uwaga "blocking", w przeciwnym razie PASS. W polu file podaj ścieżkę od katalogu projektu, a w line numer linii albo null. Pisz po polsku.`)
+	p.repos(req.Call, "Ścieżki w diffie i w polu file zaczynają się od nazwy repozytorium: <repozytorium>/<plik>. Sprawdź też, czy zmiany w repozytoriach do siebie pasują.")
 	p.data("plan", req.Plan)
 	if req.Diff != "" {
 		p.data("diff", req.Diff)
@@ -81,13 +113,8 @@ Werdykt to FAIL, gdy jest choć jedna uwaga "blocking", w przeciwnym razie PASS.
 		p.data("rozmiar zmian", req.DiffStat)
 	}
 	p.data("zmienione pliki testów", strings.Join(req.TestFiles, "\n"))
-	switch {
-	case req.TestsTimedOut:
-		p.text("Wynik testów: przekroczony limit czasu.")
-	case req.TestsExitCode != 0:
-		p.text(fmt.Sprintf("Wynik testów: nieudane, kod wyjścia %d.", req.TestsExitCode))
-	default:
-		p.text("Wynik testów: przeszły.")
+	for _, t := range req.Tests {
+		p.text("Wynik testów: " + t.String() + ".")
 	}
 	p.data("koniec logu testów", req.TestsTail)
 	return p.String()
@@ -95,7 +122,8 @@ Werdykt to FAIL, gdy jest choć jedna uwaga "blocking", w przeciwnym razie PASS.
 
 func fixPrompt(req engine.FixRequest) string {
 	p := newPrompt(`Popraw zmiany na bieżącym branchu po review i testach. Napraw nieudane testy i wszystkie uwagi "blocking". Uwagi "minor" popraw, jeśli to proste i mieści się w planie. Nie osłabiaj testów, żeby przeszły.`)
-	p.text(commitRules)
+	p.repos(req.Call, "Ścieżki w review zaczynają się od nazwy repozytorium.")
+	p.text(rules(req.Call))
 	if req.Partial {
 		p.text(partialNote)
 	}

@@ -1,5 +1,5 @@
-// Package state trzyma stan zadania na hoście: state.json, artefakty,
-// archiwum i blokadę katalogu roboczego. Nic z tego katalogu nie jest
+// Package state trzyma stan zadań na hoście: state.json, artefakty, archiwum
+// i blokady. Nic z tego katalogu nie jest
 // montowane do kontenera.
 package state
 
@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -93,15 +94,8 @@ type State struct {
 	LastVerdict   Verdict `json:"last_verdict"`
 	Blocked       *Block  `json:"blocked"`
 
-	BaseCommit     string `json:"base_commit"`
-	ImportedCommit string `json:"imported_commit"`
-	// ImportPending jest prawdą od startu agenta do przeniesienia jego
-	// commitów na hosta. Przeżywa awarię, więc commity się nie gubią.
-	ImportPending  bool   `json:"import_pending"`
-	GitDir         string `json:"git_dir"`
-	VerifiedTree   string `json:"verified_tree"`
-	ApprovedCommit string `json:"approved_commit"`
-	MergeCommit    string `json:"merge_commit"`
+	// Repos: pierwsze jest główne. Daje konfigurację kontenera i max_loops.
+	Repos []Repo `json:"repos"`
 
 	// Iteration to wynik testów bieżącej iteracji. Dzięki niemu resume może
 	// zacząć od review bez powtarzania testów.
@@ -115,6 +109,46 @@ type State struct {
 	UpdatedAt    time.Time    `json:"updated_at"`
 }
 
+// Repo to jedno repozytorium zadania. Wszystkie pracują na branchu o tej samej
+// nazwie.
+type Repo struct {
+	ID string `json:"repo_id"`
+	// Name to nazwa katalogu w kontenerze i przedrostek ścieżek w review.
+	// W jednym zadaniu się nie powtarza.
+	Name      string `json:"name"`
+	Main      bool   `json:"main"`
+	Worktree  string `json:"worktree"`
+	GitDir    string `json:"git_dir"`    // katalog Gita tego worktree
+	CommonDir string `json:"common_dir"` // wspólny dla wszystkich worktree
+	// Created: worktree założył flow, więc flow clean może go usunąć.
+	Created bool `json:"created"`
+
+	BaseBranch     string `json:"base_branch"`
+	BaseCommit     string `json:"base_commit"`
+	ImportedCommit string `json:"imported_commit"`
+	// ImportPending jest prawdą od startu agenta do przeniesienia jego
+	// commitów na hosta. Przeżywa awarię, więc commity się nie gubią.
+	ImportPending bool `json:"import_pending"`
+	// TrustHash to odcisk konfiguracji zatwierdzonej dla tego zadania.
+	TrustHash      string `json:"trust_hash"`
+	VerifiedTree   string `json:"verified_tree"`
+	ApprovedCommit string `json:"approved_commit"`
+	MergeCommit    string `json:"merge_commit"`
+}
+
+// ToMerge mówi, czy zaakceptowane zmiany czekają na merge.
+func (r Repo) ToMerge() bool {
+	return r.ApprovedCommit != "" && r.ApprovedCommit != r.BaseCommit && r.MergeCommit == ""
+}
+
+// Workspace zostawia tylko to, co opisuje katalog roboczy, a nie pracę w nim.
+func (r Repo) Workspace() Repo {
+	return Repo{
+		ID: r.ID, Name: r.Name, Main: r.Main, Worktree: r.Worktree,
+		GitDir: r.GitDir, CommonDir: r.CommonDir, Created: r.Created,
+	}
+}
+
 type Block struct {
 	Reason      Reason    `json:"reason"`
 	Message     string    `json:"message"`
@@ -122,17 +156,28 @@ type Block struct {
 	RetryAfter  time.Time `json:"retry_after,omitzero"`
 }
 
+// Iteration ma wynik dla każdego repozytorium, w tej samej kolejności co Repos.
 type Iteration struct {
+	Repos []RepoResult `json:"repos"`
+}
+
+type RepoResult struct {
 	Tree          string `json:"tree"`
 	TestsExitCode int    `json:"tests_exit_code"`
 	TestsTimedOut bool   `json:"tests_timed_out"`
 }
 
-// TestsPassed mówi, czy testy tej iteracji przeszły.
-func (i Iteration) TestsPassed() bool { return i.TestsExitCode == 0 && !i.TestsTimedOut }
+func (r RepoResult) TestsPassed() bool { return r.TestsExitCode == 0 && !r.TestsTimedOut }
+
+// TestsPassed mówi, czy przeszły testy wszystkich repozytoriów.
+func (i Iteration) TestsPassed() bool {
+	return !slices.ContainsFunc(i.Repos, func(r RepoResult) bool { return !r.TestsPassed() })
+}
 
 type Run struct {
-	Active    bool      `json:"active"`
+	Active bool `json:"active"`
+	// Queued: praca czeka na wolne miejsce, bo inne zadania zajęły wszystkie.
+	Queued    bool      `json:"queued"`
 	PID       int       `json:"pid,omitempty"`
 	RunID     string    `json:"run_id,omitempty"`
 	StartedAt time.Time `json:"started_at,omitzero"`
@@ -142,6 +187,53 @@ type Run struct {
 type Devcontainer struct {
 	WorkspaceFolder string `json:"workspace_folder"`
 	ContainerID     string `json:"container_id"`
+}
+
+// Clone kopiuje stan razem z listą repozytoriów.
+func (s State) Clone() State {
+	s.Repos = slices.Clone(s.Repos)
+	return s
+}
+
+// Main zwraca główne repozytorium.
+func (s State) Main() Repo {
+	if len(s.Repos) == 0 {
+		return Repo{}
+	}
+	return s.Repos[0]
+}
+
+// ImportPending mówi, czy w którymś repozytorium zostały commity agenta.
+func (s State) ImportPending() bool {
+	return slices.ContainsFunc(s.Repos, func(r Repo) bool { return r.ImportPending })
+}
+
+// Merged: zadanie jest przyjęte i nic już nie czeka na merge.
+func (s State) Merged() bool {
+	return s.Phase == Done && !slices.ContainsFunc(s.Repos, Repo.ToMerge)
+}
+
+// Uses mówi, czy zadanie pracuje w tym katalogu.
+func (s State) Uses(worktree string) bool {
+	return slices.ContainsFunc(s.Repos, func(r Repo) bool { return r.Worktree == worktree })
+}
+
+func (s State) check() error {
+	if (s.Phase == Blocked) != (s.Blocked != nil) {
+		return fmt.Errorf("faza %s nie pasuje do pola blocked", s.Phase)
+	}
+	if len(s.Repos) == 0 && s.Phase != Idle {
+		return errors.New("brak listy repozytoriów")
+	}
+	for i, r := range s.Repos {
+		if r.Main != (i == 0) {
+			return errors.New("główne musi być dokładnie pierwsze repozytorium")
+		}
+	}
+	if s.Iteration != nil && len(s.Iteration.Repos) != len(s.Repos) {
+		return errors.New("wyniki testów nie pasują do listy repozytoriów")
+	}
+	return nil
 }
 
 // Label zwraca krótki opis stanu, na przykład [AUTO_REVIEW 2/2].
@@ -182,7 +274,7 @@ func (s State) Allowed() []Action {
 	case HumanReview:
 		return []Action{ActReview, ActRework, ActVerify, ActDone, ActReset}
 	case Done:
-		if s.MergeCommit != "" {
+		if s.Merged() {
 			return []Action{ActPlan, ActReset}
 		}
 		return []Action{ActMerge, ActVerify, ActPlan, ActReset}
@@ -209,9 +301,10 @@ func (s State) Allowed() []Action {
 
 func (s State) Allows(a Action) bool { return slices.Contains(s.Allowed(), a) }
 
-// Slug zamienia nazwę brancha na nazwę katalogu. Skrót z pełnej nazwy
-// rozróżnia branche, które po zamianie znaków wyglądałyby tak samo.
-func Slug(branch string) string {
+// Slug tworzy nazwę katalogu zadania z brancha i głównego repozytorium. Skrót
+// rozróżnia repozytoria oraz branche, które po zamianie znaków wyglądałyby tak
+// samo.
+func Slug(repoID, branch string) string {
 	clean := strings.Map(func(r rune) rune {
 		switch {
 		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_':
@@ -223,7 +316,7 @@ func Slug(branch string) string {
 	if len(clean) > 200 {
 		clean = clean[:200]
 	}
-	return clean + "-" + shortHash(branch, 6)
+	return clean + "-" + shortHash(repoID+"\x00"+branch, 6)
 }
 
 // RepoID identyfikuje repozytorium po ścieżce wspólnego katalogu Gita.

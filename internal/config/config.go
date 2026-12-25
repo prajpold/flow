@@ -123,7 +123,7 @@ var reservedArgs = map[string]bool{
 	"--permission-mode": true, "--permission-prompts": true, "--permission-prompt-tool": true,
 	"--dangerously-skip-permissions": true, "--allow-dangerously-skip-permissions": true,
 	"--tools": true, "--allowedTools": true, "--allowed-tools": true,
-	"--disallowedTools": true, "--disallowed-tools": true,
+	"--disallowedTools": true, "--disallowed-tools": true, "--add-dir": true,
 }
 
 type Repo struct {

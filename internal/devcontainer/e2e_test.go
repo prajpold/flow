@@ -66,15 +66,15 @@ RUN printf '#!/bin/sh\necho "2.1.999 (atrapa)"\n' > /usr/local/bin/claude && chm
 	repo, err := gitx.Find(ctx, root)
 	must(t, err)
 	stateDir := filepath.Join(dir, "stan")
-	c := &Container{
-		Repo: repo, StateDir: stateDir, Home: home, Private: []string{stateDir},
-		Trust: trust.Store{Dir: filepath.Join(stateDir, "trust"), Workspace: root},
-	}
-	files, err := c.Trust.Current()
-	must(t, err)
-	must(t, c.Trust.Approve(files))
 	var log bytes.Buffer
-	c.SetLog(&log)
+	c := &Container{
+		Task: "e2e", Repos: []Repo{{Git: repo, Name: "projekt", StateDir: stateDir}}, Home: home, Private: []string{stateDir},
+		Trust: trust.Store{Dir: filepath.Join(stateDir, "trust"), Workspace: root}, Log: &log,
+	}
+	files, err := c.Trust.Files()
+	must(t, err)
+	c.Hash, err = c.Trust.Approve(files)
+	must(t, err)
 	t.Cleanup(func() {
 		// Etykieta zawiera niepowtarzalny katalog tego testu.
 		out, _ := exec.Command("docker", "ps", "-aq", "--filter", "label=devcontainer.local_folder="+root).Output()
@@ -92,14 +92,14 @@ RUN printf '#!/bin/sh\necho "2.1.999 (atrapa)"\n' > /usr/local/bin/claude && chm
 	}
 	t.Logf("kontener %.12s", id)
 
-	r := AgentRepo{c}
+	r := AgentRepo{Box: c}
 	start, err := repo.Head(ctx)
 	must(t, err)
 	must(t, r.Prepare(ctx, branch, start))
 	inBox := func(script string) string {
 		t.Helper()
 		var out bytes.Buffer
-		if err := c.script(ctx, nil, &out, script); err != nil {
+		if err := c.script(ctx, 0, nil, &out, script); err != nil {
 			t.Fatalf("%s: %v", script, err)
 		}
 		return strings.TrimSpace(out.String())
@@ -122,13 +122,13 @@ RUN printf '#!/bin/sh\necho "2.1.999 (atrapa)"\n' > /usr/local/bin/claude && chm
 	must(t, r.Prepare(ctx, branch, want))
 
 	var out bytes.Buffer
-	if code, err := c.RunTests(ctx, "KOD", "echo wynik; echo blad >&2; exit 3", &out); code != 3 || err != nil || out.String() != "wynik\nblad\n" {
+	if code, err := c.RunTests(ctx, "KOD", ".", "echo wynik; echo blad >&2; exit 3", &out); code != 3 || err != nil || out.String() != "wynik\nblad\n" {
 		t.Fatalf("%d, %v, %q", code, err, &out)
 	}
 	runCtx, stop := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() {
-		_, err := c.RunTests(runCtx, "DLUGI", "trap '' INT; sleep 300 & sleep 300", &bytes.Buffer{})
+		_, err := c.RunTests(runCtx, "DLUGI", ".", "trap '' INT; sleep 300 & sleep 300", &bytes.Buffer{})
 		done <- err
 	}()
 	for inBox("cat /tmp/flow-DLUGI.pid 2>/dev/null || true") == "" {

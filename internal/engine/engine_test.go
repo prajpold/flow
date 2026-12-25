@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"os/exec"
-	"os/signal"
 	"slices"
 	"strings"
 	"syscall"
@@ -29,7 +28,7 @@ func TestHappyPathToMerge(t *testing.T) {
 	must(t, e.Approve(ctx))
 	w.wantCalls("plan", "implement", "tests", "review")
 	st := w.wantPhase(e, state.HumanReview)
-	if st.LoopCount != 1 || st.LastVerdict != state.Pass || st.VerifiedTree != "impl-2" || st.Step != "" {
+	if st.LoopCount != 1 || st.LastVerdict != state.Pass || st.Main().VerifiedTree != "impl-2" || st.Step != "" {
 		t.Fatalf("stan: %+v", st)
 	}
 	if !strings.HasSuffix(w.read(e, state.ReviewFile), "VERDICT: PASS\n") {
@@ -45,13 +44,14 @@ func TestHappyPathToMerge(t *testing.T) {
 	must(t, e.Done(ctx, false))
 	info, err := e.MergePreview(ctx)
 	must(t, err)
-	if info.Commits != 2 || info.Base != "main" || info.BaseMoved || info.AlreadyMerged {
+	if m := info.Repos[0]; m.Commits != 2 || m.Base != "main" || m.BaseMoved || m.AlreadyMerged {
 		t.Fatalf("info: %+v", info)
 	}
-	mc, err := e.Merge(ctx, info)
+	merged, err := e.Merge(ctx, info)
 	must(t, err)
+	mc := merged[0].Commit
 	st = w.wantPhase(e, state.Done)
-	if st.MergeCommit != mc || w.head["main"] != mc || !w.ancestor(st.ApprovedCommit, mc) {
+	if st.Main().MergeCommit != mc || w.head["main"] != mc || !w.ancestor(st.Main().ApprovedCommit, mc) {
 		t.Fatalf("merge: %s, stan %+v", mc, st)
 	}
 	_, err = e.Merge(ctx, info)
@@ -70,8 +70,9 @@ func TestPlanRefusals(t *testing.T) {
 	}
 	for name, setup := range cases {
 		t.Run(name, func(t *testing.T) {
-			w, e := newWorld(t)
+			w, _ := newWorld(t)
 			setup(w)
+			e := w.engine()
 			wantCode(t, e.Plan(t.Context(), "zadanie"), 2)
 			w.wantCalls()
 			w.wantPhase(e, state.Idle)
@@ -265,7 +266,7 @@ func TestWorkspaceModified(t *testing.T) {
 		}
 		w.planned(e)
 		st := w.wantBlocked(e, e.Approve(t.Context()), state.WorkspaceModified)
-		if st.LoopCount != 0 || st.VerifiedTree != "" {
+		if st.LoopCount != 0 || st.Main().VerifiedTree != "" {
 			t.Fatalf("stan: %+v", st)
 		}
 		w.onReview, w.calls = nil, nil
@@ -339,7 +340,7 @@ func TestDivergedHistoryKeepsBranch(t *testing.T) {
 	}
 	w.planned(e)
 	st := w.wantBlocked(e, e.Approve(t.Context()), state.GitImportFailed)
-	if w.head[branch] != human || !st.ImportPending {
+	if w.head[branch] != human || !st.ImportPending() {
 		t.Fatalf("branch %s, stan %+v", w.head[branch], st)
 	}
 	// Ponowna próba nie uruchamia agenta, dopóki commity nie przejdą.
@@ -384,7 +385,7 @@ func TestVerifyRequiresCommitAndMovesBase(t *testing.T) {
 	w.parents[w.head[branch]] = append(w.parents[w.head[branch]], main)
 	must(t, e.Verify(ctx))
 	st := w.wantPhase(e, state.HumanReview)
-	if st.BaseCommit != main || st.Round != 2 || st.VerifiedTree != "połączone" {
+	if st.Main().BaseCommit != main || st.Round != 2 || st.Main().VerifiedTree != "połączone" {
 		t.Fatalf("stan: %+v", st)
 	}
 }
@@ -416,9 +417,9 @@ func TestMergeRefusals(t *testing.T) {
 		w, e, info := setup(t)
 		w.humanCommit("później")
 		_, err := e.Merge(t.Context(), info)
-		wantCode(t, err, 2)
+		wantCode(t, err, 1)
 		must(t, e.Verify(t.Context()))
-		if st := w.wantPhase(e, state.HumanReview); st.ApprovedCommit != "" {
+		if st := w.wantPhase(e, state.HumanReview); st.Main().ApprovedCommit != "" {
 			t.Fatal("stara zgoda nadal obowiązuje")
 		}
 	})
@@ -429,7 +430,7 @@ func TestMergeRefusals(t *testing.T) {
 		wantCode(t, err, 2)
 		info, err = e.MergePreview(t.Context())
 		must(t, err)
-		if !info.BaseMoved {
+		if !info.Repos[0].BaseMoved {
 			t.Fatal("brak ostrzeżenia o zmianie main")
 		}
 	})
@@ -438,19 +439,19 @@ func TestMergeRefusals(t *testing.T) {
 		w.conflict = true
 		_, err := e.Merge(t.Context(), info)
 		wantCode(t, err, 1)
-		if st := w.wantPhase(e, state.Done); st.MergeCommit != "" || w.head["main"] != "c0" {
+		if st := w.wantPhase(e, state.Done); st.Main().MergeCommit != "" || w.head["main"] != "c0" {
 			t.Fatal("konflikt coś zmienił")
 		}
 	})
 	t.Run("awaria po merge", func(t *testing.T) {
 		w, e, info := setup(t)
-		mc, err := fakeRepo{w}.Merge(t.Context(), "main", "c0", info.Commit, "")
+		mc, err := fakeRepo{w.gitWorld}.Merge(t.Context(), "main", "c0", info.Repos[0].Commit, "")
 		must(t, err)
 		info, err = e.MergePreview(t.Context())
 		must(t, err)
 		got, err := e.Merge(t.Context(), info)
 		must(t, err)
-		if got != mc || w.head["main"] != mc {
+		if got[0].Commit != mc || w.head["main"] != mc {
 			t.Fatal("powstał drugi merge")
 		}
 	})
@@ -459,10 +460,7 @@ func TestMergeRefusals(t *testing.T) {
 func TestLockAndCancel(t *testing.T) {
 	w, e := newWorld(t)
 	wantCode(t, e.Cancel(), 2)
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, syscall.SIGINT)
-	defer signal.Stop(sig)
-	w.onPlan = func(context.Context) (string, error) {
+	w.onPlan = func(ctx context.Context) (string, error) {
 		var l *state.LockedError
 		err := w.engine().Reset(context.Background(), false)
 		if !errors.As(err, &l) || l.PID != os.Getpid() || ExitCode(err) != 3 {
@@ -475,10 +473,15 @@ func TestLockAndCancel(t *testing.T) {
 		if err := e.Cancel(); err != nil {
 			t.Error(err)
 		}
-		<-sig
-		return "plan", nil
+		return "", hang(ctx)
 	}
-	w.planned(e)
+	err := e.Plan(t.Context(), "zadanie")
+	wantCode(t, err, 130)
+	w.wantBlocked(e, err, state.Interrupted)
+	// Stara prośba nie przerywa następnej pracy.
+	w.onPlan = nil
+	must(t, e.Store.Task(slug).Write(cancelFile, nil))
+	must(t, e.Resume(t.Context()))
 }
 
 func TestInterrupt(t *testing.T) {
@@ -499,7 +502,7 @@ func TestInterrupt(t *testing.T) {
 			t.Fatalf("sygnały %v, zatrzymania %d", w.signals, w.stops)
 		}
 		// Gotowe commity są na hoście mimo przerwania.
-		if w.trees[w.head[branch]] != "część" || st.ImportPending {
+		if w.trees[w.head[branch]] != "część" || st.ImportPending() {
 			t.Fatalf("commity nieprzeniesione: %+v", st)
 		}
 		w.onImplement = nil
@@ -530,7 +533,7 @@ func TestTimeoutEscalatesToContainerStop(t *testing.T) {
 			t.Fatalf("trwało %s", d)
 		}
 		// Kontener nie działa, więc commity przeniesie dopiero resume.
-		if !st.ImportPending || w.head[branch] != "c0" {
+		if !st.ImportPending() || w.head[branch] != "c0" {
 			t.Fatalf("stan: %+v", st)
 		}
 		// Nowe zadanie w tym worktree skasowałoby te commity.
@@ -542,7 +545,7 @@ func TestTimeoutEscalatesToContainerStop(t *testing.T) {
 		w.onImplement = nil
 		must(t, e.Resume(t.Context()))
 		w.wantPhase(e, state.HumanReview)
-		if n, _ := (fakeRepo{w}).CountCommits(t.Context(), "c0", w.head[branch]); n != 3 {
+		if n, _ := (fakeRepo{w.gitWorld}).CountCommits(t.Context(), "c0", w.head[branch]); n != 3 {
 			t.Fatalf("commitów na hoście: %d", n)
 		}
 	})
@@ -558,7 +561,7 @@ func TestTestsTimeoutCountsAsFailure(t *testing.T) {
 		}
 		w.reviewed(e)
 		w.wantCalls("plan", "implement", "tests", "review", "fix", "tests", "review")
-		if !w.reviews[0].TestsTimedOut || !strings.Contains(w.fixes[0].Review, "limit czasu") {
+		if !w.reviews[0].Tests[0].TestsTimedOut || !strings.Contains(w.fixes[0].Review, "limit czasu") {
 			t.Fatal("brak informacji o limicie czasu")
 		}
 	})
@@ -646,7 +649,7 @@ func TestResetKeepsCodeAndArchives(t *testing.T) {
 	if w.head[branch] != head || w.work != "impl-2" {
 		t.Fatal("reset zmienił kod")
 	}
-	entries, err := os.ReadDir(e.Store.Task(state.Slug(branch)).Path("archive"))
+	entries, err := os.ReadDir(e.Store.Task(slug).Path("archive"))
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("archiwum: %v %v", entries, err)
 	}
@@ -672,7 +675,7 @@ func TestResetSavesPendingCommits(t *testing.T) {
 	t.Run("odmawia bez zgody", func(t *testing.T) {
 		w, e := setup(t)
 		wantCode(t, e.Reset(t.Context(), false), 2)
-		if st := w.wantPhase(e, state.Blocked); !st.ImportPending {
+		if st := w.wantPhase(e, state.Blocked); !st.ImportPending() {
 			t.Fatal("zniknęła informacja o commitach")
 		}
 		must(t, e.Reset(t.Context(), true))

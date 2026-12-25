@@ -43,7 +43,7 @@ func TestFromPlanToMerge(t *testing.T) {
 	h.main, h.behind = "c9", true
 	h.want(0, "tak\n", "merge")
 	h.contains(&h.stdout, "feat/x -> main", "Commity: 3", "CLAUDE.md", "za origin", "nikt nie testował", "git push origin main")
-	if st := h.wantPhase(state.Done); st.MergeCommit != "scalony" {
+	if st := h.wantPhase(state.Done); st.Main().MergeCommit != "scalony" {
 		t.Fatalf("stan: %+v", st)
 	}
 }
@@ -53,12 +53,12 @@ func TestMergeConflict(t *testing.T) {
 	h.want(0, "tak\n", "done")
 	h.conflict = true
 	h.want(1, "tak\n", "merge")
-	if st := h.wantPhase(state.Done); st.MergeCommit != "" {
+	if st := h.wantPhase(state.Done); st.Main().MergeCommit != "" {
 		t.Fatal("konflikt zapisano jako merge")
 	}
 }
 
-func reviewed(t *testing.T) *host {
+func reviewed(t *testing.T) *world {
 	t.Helper()
 	h := newHost(t)
 	h.want(0, "", "plan", "zadanie")
@@ -141,7 +141,7 @@ func TestHelp(t *testing.T) {
 
 func TestLocked(t *testing.T) {
 	h := newHost(t)
-	lock, err := state.Store{Root: h.root}.Lock(state.WorkspaceID(h.ws))
+	lock, err := state.Store{Root: h.root}.Lock(h.slug("feat/x"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,12 +225,11 @@ func TestLoopLimitThenReset(t *testing.T) {
 	h.wantPhase(state.HumanReview)
 }
 
-// Ctrl+C i flow cancel wysyłają ten sam sygnał.
 func TestInterrupt(t *testing.T) {
-	for name, stop := range map[string]func(h *host){
-		"SIGINT":      func(*host) { syscall.Kill(os.Getpid(), syscall.SIGINT) },
-		"SIGHUP":      func(*host) { syscall.Kill(os.Getpid(), syscall.SIGHUP) },
-		"flow cancel": func(h *host) { h.engine().Cancel() },
+	for name, stop := range map[string]func(h *world){
+		"SIGINT":      func(*world) { syscall.Kill(os.Getpid(), syscall.SIGINT) },
+		"SIGHUP":      func(*world) { syscall.Kill(os.Getpid(), syscall.SIGHUP) },
+		"flow cancel": func(h *world) { h.engine().Cancel() },
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHost(t)
@@ -244,7 +243,9 @@ func TestInterrupt(t *testing.T) {
 				t.Fatalf("stan: %+v", st)
 			}
 			h.contains(&h.stdout, "Dalej: flow resume")
-			h.contains(&h.stderr, "Przerywam")
+			if name != "flow cancel" {
+				h.contains(&h.stderr, "Przerywam")
+			}
 		})
 	}
 }
@@ -262,7 +263,7 @@ func TestEditPlan(t *testing.T) {
 	h.want(0, "", "plan", "zadanie")
 	h.user.EditorCmd = []string{h.script(`pwd -P > pwd.txt; echo "$1" > "$2"; chmod 644 "$2"`), "nowy plan"}
 	h.want(0, "", "edit-plan")
-	task := state.Store{Root: h.root}.Task(state.Slug("feat/x"))
+	task := state.Store{Root: h.root}.Task(h.slug("feat/x"))
 	if got, _ := task.Read(state.PlanFile); got != "nowy plan\n" {
 		t.Fatalf("plan: %q", got)
 	}
@@ -280,7 +281,7 @@ func TestEditPlan(t *testing.T) {
 
 func TestReviewReplacesNotes(t *testing.T) {
 	h := reviewed(t)
-	task := state.Store{Root: h.root}.Task(state.Slug("feat/x"))
+	task := state.Store{Root: h.root}.Task(h.slug("feat/x"))
 	h.user.ReviewCmd = []string{h.script("echo pierwsze")}
 	h.want(0, "", "review")
 	h.user.ReviewCmd = []string{h.script("echo drugie; exit 3")}

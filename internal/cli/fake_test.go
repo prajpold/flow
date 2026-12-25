@@ -17,12 +17,13 @@ import (
 	"github.com/prajpold/flow/internal/state"
 )
 
-// host to atrapa świata: jeden branch zadania, a drzewo plików to tekst równy
+// world to atrapa świata: jeden branch zadania, a drzewo plików to tekst równy
 // nazwie commita.
-type host struct {
+type world struct {
 	t    *testing.T
 	root string // stan flow
 	ws   string
+	id   string // identyfikator repozytorium
 
 	branch   string
 	head     string
@@ -42,9 +43,9 @@ type host struct {
 	saved  string
 }
 
-func newHost(t *testing.T) *host {
-	h := &host{
-		t: t, root: t.TempDir(), ws: t.TempDir(), branch: "feat/x", head: "c0", main: "c0",
+func newHost(t *testing.T) *world {
+	h := &world{
+		t: t, root: t.TempDir(), ws: t.TempDir(), id: "projekt-1", branch: "feat/x", head: "c0", main: "c0",
 		verdict: state.Pass, user: config.DefaultUser(),
 	}
 	h.env = Env{
@@ -56,39 +57,46 @@ func newHost(t *testing.T) *host {
 	return h
 }
 
-func (h *host) engine() *engine.Engine {
+func (h *world) slug(branch string) string { return state.Slug(h.id, branch) }
+
+func (h *world) engine() *engine.Engine {
 	return &engine.Engine{
-		Store: state.Store{Root: h.root}, Workspace: h.ws, GitDir: filepath.Join(h.ws, ".git"),
-		Timeouts:  h.user.Timeouts,
-		Container: box{h}, AgentRepo: box{h}, Repo: repo{h}, Claude: fakeClaude{h}, Trust: box{h}, Auth: box{h},
+		Store: state.Store{Root: h.root}, Slug: h.slug("feat/x"), Timeouts: h.user.Timeouts, Host: h, Auth: box{h},
+		New: state.State{Branch: "feat/x", Repos: []state.Repo{{
+			ID: h.id, Name: "projekt", Main: true, Worktree: h.ws, GitDir: filepath.Join(h.ws, ".git"), CommonDir: filepath.Join(h.ws, ".git"),
+		}}},
 	}
 }
 
+func (h *world) Tools(state.State, io.Writer) *engine.Tools {
+	return &engine.Tools{Container: box{h}, Claude: fakeClaude{h}, Repos: []engine.RepoTools{{Git: repo{h}, Agent: agent{box{h}}, Trust: box{h}}}}
+}
+
 // run wykonuje komendę; stdin to odpowiedzi człowieka.
-func (h *host) run(stdin string, args ...string) int {
+func (h *world) run(stdin string, args ...string) int {
 	h.stdout.Reset()
 	h.stderr.Reset()
 	h.env.Stdin, h.env.Stdout, h.env.Stderr = strings.NewReader(stdin), &h.stdout, &h.stderr
 	return Run(h.t.Context(), h.env, args)
 }
 
-func (h *host) want(code int, stdin string, args ...string) {
+func (h *world) want(code int, stdin string, args ...string) {
 	h.t.Helper()
 	if got := h.run(stdin, args...); got != code {
 		h.t.Fatalf("flow %v: kod %d, chcę %d\nstdout: %s\nstderr: %s", args, got, code, &h.stdout, &h.stderr)
 	}
 }
 
-func (h *host) wantPhase(p state.Phase) state.State {
+func (h *world) wantPhase(p state.Phase) state.State {
 	h.t.Helper()
-	st, err := state.Store{Root: h.root}.Task(state.Slug("feat/x")).Load()
+	st, err := state.Store{Root: h.root}.Task(h.slug("feat/x")).Load()
 	if err != nil || st.Phase != p {
 		h.t.Fatalf("faza %s (%v), chcę %s", st.Phase, err, p)
 	}
 	return st
 }
 
-func (h *host) contains(out *bytes.Buffer, want ...string) {
+func (h *world) contains(out *bytes.Buffer, want ...string) {
 	h.t.Helper()
 	for _, w := range want {
 		if !strings.Contains(out.String(), w) {
@@ -98,7 +106,7 @@ func (h *host) contains(out *bytes.Buffer, want ...string) {
 }
 
 // script tworzy program zastępujący edytor lub narzędzie do review.
-func (h *host) script(body string) string {
+func (h *world) script(body string) string {
 	h.t.Helper()
 	path := filepath.Join(h.t.TempDir(), "program")
 	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o700); err != nil {
@@ -107,22 +115,22 @@ func (h *host) script(body string) string {
 	return path
 }
 
-func (h *host) Load(context.Context) (string, error) {
+func (h *world) Load(context.Context) (string, error) {
 	if h.saved == "" {
 		return "", auth.ErrNoSecret
 	}
 	return h.saved, nil
 }
 
-func (h *host) Save(_ context.Context, token string) error {
+func (h *world) Save(_ context.Context, token string) error {
 	h.saved = token
 	return nil
 }
 
-type box struct{ h *host }
+type box struct{ h *world }
 
 func (b box) Up(context.Context) (string, error) { return "box", nil }
-func (b box) RunTests(_ context.Context, _, _ string, out io.Writer) (int, error) {
+func (b box) RunTests(_ context.Context, _, _, _ string, out io.Writer) (int, error) {
 	fmt.Fprintln(out, "testy: ok")
 	return 0, nil
 }
@@ -132,13 +140,21 @@ func (b box) Stop(context.Context) error                             { return ni
 func (b box) Prepare(context.Context, string, string) error          { return nil }
 func (b box) CommitLeftovers(context.Context, string) error          { return nil }
 func (b box) Import(context.Context, string, string) (string, error) { return b.h.head, nil }
-func (b box) Check(context.Context) error                            { return nil }
+func (b box) Check(context.Context, string) error                    { return nil }
+func (b box) Current(context.Context) (string, error)                { return "zaufany", nil }
+func (b box) Dirs() ([]string, error)                                { return []string{"/workspaces/projekt"}, nil }
 func (b box) Preflight(context.Context, string) error                { return nil }
-func (b box) RepoConfig(context.Context) ([]byte, error) {
+func (b box) RepoConfig(context.Context, string) ([]byte, error) {
 	return []byte(`{"test_cmd": "make test"}`), nil
 }
 
-type repo struct{ h *host }
+func (b box) Remove(context.Context) error { return nil }
+
+type agent struct{ box }
+
+func (agent) Remove() error { return nil }
+
+type repo struct{ h *world }
 
 func (r repo) Branch(context.Context) (string, error)                    { return r.h.branch, nil }
 func (r repo) Head(context.Context) (string, error)                      { return r.h.head, nil }
@@ -152,7 +168,16 @@ func (r repo) CommitTree(_ context.Context, c string) (string, error)    { retur
 func (r repo) IsAncestor(_ context.Context, a, c string) (bool, error) {
 	return a == c || a == "c0", nil
 }
-func (r repo) Diff(context.Context, string, string) (engine.Diff, error) { return r.h.diff, nil }
+func (r repo) RemoveWorktree(context.Context) error { return nil }
+func (r repo) CheckMerge(context.Context, string, string, string) error {
+	if r.h.conflict {
+		return engine.ErrMergeConflict
+	}
+	return nil
+}
+func (r repo) Diff(context.Context, string, string, string) (engine.Diff, error) {
+	return r.h.diff, nil
+}
 func (r repo) CountCommits(context.Context, string, string) (int, error) { return 3, nil }
 func (r repo) BehindOrigin(context.Context, string) (bool, error)        { return r.h.behind, nil }
 func (r repo) Merge(context.Context, string, string, string, string) (string, error) {
@@ -163,7 +188,7 @@ func (r repo) Merge(context.Context, string, string, string, string) (string, er
 	return r.h.main, nil
 }
 
-type fakeClaude struct{ h *host }
+type fakeClaude struct{ h *world }
 
 func (c fakeClaude) Plan(ctx context.Context, r engine.PlanRequest) (string, error) {
 	fmt.Fprint(r.Log, c.h.log)

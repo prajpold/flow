@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/prajpold/flow/internal/engine"
@@ -12,31 +13,59 @@ import (
 // Merge tworzy merge commit w base. Bez otwartego base nie dotyka żadnych
 // plików, a gdy base jest otwarty w innym worktree, robi merge tam.
 func (r Repo) Merge(ctx context.Context, base, baseHead, commit, message string) (string, error) {
-	if err := needVersion(ctx, 2, 38); err != nil {
-		return "", err
-	}
-	path, err := r.openIn(ctx, base)
+	other, open, err := r.baseWorktree(ctx, base)
 	if err != nil {
 		return "", err
 	}
-	if path == "" {
+	if !open {
 		return r.mergeTree(ctx, base, baseHead, commit, message)
-	}
-	other, err := Find(ctx, path)
-	if err != nil {
-		return "", err
-	}
-	if other.Common != r.Common {
-		return "", fmt.Errorf("katalog %s nie należy już do tego repozytorium", path)
 	}
 	return other.mergeHere(ctx, base, baseHead, commit, message)
 }
 
-func (r Repo) mergeTree(ctx context.Context, base, baseHead, commit, message string) (string, error) {
+// CheckMerge sprawdza warunki Merge i konflikty, ale niczego nie zmienia.
+func (r Repo) CheckMerge(ctx context.Context, base, baseHead, commit string) error {
+	other, open, err := r.baseWorktree(ctx, base)
+	if err != nil {
+		return err
+	}
+	if open {
+		if err := other.readyForMerge(ctx, base, baseHead); err != nil {
+			return err
+		}
+	}
+	_, err = r.mergedTree(ctx, baseHead, commit)
+	return err
+}
+
+// baseWorktree znajduje katalog, w którym base jest otwarty.
+func (r Repo) baseWorktree(ctx context.Context, base string) (other Repo, open bool, err error) {
+	if err := needVersion(ctx, 2, 38); err != nil {
+		return Repo{}, false, err
+	}
+	path, err := r.openIn(ctx, base)
+	if err != nil || path == "" {
+		return Repo{}, false, err
+	}
+	if other, err = Find(ctx, path); err != nil {
+		return Repo{}, false, err
+	}
+	if other.Common != r.Common {
+		return Repo{}, false, fmt.Errorf("katalog %s nie należy już do tego repozytorium", path)
+	}
+	return other, true, nil
+}
+
+func (r Repo) mergedTree(ctx context.Context, baseHead, commit string) (string, error) {
 	tree, err := r.line(ctx, "merge-tree", "--write-tree", "--no-messages", baseHead, commit)
 	if exitCode(err) == 1 {
 		return "", engine.ErrMergeConflict
 	}
+	return tree, err
+}
+
+func (r Repo) mergeTree(ctx context.Context, base, baseHead, commit, message string) (string, error) {
+	tree, err := r.mergedTree(ctx, baseHead, commit)
 	if err != nil {
 		return "", err
 	}
@@ -49,19 +78,28 @@ func (r Repo) mergeTree(ctx context.Context, base, baseHead, commit, message str
 	return merged, err
 }
 
-// mergeHere robi merge w katalogu, w którym base jest otwarty.
-func (r Repo) mergeHere(ctx context.Context, base, baseHead, commit, message string) (string, error) {
+// readyForMerge sprawdza katalog, w którym base jest otwarty.
+func (r Repo) readyForMerge(ctx context.Context, base, baseHead string) error {
 	clean, err := r.Clean(ctx)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if !clean {
-		return "", &engine.UsageError{Message: fmt.Sprintf("branch %s jest otwarty w %s i ma tam niezacommitowane zmiany", base, r.Root)}
+		return fmt.Errorf("branch %s jest otwarty w %s i ma tam niezacommitowane zmiany", base, r.Root)
 	}
 	if head, err := r.Head(ctx); err != nil {
-		return "", err
+		return err
 	} else if head != baseHead {
-		return "", &engine.UsageError{Message: fmt.Sprintf("branch %s zmienił się po potwierdzeniu, uruchom flow merge ponownie", base)}
+		return fmt.Errorf("branch %s zmienił się po potwierdzeniu, uruchom flow merge ponownie", base)
+	}
+	return nil
+}
+
+// mergeHere robi merge w katalogu, w którym base jest otwarty.
+func (r Repo) mergeHere(ctx context.Context, base, baseHead, commit, message string) (string, error) {
+	err := r.readyForMerge(ctx, base, baseHead)
+	if err != nil {
+		return "", err
 	}
 	// Zaczętego merge nie przerywamy w połowie.
 	ctx = context.WithoutCancel(ctx)
@@ -80,6 +118,20 @@ func (r Repo) mergeHere(ctx context.Context, base, baseHead, commit, message str
 		return "", engine.ErrMergeConflict
 	}
 	return "", err
+}
+
+// RemoveWorktree usuwa ten worktree razem z plikami ignorowanymi. Git odmawia,
+// gdy są w nim inne zmiany. Branch zostaje.
+func (r Repo) RemoveWorktree(ctx context.Context) error {
+	if !r.Linked() {
+		return fmt.Errorf("%s to główny katalog repozytorium, a nie worktree", r.Root)
+	}
+	if _, err := os.Stat(r.GitDir); errors.Is(err, os.ErrNotExist) {
+		return nil // Git już go nie zna
+	}
+	common := Repo{Root: r.Common, GitDir: r.Common, Common: r.Common}
+	_, err := common.run(ctx, "worktree", "remove", "--", r.Root)
+	return err
 }
 
 // openIn zwraca katalog, w którym branch jest otwarty, albo pusty tekst.

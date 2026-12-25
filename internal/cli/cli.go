@@ -20,7 +20,9 @@ import (
 	"github.com/prajpold/flow/internal/config"
 	"github.com/prajpold/flow/internal/engine"
 	"github.com/prajpold/flow/internal/repos"
+	"github.com/prajpold/flow/internal/state"
 	"github.com/prajpold/flow/internal/termtext"
+	"github.com/prajpold/flow/internal/trust"
 )
 
 // Env to wszystko, czego komendy potrzebują od hosta. Testy podstawiają atrapy.
@@ -35,9 +37,10 @@ type Env struct {
 
 	Tokens auth.TokenStore
 	Config func() (config.User, error)
-	// Engine buduje silnik dla repozytorium z katalogu dir. Pusty dir to
-	// bieżący katalog.
+	// Engine buduje silnik zadania z katalogu dir. Pusty dir to bieżący
+	// katalog.
 	Engine func(ctx context.Context, dir string) (*engine.Engine, error)
+	Trust  func(state.Repo) trust.Store
 	Repos  repos.Index
 }
 

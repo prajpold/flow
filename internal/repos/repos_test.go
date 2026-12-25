@@ -16,7 +16,7 @@ import (
 )
 
 // add tworzy katalog z repozytorium i dopisuje go do indeksu.
-func add(t *testing.T, x Index, path string) (Repo, state.Store) {
+func add(t *testing.T, x Index, path string) (Repo, string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Join(path, ".git"), 0o700); err != nil {
 		t.Fatal(err)
@@ -25,19 +25,23 @@ func add(t *testing.T, x Index, path string) (Repo, state.Store) {
 	if err := x.Add(t.Context(), r); err != nil {
 		t.Fatal(err)
 	}
-	return r, state.Store{Root: filepath.Join(x.Root, r.ID)}
+	return r, path
 }
 
-func save(t *testing.T, s state.Store, branch, folder string, change func(*state.State)) {
+// save zapisuje zadanie w repozytorium r; folder to jego worktree.
+func save(t *testing.T, x Index, r Repo, branch, folder string, change func(*state.State)) state.Task {
 	t.Helper()
-	st := state.State{SchemaVersion: state.SchemaVersion, Branch: branch, Phase: state.PlanReview,
-		Devcontainer: state.Devcontainer{WorkspaceFolder: folder}}
+	slug := state.Slug(r.ID, branch)
+	st := state.State{SchemaVersion: state.SchemaVersion, Branch: branch, Slug: slug, Phase: state.PlanReview,
+		Repos: []state.Repo{{ID: r.ID, Name: r.Name, Main: true, Worktree: folder, CommonDir: filepath.Join(r.Path, ".git")}}}
 	if change != nil {
 		change(&st)
 	}
-	if err := s.Task(state.Slug(branch)).Save(st); err != nil {
+	task := state.Store{Root: x.Root}.Task(slug)
+	if err := task.Save(st); err != nil {
 		t.Fatal(err)
 	}
+	return task
 }
 
 func collect(t *testing.T, x Index) Overview {
@@ -55,14 +59,17 @@ func TestCollect(t *testing.T) {
 	if all := collect(t, x); len(all.Repos) != 0 {
 		t.Fatal(all)
 	}
-	a, storeA := add(t, x, filepath.Join(dir, "praca", "api"))
-	b, storeB := add(t, x, filepath.Join(dir, "dom", "api"))
-	_, storeC := add(t, x, filepath.Join(dir, "inne"))
-	save(t, storeA, "feat/a", a.Path, nil)
-	save(t, storeB, "feat/b", b.Path, nil)
-	save(t, storeB, "stare", b.Path, func(st *state.State) { st.Phase = state.Idle })
-	save(t, storeC, "dobre", filepath.Join(dir, "inne"), nil)
-	bad := storeC.Task("zepsute")
+	a, _ := add(t, x, filepath.Join(dir, "praca", "api"))
+	b, _ := add(t, x, filepath.Join(dir, "dom", "api"))
+	c, _ := add(t, x, filepath.Join(dir, "inne"))
+	save(t, x, a, "feat/a", a.Path, nil)
+	taskB := save(t, x, b, "feat/b", b.Path, nil)
+	save(t, x, b, "stare", b.Path, func(st *state.State) { st.Phase = state.Idle })
+	save(t, x, c, "dobre", c.Path, nil)
+	// Zadanie z repozytorium spoza indeksu też widać.
+	unknown := Of(gitx.Repo{Common: filepath.Join(dir, "nieznane", ".git")})
+	save(t, x, unknown, "feat/n", unknown.Path, nil)
+	bad := state.Store{Root: x.Root}.Task("zepsute")
 	if err := bad.Write(state.StateFile, []byte("{")); err != nil {
 		t.Fatal(err)
 	}
@@ -73,33 +80,33 @@ func TestCollect(t *testing.T) {
 	for _, r := range all.Repos {
 		labels = append(labels, r.Label)
 	}
-	if !slices.Equal(labels, []string{"praca/api", "dom/api", "inne"}) {
+	if !slices.Equal(labels, []string{"praca/api", "dom/api", "inne", "nieznane"}) {
 		t.Fatal(labels)
 	}
-	first, gone, broken := all.Repos[0], all.Repos[1], all.Repos[2]
+	first, gone := all.Repos[0], all.Repos[1]
 	if !first.Available || len(first.Tasks) != 1 || first.Tasks[0].WorkspaceMissing || first.Tasks[0].Allowed[0] != state.ActApprove {
 		t.Fatalf("%+v", first)
 	}
 	if gone.Available || len(gone.Tasks) != 1 || !gone.Tasks[0].WorkspaceMissing {
 		t.Fatalf("%+v", gone)
 	}
-	if len(broken.Errors) != 1 || !strings.Contains(broken.Errors[0], bad.Path(state.StateFile)) || len(broken.Tasks) != 1 {
-		t.Fatalf("%+v", broken)
+	if len(all.Errors) != 1 || !strings.Contains(all.Errors[0], bad.Path(state.StateFile)) || len(all.Repos[2].Tasks) != 1 || len(all.Repos[3].Tasks) != 1 {
+		t.Fatalf("%+v", all)
 	}
-	if _, err := storeB.Task(state.Slug("feat/b")).Load(); err != nil {
+	if _, err := taskB.Load(); err != nil {
 		t.Fatal("stan zniknął:", err)
 	}
 }
 
 func TestRunningBelongsToOneTask(t *testing.T) {
 	x := Index{Root: t.TempDir()}
-	r, store := add(t, x, filepath.Join(t.TempDir(), "p"))
+	r, _ := add(t, x, filepath.Join(t.TempDir(), "p"))
 	run := func(pid int) func(*state.State) {
 		return func(st *state.State) { st.Phase, st.Run = state.Implement, state.Run{Active: true, PID: pid} }
 	}
-	save(t, store, "moje", r.Path, run(os.Getpid()))
-	save(t, store, "martwe", r.Path, run(1))
-	lock, err := store.Lock(state.WorkspaceID(r.Path))
+	mine := save(t, x, r, "moje", r.Path, run(os.Getpid()))
+	save(t, x, r, "martwe", r.Path, run(1))
+	lock, err := state.Store{Root: x.Root}.Lock(filepath.Base(mine.Dir))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,8 +122,8 @@ func TestSharedLimit(t *testing.T) {
 	x := Index{Root: t.TempDir()}
 	now := time.Now().Round(0)
 	for i, after := range []time.Duration{-time.Hour, 2 * time.Hour, time.Hour} {
-		r, store := add(t, x, filepath.Join(t.TempDir(), fmt.Sprint("r", i)))
-		save(t, store, "b", r.Path, func(st *state.State) {
+		r, _ := add(t, x, filepath.Join(t.TempDir(), fmt.Sprint("r", i)))
+		save(t, x, r, "b", r.Path, func(st *state.State) {
 			st.Phase, st.Blocked = state.Blocked, &state.Block{Reason: state.UsageLimit, RetryAfter: now.Add(after)}
 		})
 	}

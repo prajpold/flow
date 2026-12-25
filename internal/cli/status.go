@@ -86,16 +86,16 @@ func describeAll(all repos.Overview) string {
 		if !r.Available {
 			line("  Niedostępne: katalog repozytorium zniknął. Stan zadań został.")
 		}
-		for _, err := range r.Errors {
-			line("  Błąd: %s", err)
-		}
-		if len(r.Tasks) == 0 && len(r.Errors) == 0 {
+		if len(r.Tasks) == 0 {
 			line("  Brak zadań.")
 		}
 		for _, t := range r.Tasks {
 			line("  %s %s", t.State.Label(), t.State.Branch)
-			if folder := t.State.Devcontainer.WorkspaceFolder; folder != r.Path {
+			if folder := t.State.Main().Worktree; folder != r.Path {
 				line("    Katalog: %s", folder)
+			}
+			if len(t.State.Repos) > 1 {
+				line("    Repozytoria: %s", repoNames(t.State))
 			}
 			switch {
 			case !r.Available:
@@ -112,7 +112,18 @@ func describeAll(all repos.Overview) string {
 			}
 		}
 	}
+	for _, err := range all.Errors {
+		line("\nBłąd: %s", err)
+	}
 	return b.String()
+}
+
+func repoNames(st state.State) string {
+	var out []string
+	for _, r := range st.Repos {
+		out = append(out, r.Name)
+	}
+	return strings.Join(out, ", ")
 }
 
 func localTime(t time.Time) string { return t.Local().Format("2006-01-02 15:04") }
@@ -159,8 +170,16 @@ func describe(st state.State, running bool) string {
 			line("Spróbuj ponownie po: %s", localTime(t))
 		}
 	}
-	if st.MergeCommit != "" {
-		line("Połączone: %s", short(st.MergeCommit))
+	for _, r := range st.Repos {
+		switch {
+		case len(st.Repos) == 1 && r.MergeCommit != "":
+			line("Połączone: %s", short(r.MergeCommit))
+		case len(st.Repos) == 1:
+		case r.MergeCommit != "":
+			line("%s: %s, połączone %s", r.Name, r.Worktree, short(r.MergeCommit))
+		default:
+			line("%s: %s", r.Name, r.Worktree)
+		}
 	}
 	switch {
 	case running:

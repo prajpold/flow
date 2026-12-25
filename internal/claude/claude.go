@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/prajpold/flow/internal/auth"
@@ -109,12 +111,25 @@ func (c *Claude) run(ctx context.Context, call engine.Call, prompt string, args 
 	if secret == "" || strings.ContainsAny(secret, "\r\n\x00") {
 		return nil, authFailure(errors.New("token Claude'a ma zły format, uruchom ponownie: flow login"))
 	}
-	script, err := launcher(c.Auth.Env())
+	env := c.Auth.Env()
+	argv := slices.Clone(c.ExtraArgs)
+	if len(call.Repos) > 1 {
+		// Bez tej zmiennej Claude nie czyta CLAUDE.md dodatkowych katalogów.
+		env.Set = maps.Clone(env.Set)
+		if env.Set == nil {
+			env.Set = map[string]string{}
+		}
+		env.Set["CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD"] = "1"
+		for _, r := range call.Repos[1:] {
+			argv = append(argv, "--add-dir", r.Dir)
+		}
+	}
+	script, err := launcher(env)
 	if err != nil {
 		return nil, err
 	}
 	// Opcje flow są na końcu, więc wygrywają z opcjami użytkownika.
-	argv := append(append(append([]string{}, c.ExtraArgs...), commonArgs...), args...)
+	argv = append(append(argv, commonArgs...), args...)
 
 	runCtx, abort := context.WithCancelCause(ctx)
 	defer abort(nil)

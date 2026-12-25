@@ -7,8 +7,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,38 +29,58 @@ import (
 // minClaude: starsze wersje nie mają opcji, z których korzysta flow.
 var minClaude = [3]int{2, 1, 259}
 
-// linkedGit to miejsce repozytorium agenta, gdy .git w workspace jest plikiem.
+// linkedGit to katalog na repozytoria agenta tam, gdzie .git w workspace jest
+// plikiem.
 const linkedGit = "/flow-git"
+
+// Etykiety, po których flow poznaje własny kontener i jego konfigurację.
+const (
+	taskLabel   = "flow.task"
+	configLabel = "flow.config"
+)
 
 // checkFile z losową treścią dowodzi, że w kontenerze widać repozytorium
 // agenta, a nie prawdziwe .git.
 const checkFile = "flow-check"
 
-type Container struct {
-	Repo  gitx.Repo
-	Trust trust.Store
-	// StateDir to katalog stanu repozytorium na hoście.
+// Repo to worktree jednego repozytorium zadania.
+type Repo struct {
+	Git gitx.Repo
+	// Name to nazwa katalogu w kontenerze, obok głównego repozytorium.
+	Name string
+	// StateDir to katalog danych repozytorium w stanie flow.
 	StateDir string
+}
+
+func (r Repo) id() string       { return state.WorkspaceID(r.Git.Root) }
+func (r Repo) agentGit() string { return filepath.Join(r.StateDir, "agent-git", r.id()) }
+func (r Repo) gitFile() string  { return r.agentGit() + ".gitfile" }
+
+// boxGit to katalog repozytorium agenta w kontenerze, gdy .git jest plikiem.
+func (r Repo) boxGit() string { return linkedGit + "/" + r.id() }
+
+type Container struct {
+	Task string // slug zadania
+	// Repos: pierwsze jest główne i daje konfigurację kontenera.
+	Repos []Repo
+	// Trust i Hash wskazują zatwierdzoną konfigurację głównego repozytorium.
+	Trust trust.Store
+	Hash  string
 	// Private to katalogi flow, których kontener nie może zobaczyć.
 	Private     []string
 	Home        string
 	AllowUnsafe bool
+	Log         io.Writer // postęp devcontainer up; nil oznacza ciszę
 
-	log io.Writer // postęp devcontainer up; nil oznacza ciszę
 	// verified to kontener sprawdzony w tym procesie razem z konfiguracją.
 	verified, verifiedConfig string
 }
 
-// SetLog ustawia miejsce na postęp budowania kontenera.
-func (c *Container) SetLog(w io.Writer) { c.log = w }
-
-func (c *Container) id() string { return state.WorkspaceID(c.Repo.Root) }
-
-func (c *Container) agentGit() string { return filepath.Join(c.StateDir, "agent-git", c.id()) }
-func (c *Container) gitFile() string  { return c.agentGit() + ".gitfile" }
+func (c *Container) main() Repo   { return c.Repos[0] }
+func (c *Container) root() string { return c.main().Git.Root }
 
 func (c *Container) runDir() state.Task {
-	return state.Task{Dir: filepath.Join(c.StateDir, "devcontainer", c.id())}
+	return state.Task{Dir: filepath.Join(c.main().StateDir, "devcontainer", c.main().id())}
 }
 
 const (
@@ -90,19 +108,10 @@ func (c *Container) Up(ctx context.Context) (string, error) {
 			return "", fmt.Errorf("nie ma programu %s w PATH%s", tool, hint)
 		}
 	}
-	files, err := c.Trust.Approved()
+	cfg, hash, err := c.override()
 	if err != nil {
 		return "", err
 	}
-	if files == nil {
-		return "", engine.ErrUntrusted
-	}
-	cfg, err := c.override(files)
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(cfg)
-	hash := hex.EncodeToString(sum[:])
 	if c.verified != "" && c.verifiedConfig == hash {
 		if info, err := c.inspect(ctx, c.verified); err == nil && len(info) == 1 && info[0].State.Running {
 			return c.verified, nil
@@ -112,15 +121,18 @@ func (c *Container) Up(ctx context.Context) (string, error) {
 	if err := c.runDir().Write(overrideFile, cfg); err != nil {
 		return "", err
 	}
-	nonce, err := c.agentDir()
-	if err != nil {
-		return "", fmt.Errorf("katalog repozytorium agenta: %w", err)
+	nonces := make([]string, len(c.Repos))
+	for i, r := range c.Repos {
+		if nonces[i], err = r.agentDir(); err != nil {
+			return "", fmt.Errorf("katalog repozytorium agenta: %w", err)
+		}
 	}
-	res, err := c.start(ctx)
+	recreate, err := c.outdated(ctx, hash)
 	if err != nil {
 		return "", err
 	}
-	if err := c.sameConfig(res.ContainerID, hash); err != nil {
+	res, err := c.start(ctx, recreate)
+	if err != nil {
 		return "", err
 	}
 	if err := c.safe(ctx, res); err != nil {
@@ -129,7 +141,7 @@ func (c *Container) Up(ctx context.Context) (string, error) {
 		}
 		return "", err
 	}
-	if err := c.verify(ctx, nonce); err != nil {
+	if err := c.verify(ctx, res, nonces); err != nil {
 		return "", fmt.Errorf("%w\nJeśli kontener powstał poza flow, usuń go i uruchom flow up: docker rm -f %.12s", err, res.ContainerID)
 	}
 	data, err := json.Marshal(created{ID: res.ContainerID, Config: hash})
@@ -143,28 +155,61 @@ func (c *Container) Up(ctx context.Context) (string, error) {
 	return res.ContainerID, nil
 }
 
-// sameConfig: devcontainer up podnosi istniejący kontener ze starą
-// konfiguracją, więc zmiana po flow trust by nie zadziałała.
-func (c *Container) sameConfig(id, hash string) error {
+// outdated mówi, że istniejący kontener trzeba utworzyć od nowa, bo powstał
+// z innej konfiguracji: devcontainer up podniósłby go bez zmian. Robi to tylko
+// z kontenerem, który flow utworzył dla tego zadania. Commity agenta tego nie
+// odczuwają, bo ich repozytorium leży na hoście.
+func (c *Container) outdated(ctx context.Context, hash string) (bool, error) {
+	ids, err := c.find(ctx, "--all")
+	if err != nil || len(ids) == 0 {
+		return false, err
+	}
+	boxes, err := c.inspect(ctx, ids...)
+	if err != nil {
+		return false, err
+	}
+	old, err := c.created()
+	if err != nil {
+		return false, err
+	}
+	recreate := false
+	for _, box := range boxes {
+		// Compose nie przyjmuje etykiet, więc zostaje zapisany numer.
+		compose := box.Config.Labels["com.docker.compose.project"] != "" && old.ID == box.ID
+		switch {
+		case c.owns(box):
+			recreate = recreate || box.Config.Labels[configLabel] != hash
+		case compose && old.Config == hash:
+		case compose:
+			return false, fmt.Errorf("kontener powstał ze starszej konfiguracji; usuń go i uruchom flow up: docker rm -f %.12s", box.ID)
+		default:
+			return false, fmt.Errorf("dla katalogu %s istnieje kontener utworzony poza tym zadaniem flow, na przykład przez edytor; jeśli jest zbędny, usuń go i uruchom flow up: docker rm -f %.12s", c.root(), box.ID)
+		}
+	}
+	return recreate, nil
+}
+
+// owns: kontener ma etykietę, którą flow nadał mu dla tego zadania.
+func (c *Container) owns(box containerInfo) bool {
+	return c.Task != "" && box.Config.Labels[taskLabel] == c.Task
+}
+
+func (c *Container) created() (old created, err error) {
 	text, err := c.runDir().Read(createdFile)
 	if err != nil || text == "" {
-		return err
+		return old, err
 	}
-	var old created
 	if err := json.Unmarshal([]byte(text), &old); err != nil {
-		return fmt.Errorf("uszkodzony plik %s: %w", c.runDir().Path(createdFile), err)
+		return old, fmt.Errorf("uszkodzony plik %s: %w", c.runDir().Path(createdFile), err)
 	}
-	if old.ID == id && old.Config != hash {
-		return fmt.Errorf("kontener powstał ze starszej konfiguracji; usuń go i uruchom flow up: docker rm -f %.12s", id)
-	}
-	return nil
+	return old, nil
 }
 
 // agentDir tworzy brakujący katalog z pustym repozytorium i zapisuje w nim
 // losową wartość. Git nie działa tu na hoście, a os.Root nie pozwala wyjść
 // z katalogu dowiązaniem podłożonym przez agenta.
-func (c *Container) agentDir() (nonce string, err error) {
-	dir := c.agentGit()
+func (r Repo) agentDir() (nonce string, err error) {
+	dir := r.agentGit()
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return "", err
 	}
@@ -202,10 +247,10 @@ func (c *Container) agentDir() (nonce string, err error) {
 	if err := writeNew(root, checkFile, nonce+"\n"); err != nil {
 		return "", err
 	}
-	if c.Repo.Linked() {
+	if r.Git.Linked() {
 		// Treść jest stała, a plik montowany tylko do odczytu.
-		if _, err := os.Stat(c.gitFile()); errors.Is(err, fs.ErrNotExist) {
-			err = os.WriteFile(c.gitFile(), []byte("gitdir: "+linkedGit+"\n"), 0o644)
+		if _, err := os.Stat(r.gitFile()); errors.Is(err, fs.ErrNotExist) {
+			err = os.WriteFile(r.gitFile(), []byte("gitdir: "+r.boxGit()+"\n"), 0o644)
 			if err != nil {
 				return "", err
 			}
@@ -231,14 +276,18 @@ type upResult struct {
 	Description     string `json:"description"`
 }
 
-func (c *Container) start(ctx context.Context) (upResult, error) {
+func (c *Container) start(ctx context.Context, recreate bool) (upResult, error) {
 	var out bytes.Buffer
 	errOut := &tail{max: 2 << 10}
 	log := io.Writer(errOut)
-	if c.log != nil {
-		log = io.MultiWriter(errOut, c.log)
+	if c.Log != nil {
+		log = io.MultiWriter(errOut, c.Log)
 	}
-	runErr := c.command(ctx, "devcontainer", c.args("up")...).run(nil, &out, log)
+	args := c.args("up")
+	if recreate {
+		args = append(args, "--remove-existing-container")
+	}
+	runErr := c.command(ctx, "devcontainer", args...).run(nil, &out, log)
 	if ctx.Err() != nil {
 		return upResult{}, ctx.Err()
 	}
@@ -255,13 +304,18 @@ func (c *Container) start(ctx context.Context) (upResult, error) {
 }
 
 func (c *Container) args(sub string) []string {
-	return []string{sub, "--workspace-folder", c.Repo.Root, "--override-config", c.runDir().Path(overrideFile)}
+	return []string{sub, "--workspace-folder", c.root(), "--override-config", c.runDir().Path(overrideFile)}
 }
 
-const checkScript = shellHelpers + `
+const checkScript = `
 [ "$(id -u)" != 0 ] || fail "użytkownik w kontenerze to root, ustaw remoteUser w devcontainer.json"
 for t in git setsid kill; do command -v "$t" >/dev/null || fail "w kontenerze nie ma programu $t"; done
 setsid -w true 2>/dev/null || fail "setsid w kontenerze nie zna opcji -w, zainstaluj util-linux"
+command -v claude >/dev/null || fail "w kontenerze nie ma Claude Code, dodaj feature ghcr.io/anthropics/devcontainer-features/claude-code"
+claude --version </dev/null || fail "claude --version w kontenerze nie działa"
+`
+
+const checkRepoScript = `
 if [ "$linked" = 1 ]; then
 	[ -f .git ] && [ "$(cat .git)" = "gitdir: $gd" ] || fail "w miejscu .git nie ma repozytorium agenta"
 fi
@@ -273,16 +327,36 @@ if ! g status --porcelain >/dev/null 2>&1; then
 	GIT_DIR=$gd g config --unset core.worktree || true
 	err=$(g status --porcelain 2>&1 >/dev/null) || fail "git status w kontenerze nie działa: $err"
 fi
-command -v claude >/dev/null || fail "w kontenerze nie ma Claude Code, dodaj feature ghcr.io/anthropics/devcontainer-features/claude-code"
-claude --version </dev/null || fail "claude --version w kontenerze nie działa"
 `
 
-func (c *Container) verify(ctx context.Context, nonce string) error {
+// verify sprawdza programy w kontenerze i osobno każde repozytorium.
+func (c *Container) verify(ctx context.Context, res upResult, nonces []string) error {
+	if len(c.Repos) > 1 {
+		// Pozostałe repozytoria są obok miejsca policzonego przed startem.
+		dirs, err := c.Dirs()
+		if err != nil {
+			return err
+		}
+		if res.WorkspaceFolder != dirs[0] {
+			return fmt.Errorf("projekt jest w kontenerze w %s, a nie w %s; ustaw workspaceFolder w devcontainer.json", res.WorkspaceFolder, dirs[0])
+		}
+	}
 	var out bytes.Buffer
-	if err := c.script(ctx, nil, &out, checkScript, nonce); err != nil {
+	if err := c.script(ctx, 0, nil, &out, checkScript); err != nil {
 		return err
 	}
-	return checkClaude(out.String())
+	if err := checkClaude(out.String()); err != nil {
+		return err
+	}
+	for i, nonce := range nonces {
+		if err := c.script(ctx, i, nil, io.Discard, checkRepoScript, nonce); err != nil {
+			if len(nonces) > 1 {
+				return fmt.Errorf("%s: %w", c.Repos[i].Name, err)
+			}
+			return err
+		}
+	}
+	return nil
 }
 
 func checkClaude(version string) error {
@@ -331,7 +405,7 @@ func (c *Container) Exec(ctx context.Context, runID, script string, args []strin
 	// Kod wyjścia devcontainer exec nie rozróżnia nieudanej komendy od
 	// kontenera, który zniknął, więc prawdziwy kod jest w pliku.
 	var text bytes.Buffer
-	err := c.script(ctx, nil, &text, `f=/tmp/flow-$1; cat "$f.exit" && rm -f "$f.exit" "$f.pid"`, runID)
+	err := c.script(ctx, 0, nil, &text, `f=/tmp/flow-$1; cat "$f.exit" && rm -f "$f.exit" "$f.pid"`, runID)
 	if err != nil {
 		if ctx.Err() != nil {
 			return 0, ctx.Err()
@@ -348,16 +422,16 @@ func (c *Container) Exec(ctx context.Context, runID, script string, args []strin
 	return code, nil
 }
 
-func (c *Container) RunTests(ctx context.Context, runID, cmd string, out io.Writer) (int, error) {
+func (c *Container) RunTests(ctx context.Context, runID, dir, cmd string, out io.Writer) (int, error) {
 	errOut := &tail{max: 2 << 10}
-	code, err := c.Exec(ctx, runID, `exec sh -c "$1" </dev/null 2>&1`, []string{cmd}, nil, out, errOut)
+	code, err := c.Exec(ctx, runID, `cd "$2" && exec sh -c "$1" </dev/null 2>&1`, []string{cmd, dir}, nil, out, errOut)
 	if errors.Is(err, engine.ErrContainer) && errOut.String() != "" {
 		err = fmt.Errorf("%w: %s", err, errOut)
 	}
 	return code, err
 }
 
-const groupScript = shellHelpers + `
+const groupScript = `
 f=/tmp/flow-$1
 # Najpierw zakaz startu, potem sprawdzenie, czy już wystartowało.
 [ -e "$f.pid" ] || : >"$f.cancel"
@@ -392,7 +466,7 @@ func (c *Container) group(ctx context.Context, runID, sig string) (string, error
 		return "", err
 	}
 	var out bytes.Buffer
-	if err := c.script(ctx, nil, &out, groupScript, runID, sig); err != nil {
+	if err := c.script(ctx, 0, nil, &out, groupScript, runID, sig); err != nil {
 		return "", err
 	}
 	text := strings.TrimSpace(out.String())
@@ -421,10 +495,48 @@ func (c *Container) Stop(ctx context.Context) error {
 	return c.docker(ctx, io.Discard, append([]string{"stop"}, ids...)...)
 }
 
+// Remove usuwa kontener tego worktree razem z jego danymi w stanie flow.
+// Kontener spoza zadania zostawia.
+func (c *Container) Remove(ctx context.Context) error {
+	ids, err := c.find(ctx, "--all")
+	if err != nil {
+		return err
+	}
+	if len(ids) > 0 {
+		boxes, err := c.inspect(ctx, ids...)
+		if err != nil {
+			return err
+		}
+		old, err := c.created()
+		if err != nil {
+			return err
+		}
+		for _, box := range boxes {
+			if !c.owns(box) && box.ID != old.ID {
+				continue
+			}
+			if err := c.docker(ctx, io.Discard, "rm", "--force", box.ID); err != nil {
+				return err
+			}
+		}
+	}
+	c.verified = ""
+	return os.RemoveAll(c.runDir().Dir)
+}
+
+// Remove usuwa repozytorium agenta. Wołać po usunięciu kontenera.
+func (r AgentRepo) Remove() error {
+	repo := r.Box.Repos[r.I]
+	return errors.Join(os.RemoveAll(repo.agentGit()), os.RemoveAll(repo.gitFile()))
+}
+
 // running szuka działających kontenerów po etykiecie z devcontainer CLI.
-func (c *Container) running(ctx context.Context) ([]string, error) {
+func (c *Container) running(ctx context.Context) ([]string, error) { return c.find(ctx) }
+
+func (c *Container) find(ctx context.Context, args ...string) ([]string, error) {
 	var out bytes.Buffer
-	err := c.docker(ctx, &out, "ps", "--quiet", "--no-trunc", "--filter", "label=devcontainer.local_folder="+c.Repo.Root)
+	args = append([]string{"ps", "--quiet", "--no-trunc", "--filter", "label=devcontainer.local_folder=" + c.root()}, args...)
+	err := c.docker(ctx, &out, args...)
 	return strings.Fields(out.String()), err
 }
 
@@ -471,18 +583,37 @@ func (p proc) run(in io.Reader, out, errOut io.Writer) error {
 // oznacza problem z kontenerem.
 const refused = 97
 
-// shellHelpers: fail kończy skrypt z powodem, g to git bez hooków, a gd to
-// katalog repozytorium agenta.
+// shellHelpers: fail kończy skrypt z powodem, a g to git bez hooków.
 const shellHelpers = `
 fail() { printf 'flow: %s\n' "$1" >&2; exit 97; }
 g() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c commit.gpgsign=false "$@"; }
-if [ -d .git ]; then linked=0 gd=$PWD/.git; else linked=1 gd=` + linkedGit + `; fi
 `
 
-// script uruchamia skrypt sh w katalogu projektu w kontenerze.
-func (c *Container) script(ctx context.Context, in io.Reader, out io.Writer, script string, args ...string) error {
+// inRepo to początek skryptu, który działa w repozytorium i. Katalog jego
+// repozytorium agenta jest w $gd.
+func (c *Container) inRepo(i int) (string, error) {
+	enter := ""
+	if i > 0 {
+		dirs, err := c.Dirs()
+		if err != nil {
+			return "", err
+		}
+		enter = "cd " + quote(dirs[i]) + " || fail 'w kontenerze nie ma katalogu projektu'\n"
+	}
+	return shellHelpers + enter +
+		"if [ -d .git ]; then linked=0 gd=$PWD/.git; else linked=1 gd=" + c.Repos[i].boxGit() + "; fi\n", nil
+}
+
+func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// script uruchamia skrypt sh w katalogu repozytorium i w kontenerze.
+func (c *Container) script(ctx context.Context, i int, in io.Reader, out io.Writer, script string, args ...string) error {
+	head, err := c.inRepo(i)
+	if err != nil {
+		return err
+	}
 	errOut := &tail{max: 8 << 10}
-	err := c.sh(ctx, in, out, errOut, script, args...)
+	err = c.sh(ctx, in, out, errOut, head+script, args...)
 	if err == nil {
 		return nil
 	}

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -41,8 +42,10 @@ const boxID = "0123456789abcdef0123456789abcdef"
 
 func boxPath(name string) string { return filepath.Join(os.Getenv("FAKE_BOX"), name) }
 
-func isRunning() bool {
-	_, err := os.Stat(boxPath("running"))
+func isRunning() bool { return exists("running") }
+
+func exists(name string) bool {
+	_, err := os.Stat(boxPath(name))
 	return err == nil
 }
 
@@ -65,26 +68,35 @@ func fakeDocker(args []string) int {
 	fmt.Fprintln(f, strings.Join(args, " "))
 	switch args[0] {
 	case "ps":
-		if isRunning() {
+		if isRunning() || slices.Contains(args, "--all") && exists("labels") {
 			fmt.Println(boxID)
 		}
 	case "inspect":
+		labels, _ := os.ReadFile(boxPath("labels"))
+		if len(labels) == 0 {
+			labels = []byte("{}")
+		}
 		data, err := os.ReadFile(boxPath("inspect.json"))
-		if err != nil {
-			data = fmt.Appendf(nil, `[{"Id":%q,"State":{"Running":%v}}]`, boxID, isRunning())
+		if err != nil || !isRunning() {
+			data = fmt.Appendf(nil, `[{"Id":%q,"State":{"Running":%v},"Config":{"Labels":%s}}]`, boxID, isRunning(), labels)
 		}
 		os.Stdout.Write(data)
 	case "stop":
 		os.Remove(boxPath("running"))
+	case "rm":
+		os.Remove(boxPath("running"))
+		os.Remove(boxPath("labels"))
 	}
 	return 0
 }
 
 func fakeDevcontainer(args []string) int {
 	sub, override, rest := args[0], args[4], args[5:]
-	ws := boxPath("ws")
+	folder := "/workspaces/" + filepath.Base(args[2])
+	ws := boxPath(folder)
 	inBox := func(s string) string {
-		s = strings.ReplaceAll(s, workspaceVar, ws)
+		s = strings.ReplaceAll(s, workspaceVar, folder)
+		s = strings.ReplaceAll(s, "/workspaces/", boxPath("workspaces")+"/")
 		s = strings.ReplaceAll(s, linkedGit, boxPath("flow-git"))
 		return strings.ReplaceAll(s, "/tmp/flow-", boxPath("tmp/flow-"))
 	}
@@ -97,7 +109,7 @@ func fakeDevcontainer(args []string) int {
 			return 1
 		}
 		data, _ := os.ReadFile(override)
-		var cfg struct{ Mounts []string }
+		var cfg struct{ Mounts, RunArgs []string }
 		if err := json.Unmarshal(data, &cfg); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
@@ -109,6 +121,7 @@ func fakeDevcontainer(args []string) int {
 			}
 			target := inBox(strings.Split(strings.Split(m, "target=")[1], ",")[0])
 			os.Remove(target)
+			os.MkdirAll(filepath.Dir(target), 0o700)
 			if strings.HasSuffix(m, "readonly") {
 				text, _ := os.ReadFile(src)
 				os.WriteFile(target, []byte(inBox(string(text))), 0o400)
@@ -117,8 +130,20 @@ func fakeDevcontainer(args []string) int {
 				return 1
 			}
 		}
+		// Istniejący kontener zachowuje swoje etykiety.
+		if !exists("labels") || slices.Contains(rest, "--remove-existing-container") {
+			labels := map[string]string{}
+			for i, a := range cfg.RunArgs {
+				if a == "--label" {
+					k, v, _ := strings.Cut(cfg.RunArgs[i+1], "=")
+					labels[k] = v
+				}
+			}
+			data, _ := json.Marshal(labels)
+			os.WriteFile(boxPath("labels"), data, 0o600)
+		}
 		os.WriteFile(boxPath("running"), nil, 0o600)
-		fmt.Printf("log na stdout\n{\"outcome\":\"success\",\"containerId\":%q,\"remoteWorkspaceFolder\":%q}\n", boxID, "/workspaces/p")
+		fmt.Printf("log na stdout\n{\"outcome\":\"success\",\"containerId\":%q,\"remoteWorkspaceFolder\":%q}\n", boxID, folder)
 		return 0
 	}
 	if !isRunning() {
@@ -144,7 +169,7 @@ type lab struct {
 
 const branch = "feat/x"
 
-func newLab(t *testing.T, linked bool) *lab {
+func newLab(t *testing.T, linked bool, others ...string) *lab {
 	t.Helper()
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -158,9 +183,7 @@ func newLab(t *testing.T, linked bool) *lab {
 	write(t, home, ".config/git/ignore", ".DS_Store\n")
 
 	l := &lab{t: t, box: filepath.Join(home, "box")}
-	l.ws = filepath.Join(l.box, "ws")
-	os.MkdirAll(l.ws, 0o700)
-	os.Mkdir(filepath.Join(l.box, "tmp"), 0o700)
+	os.MkdirAll(filepath.Join(l.box, "tmp"), 0o700)
 	bin := filepath.Join(home, "bin")
 	os.Mkdir(bin, 0o700)
 	self, _ := os.Executable()
@@ -189,17 +212,32 @@ func newLab(t *testing.T, linked bool) *lab {
 	} else {
 		git(t, main, "switch", "-q", "-c", branch)
 	}
-	repo, err := gitx.Find(t.Context(), root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stateDir := filepath.Join(home, ".local", "state", "flow", "repo")
+	stateDir := filepath.Join(home, ".local", "state", "flow", "repos")
 	l.c = &Container{
-		Repo: repo, StateDir: stateDir, Home: home,
-		Trust:   trust.Store{Dir: filepath.Join(stateDir, "trust"), Workspace: root},
+		Task: "zadanie", Home: home,
+		Trust:   trust.Store{Dir: filepath.Join(stateDir, "projekt", "trust"), Workspace: root},
 		Private: []string{filepath.Join(home, ".local/state/flow"), filepath.Join(home, ".config/flow")},
 	}
-	l.r = AgentRepo{l.c}
+	add := func(name, root string) {
+		repo, err := gitx.Find(t.Context(), root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.c.Repos = append(l.c.Repos, Repo{Git: repo, Name: name, StateDir: filepath.Join(stateDir, name)})
+	}
+	add("projekt", root)
+	for _, name := range others {
+		main, root := filepath.Join(home, "glowne", name), filepath.Join(home, name)
+		os.MkdirAll(main, 0o700)
+		git(t, main, "init", "-q", "-b", "main")
+		write(t, main, "plik", name+"\n")
+		git(t, main, "add", ".")
+		git(t, main, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "start")
+		git(t, main, "worktree", "add", "-q", "-b", branch, root)
+		add(name, root)
+	}
+	l.ws = l.dir(0)
+	l.r = AgentRepo{Box: l.c}
 	l.approve()
 	l.sync()
 	return l
@@ -235,22 +273,37 @@ func must(t *testing.T, err error) {
 // config zmienia i zatwierdza devcontainer.json.
 func (l *lab) config(text string) {
 	l.t.Helper()
-	write(l.t, l.c.Repo.Root, ".devcontainer/devcontainer.json", text)
+	write(l.t, l.c.root(), ".devcontainer/devcontainer.json", text)
 	l.approve()
 }
 
 func (l *lab) approve() {
 	l.t.Helper()
-	files, err := l.c.Trust.Current()
+	files, err := l.c.Trust.Files()
 	must(l.t, err)
-	must(l.t, l.c.Trust.Approve(files))
+	l.c.Hash, err = l.c.Trust.Approve(files)
+	must(l.t, err)
 }
 
 // sync kopiuje pliki hosta do kontenera, bo bez montowania ich nie dzielą.
-func (l *lab) sync() { l.copy(l.c.Repo.Root, l.ws) }
+func (l *lab) sync() {
+	for i, r := range l.c.Repos {
+		os.MkdirAll(l.dir(i), 0o700)
+		l.copy(r.Git.Root, l.dir(i))
+	}
+}
+
+// dir to katalog repozytorium i w udawanym kontenerze.
+func (l *lab) dir(i int) string {
+	return filepath.Join(l.box, "workspaces", filepath.Base(l.c.Repos[i].Git.Root))
+}
 
 // syncBack robi to samo w drugą stronę.
-func (l *lab) syncBack() { l.copy(l.ws, l.c.Repo.Root) }
+func (l *lab) syncBack() {
+	for i, r := range l.c.Repos {
+		l.copy(l.dir(i), r.Git.Root)
+	}
+}
 
 func (l *lab) copy(from, to string) {
 	l.t.Helper()
@@ -278,7 +331,7 @@ func (l *lab) up() {
 
 func (l *lab) head() string {
 	l.t.Helper()
-	h, err := l.c.Repo.Head(l.t.Context())
+	h, err := l.c.main().Git.Head(l.t.Context())
 	must(l.t, err)
 	return h
 }

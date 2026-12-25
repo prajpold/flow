@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"syscall"
 	"time"
@@ -34,15 +35,38 @@ type Container interface {
 	// Up podnosi kontener, jeśli nie działa, sprawdza wymagania z §6.1
 	// i zwraca jego identyfikator.
 	Up(ctx context.Context) (containerID string, err error)
-	// RunTests uruchamia komendę testów i zwraca jej kod wyjścia. Błąd
-	// oznacza, że kodu nie udało się poznać.
-	RunTests(ctx context.Context, runID, cmd string, out io.Writer) (exitCode int, err error)
+	// Dirs zwraca katalogi repozytoriów w kontenerze, w kolejności z zadania.
+	Dirs() ([]string, error)
+	// RunTests uruchamia w katalogu dir komendę testów i zwraca jej kod
+	// wyjścia. Błąd oznacza, że kodu nie udało się poznać.
+	RunTests(ctx context.Context, runID, dir, cmd string, out io.Writer) (exitCode int, err error)
 	// Alive mówi, czy grupa procesów istnieje. Gdy kontener nie działa,
 	// zwraca false bez błędu.
 	Alive(ctx context.Context, runID string) (bool, error)
 	Signal(ctx context.Context, runID string, sig syscall.Signal) error
 	// Stop zatrzymuje kontener. Zatrzymany kontener nie jest błędem.
 	Stop(ctx context.Context) error
+	// Remove usuwa kontener i dane flow o nim. Brak kontenera nie jest błędem.
+	Remove(ctx context.Context) error
+}
+
+// Host buduje narzędzia zadania według listy repozytoriów w jego stanie.
+// Niczego przy tym nie uruchamia ani nie sprawdza.
+type Host interface {
+	Tools(st state.State, output io.Writer) *Tools
+}
+
+type Tools struct {
+	Container Container
+	Claude    Claude
+	Repos     []RepoTools // w kolejności z zadania
+}
+
+// RepoTools obsługuje jedno repozytorium zadania.
+type RepoTools struct {
+	Git   Repo
+	Agent AgentRepo
+	Trust Trust
 }
 
 // AgentRepo to osobne repozytorium agenta w kontenerze (§6.2).
@@ -59,6 +83,8 @@ type AgentRepo interface {
 	// commit, albo since, gdy nowych nie ma. Przy błędzie branch hosta się
 	// nie zmienia. Błąd inny niż ErrContainer oznacza odrzucone commity.
 	Import(ctx context.Context, branch, since string) (head string, err error)
+	// Remove kasuje repozytorium agenta po usunięciu kontenera.
+	Remove() error
 }
 
 // Repo to prawdziwe repozytorium na hoście.
@@ -79,15 +105,21 @@ type Repo interface {
 	// WorkTree liczy odcisk kodu w workspace razem z plikami nieśledzonymi.
 	WorkTree(ctx context.Context) (string, error)
 	CommitTree(ctx context.Context, commit string) (string, error)
-	// Diff porównuje dwa drzewa lub commity.
-	Diff(ctx context.Context, from, to string) (Diff, error)
+	// Diff porównuje dwa drzewa lub commity. prefix to nazwa repozytorium
+	// dopisana na początku ścieżek w Text, albo pusty tekst.
+	Diff(ctx context.Context, from, to, prefix string) (Diff, error)
 	CountCommits(ctx context.Context, from, to string) (int, error)
 	// BehindOrigin mówi, czy lokalny branch jest za origin według
 	// ostatniego fetch.
 	BehindOrigin(ctx context.Context, branch string) (bool, error)
+	// CheckMerge sprawdza to samo co Merge, ale niczego nie zmienia.
+	CheckMerge(ctx context.Context, base, baseHead, commit string) error
 	// Merge tworzy merge commit w base, ale tylko jeśli base nadal wskazuje
 	// na baseHead. Zwraca ErrMergeConflict, gdy zmian nie da się połączyć.
 	Merge(ctx context.Context, base, baseHead, commit, message string) (mergeCommit string, err error)
+	// RemoveWorktree usuwa ten worktree. Odmawia, gdy ma niezacommitowane
+	// zmiany. Brak katalogu nie jest błędem.
+	RemoveWorktree(ctx context.Context) error
 }
 
 type Diff struct {
@@ -96,13 +128,17 @@ type Diff struct {
 	Files []string
 }
 
-// Trust pilnuje zatwierdzonych plików z §4.1 pkt 3.
+// Trust pilnuje zatwierdzonych plików z §4.1 pkt 3 w jednym worktree.
 type Trust interface {
-	// Check zwraca ErrUntrusted, gdy odcisk się nie zgadza.
-	Check(ctx context.Context) error
+	// Current zwraca odcisk plików z worktree, jeśli człowiek je zatwierdził,
+	// a inaczej ErrUntrusted.
+	Current(ctx context.Context) (hash string, err error)
+	// Check zwraca ErrUntrusted, gdy pliki mają inny odcisk niż hash, także
+	// wtedy, gdy tamten też jest zatwierdzony.
+	Check(ctx context.Context, hash string) error
 	// RepoConfig zwraca zatwierdzoną kopię .flow/config.json, a nie plik
 	// z workspace. Gdy projekt go nie ma, zwraca pustą treść.
-	RepoConfig(ctx context.Context) ([]byte, error)
+	RepoConfig(ctx context.Context, hash string) ([]byte, error)
 }
 
 // Auth to część auth.Provider, której potrzebuje silnik.
@@ -126,7 +162,12 @@ type Call struct {
 	Partial bool
 	Log     io.Writer // agent.log
 	Raw     io.Writer // agent.jsonl
+	// Repos są podane tylko wtedy, gdy zadanie ma kilka repozytoriów.
+	// Pierwsze to katalog startowy.
+	Repos []CallRepo
 }
+
+type CallRepo struct{ Name, Dir string }
 
 type PlanRequest struct {
 	Call
@@ -146,11 +187,31 @@ type ReviewRequest struct {
 	// zostały osłabione.
 	TestFiles []string
 	// Diff jest pusty, gdy był za duży. Zostaje wtedy DiffStat.
-	Diff          string
-	DiffStat      string
-	TestsExitCode int
-	TestsTimedOut bool
-	TestsTail     string
+	Diff      string
+	DiffStat  string
+	Tests     []TestResult
+	TestsTail string
+}
+
+// TestResult to wynik testów jednego repozytorium.
+type TestResult struct {
+	Name string // pusta, gdy repozytorium jest jedno
+	state.RepoResult
+}
+
+// String opisuje wynik tak samo dla człowieka i dla Claude'a.
+func (r TestResult) String() string {
+	text := "przeszły"
+	switch {
+	case r.TestsTimedOut:
+		text = "przekroczony limit czasu"
+	case r.TestsExitCode != 0:
+		text = fmt.Sprintf("nieudane (kod %d)", r.TestsExitCode)
+	}
+	if r.Name != "" {
+		text = text + " w " + r.Name
+	}
+	return text
 }
 
 type FixRequest struct {

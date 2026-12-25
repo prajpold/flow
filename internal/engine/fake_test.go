@@ -18,38 +18,55 @@ import (
 
 const branch = "feat/x"
 
-// world to atrapa całego świata silnika: Git na hoście i w kontenerze, Docker,
-// Claude i zatwierdzenia. Drzewo plików to po prostu tekst.
-type world struct {
-	t   *testing.T
-	dir string
+// slug to katalog zadania z newWorld.
+var slug = state.Slug("projekt-1", branch)
 
-	// Git
-	branch   string
-	head     map[string]string   // branch -> commit
-	parents  map[string][]string // commit -> rodzice
-	trees    map[string]string   // commit -> drzewo
-	work     string              // drzewo workspace
-	agent    []string            // drzewa commitów agenta, jeszcze nieprzeniesione
-	prepared string              // commit, od którego zaczął agent
-	n        int
-	conflict bool
-	diff     Diff
+// gitWorld to atrapa jednego repozytorium na hoście i w kontenerze. Drzewo
+// plików to po prostu tekst.
+type gitWorld struct {
+	t         *testing.T
+	repo      state.Repo
+	id        string // przedrostek commitów
+	branch    string
+	head      map[string]string   // branch -> commit
+	parents   map[string][]string // commit -> rodzice
+	trees     map[string]string   // commit -> drzewo
+	work      string              // drzewo workspace
+	agent     []string            // drzewa commitów agenta, jeszcze nieprzeniesione
+	agentGone bool
+	prepared  string // commit, od którego zaczął agent
+	n         int
+	conflict  bool
+	mergeErr  error
+	diff      Diff
+	prefixes  []string
 
-	// Kontener
-	up          bool
-	upErr       error
 	testCode    []int // kolejne kody testów; ostatni się powtarza
 	testCmds    []string
-	onTests     func(ctx context.Context) (int, error)
-	alive       bool
-	aliveErr    error
-	diesOn      syscall.Signal
-	signals     []syscall.Signal
-	stops       int
-	stopErr     error
 	importErr   error
 	leftoverMsg []string
+	repoConfig  string
+	trustErr    error
+	trustHash   string
+}
+
+// world to atrapa całego świata silnika: repozytoria, Docker i Claude.
+type world struct {
+	*gitWorld // główne repozytorium
+	others    []*gitWorld
+	dir       string
+
+	// Kontener
+	up       bool
+	removed  bool
+	upErr    error
+	onTests  func(ctx context.Context) (int, error)
+	alive    bool
+	aliveErr error
+	diesOn   syscall.Signal
+	signals  []syscall.Signal
+	stops    int
+	stopErr  error
 
 	// Claude
 	calls       []string
@@ -62,38 +79,69 @@ type world struct {
 	reviews     []ReviewRequest
 	impls       []ImplementRequest
 
-	repoConfig string
-	trustErr   error
-	authErr    error
+	authErr error
 }
 
-func newWorld(t *testing.T) (*world, *Engine) {
-	w := &world{
-		t: t, dir: t.TempDir(), branch: branch,
-		head:       map[string]string{"main": "c0", branch: "c0"},
-		parents:    map[string][]string{"c0": nil},
-		trees:      map[string]string{"c0": "start"},
+func newGit(t *testing.T, name, id string) *gitWorld {
+	c0 := id + "c0"
+	return &gitWorld{
+		t: t, id: id, branch: branch,
+		repo:       state.Repo{ID: name + "-1", Name: name, Worktree: "/ws/" + name, GitDir: "/ws/" + name + "/.git"},
+		head:       map[string]string{"main": c0, branch: c0},
+		parents:    map[string][]string{c0: nil},
+		trees:      map[string]string{c0: "start"},
 		work:       "start",
-		verdicts:   []state.Verdict{state.Pass},
 		testCode:   []int{0},
-		diesOn:     syscall.SIGINT,
 		repoConfig: `{"test_cmd": "make test"}`,
+		trustHash:  "zaufany",
+	}
+}
+
+// newWorld: nazwy z others to dodatkowe repozytoria zadania.
+func newWorld(t *testing.T, others ...string) (*world, *Engine) {
+	w := &world{
+		gitWorld: newGit(t, "projekt", ""), dir: t.TempDir(),
+		verdicts: []state.Verdict{state.Pass}, diesOn: syscall.SIGINT,
+	}
+	for _, name := range others {
+		w.others = append(w.others, newGit(t, name, name+"-"))
 	}
 	return w, w.engine()
 }
 
+func (w *world) all() []*gitWorld { return append([]*gitWorld{w.gitWorld}, w.others...) }
+
 func (w *world) engine() *Engine {
-	return &Engine{
-		Store: state.Store{Root: filepath.Join(w.dir, "state")}, Workspace: "/ws", GitDir: "/ws/.git",
-		Timeouts:  config.DefaultUser().Timeouts,
-		Container: fakeContainer{w}, AgentRepo: fakeAgentRepo{w}, Repo: fakeRepo{w},
-		Claude: fakeClaude{w}, Trust: fakeTrust{w}, Auth: fakeAuth{w},
+	e := &Engine{
+		Store: state.Store{Root: filepath.Join(w.dir, "state")}, Slug: slug,
+		New: state.State{Branch: w.branch}, Timeouts: config.DefaultUser().Timeouts,
+		Host: fakeHost{w}, Auth: fakeAuth{w},
 	}
+	for i, g := range w.all() {
+		r := g.repo
+		r.Main = i == 0
+		e.New.Repos = append(e.New.Repos, r)
+	}
+	return e
 }
 
-func (w *world) commit(on, tree string) string {
+type fakeHost struct{ w *world }
+
+func (f fakeHost) Tools(st state.State, _ io.Writer) *Tools {
+	t := &Tools{Container: fakeContainer{f.w, st}, Claude: fakeClaude{f.w}}
+	for _, r := range st.Repos {
+		for _, g := range f.w.all() {
+			if g.repo.ID == r.ID {
+				t.Repos = append(t.Repos, RepoTools{Git: fakeRepo{g}, Agent: fakeAgentRepo{f.w, g}, Trust: fakeTrust{g}})
+			}
+		}
+	}
+	return t
+}
+
+func (w *gitWorld) commit(on, tree string) string {
 	w.n++
-	c := fmt.Sprintf("c%d", w.n)
+	c := fmt.Sprintf("%sc%d", w.id, w.n)
 	w.parents[c] = []string{w.head[on]}
 	w.trees[c] = tree
 	w.head[on] = c
@@ -101,18 +149,18 @@ func (w *world) commit(on, tree string) string {
 }
 
 // humanCommit to ręczna zmiana zacommitowana na hoście.
-func (w *world) humanCommit(tree string) {
+func (w *gitWorld) humanCommit(tree string) {
 	w.work = tree
 	w.commit(w.branch, tree)
 }
 
 // agentCommits to praca agenta: każdy tekst jest osobnym commitem.
-func (w *world) agentCommits(trees ...string) {
+func (w *gitWorld) agentCommits(trees ...string) {
 	w.agent = append(w.agent, trees...)
 	w.work = trees[len(trees)-1]
 }
 
-func (w *world) ancestor(a, c string) bool {
+func (w *gitWorld) ancestor(a, c string) bool {
 	return a == c || slices.ContainsFunc(w.parents[c], func(p string) bool { return w.ancestor(a, p) })
 }
 
@@ -124,7 +172,22 @@ func pop[T any](q *[]T) T {
 	return v
 }
 
-type fakeContainer struct{ w *world }
+type fakeContainer struct {
+	w  *world
+	st state.State
+}
+
+func (f fakeContainer) Dirs() (out []string, err error) {
+	for _, r := range f.st.Repos {
+		out = append(out, "/workspaces/"+r.Name)
+	}
+	return out, nil
+}
+
+func (f fakeContainer) Remove(context.Context) error {
+	f.w.up, f.w.removed = false, true
+	return nil
+}
 
 func (f fakeContainer) Up(context.Context) (string, error) {
 	if f.w.upErr != nil {
@@ -134,14 +197,19 @@ func (f fakeContainer) Up(context.Context) (string, error) {
 	return "box", nil
 }
 
-func (f fakeContainer) RunTests(ctx context.Context, _, cmd string, out io.Writer) (int, error) {
-	f.w.calls = append(f.w.calls, "tests")
-	f.w.testCmds = append(f.w.testCmds, cmd)
+func (f fakeContainer) RunTests(ctx context.Context, _, dir, cmd string, out io.Writer) (int, error) {
+	i := slices.IndexFunc(f.w.all(), func(g *gitWorld) bool { return dir == "/workspaces/"+g.repo.Name })
+	g, call := f.w.all()[i], "tests"
+	if i > 0 {
+		call += " " + g.repo.Name
+	}
+	f.w.calls = append(f.w.calls, call)
+	g.testCmds = append(g.testCmds, cmd)
 	if f.w.onTests != nil {
 		return f.w.onTests(ctx)
 	}
-	fmt.Fprintln(out, "wynik testów")
-	return pop(&f.w.testCode), nil
+	fmt.Fprintln(out, "wynik testów "+g.repo.Name)
+	return pop(&g.testCode), nil
 }
 
 func (f fakeContainer) Alive(context.Context, string) (bool, error) {
@@ -164,30 +232,35 @@ func (f fakeContainer) Stop(context.Context) error {
 	return f.w.stopErr
 }
 
-type fakeAgentRepo struct{ w *world }
+type fakeAgentRepo struct {
+	w *world
+	g *gitWorld
+}
 
 func (f fakeAgentRepo) Prepare(_ context.Context, b, head string) error {
 	if !f.w.up {
 		return ErrContainer
 	}
-	if len(f.w.agent) > 0 {
-		f.w.t.Errorf("Prepare skasowałoby nieprzeniesione commity: %v", f.w.agent)
+	if len(f.g.agent) > 0 {
+		f.g.t.Errorf("Prepare skasowałoby nieprzeniesione commity: %v", f.g.agent)
 	}
-	if b != branch || head != f.w.head[branch] {
-		f.w.t.Errorf("Prepare(%s, %s)", b, head)
+	if b != branch || head != f.g.head[branch] {
+		f.g.t.Errorf("Prepare(%s, %s)", b, head)
 	}
-	f.w.prepared = head
+	f.g.prepared = head
 	return nil
 }
 
+func (f fakeAgentRepo) Remove() error { f.g.agentGone = true; return nil }
+
 func (f fakeAgentRepo) CommitLeftovers(_ context.Context, msg string) error {
-	last := f.w.trees[f.w.prepared]
-	if n := len(f.w.agent); n > 0 {
-		last = f.w.agent[n-1]
+	last := f.g.trees[f.g.prepared]
+	if n := len(f.g.agent); n > 0 {
+		last = f.g.agent[n-1]
 	}
-	if f.w.work != last {
-		f.w.leftoverMsg = append(f.w.leftoverMsg, msg)
-		f.w.agent = append(f.w.agent, f.w.work)
+	if f.g.work != last {
+		f.g.leftoverMsg = append(f.g.leftoverMsg, msg)
+		f.g.agent = append(f.g.agent, f.g.work)
 	}
 	return nil
 }
@@ -196,21 +269,21 @@ func (f fakeAgentRepo) Import(_ context.Context, b, since string) (string, error
 	switch {
 	case !f.w.up:
 		return "", ErrContainer
-	case f.w.importErr != nil:
-		return "", f.w.importErr
-	case len(f.w.agent) == 0:
+	case f.g.importErr != nil:
+		return "", f.g.importErr
+	case len(f.g.agent) == 0:
 		return since, nil
-	case f.w.head[b] != since:
+	case f.g.head[b] != since:
 		return "", errors.New("rozbieżna historia")
 	}
-	for _, tree := range f.w.agent {
-		f.w.commit(b, tree)
+	for _, tree := range f.g.agent {
+		f.g.commit(b, tree)
 	}
-	f.w.agent = nil
-	return f.w.head[b], nil
+	f.g.agent = nil
+	return f.g.head[b], nil
 }
 
-type fakeRepo struct{ w *world }
+type fakeRepo struct{ w *gitWorld }
 
 func (f fakeRepo) Branch(context.Context) (string, error)        { return f.w.branch, nil }
 func (f fakeRepo) Head(context.Context) (string, error)          { return f.w.head[f.w.branch], nil }
@@ -236,7 +309,10 @@ func (f fakeRepo) WorkTree(context.Context) (string, error) { return f.w.work, n
 func (f fakeRepo) CommitTree(_ context.Context, c string) (string, error) {
 	return f.w.trees[c], nil
 }
-func (f fakeRepo) Diff(context.Context, string, string) (Diff, error) { return f.w.diff, nil }
+func (f fakeRepo) Diff(_ context.Context, _, _, prefix string) (Diff, error) {
+	f.w.prefixes = append(f.w.prefixes, prefix)
+	return f.w.diff, nil
+}
 func (f fakeRepo) CountCommits(_ context.Context, from, to string) (int, error) {
 	n := 0
 	for ; to != from; to = f.w.parents[to][0] {
@@ -245,9 +321,16 @@ func (f fakeRepo) CountCommits(_ context.Context, from, to string) (int, error) 
 	return n, nil
 }
 func (f fakeRepo) BehindOrigin(context.Context, string) (bool, error) { return false, nil }
-func (f fakeRepo) Merge(_ context.Context, base, baseHead, commit, _ string) (string, error) {
+func (f fakeRepo) RemoveWorktree(context.Context) error               { return nil }
+func (f fakeRepo) CheckMerge(context.Context, string, string, string) error {
 	if f.w.conflict {
-		return "", ErrMergeConflict
+		return ErrMergeConflict
+	}
+	return nil
+}
+func (f fakeRepo) Merge(_ context.Context, base, baseHead, commit, _ string) (string, error) {
+	if f.w.mergeErr != nil {
+		return "", f.w.mergeErr
 	}
 	if f.w.head[base] != baseHead {
 		return "", errors.New("główny branch się zmienił")
@@ -296,11 +379,17 @@ func (f fakeClaude) Fix(ctx context.Context, r FixRequest) error {
 	return nil
 }
 
-type fakeTrust struct{ w *world }
+type fakeTrust struct{ g *gitWorld }
 
-func (f fakeTrust) Check(context.Context) error { return f.w.trustErr }
-func (f fakeTrust) RepoConfig(context.Context) ([]byte, error) {
-	return []byte(f.w.repoConfig), nil
+func (f fakeTrust) Current(context.Context) (string, error) { return f.g.trustHash, f.g.trustErr }
+func (f fakeTrust) Check(_ context.Context, hash string) error {
+	if f.g.trustErr == nil && hash != f.g.trustHash {
+		return ErrUntrusted
+	}
+	return f.g.trustErr
+}
+func (f fakeTrust) RepoConfig(context.Context, string) ([]byte, error) {
+	return []byte(f.g.repoConfig), nil
 }
 
 type fakeAuth struct{ w *world }
@@ -367,7 +456,7 @@ func (w *world) wantCalls(want ...string) {
 
 func (w *world) read(e *Engine, name string) string {
 	w.t.Helper()
-	data, err := os.ReadFile(e.Store.Task(state.Slug(branch)).Path(name))
+	data, err := os.ReadFile(e.Store.Task(slug).Path(name))
 	must(w.t, err)
 	return string(data)
 }

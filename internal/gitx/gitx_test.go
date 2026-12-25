@@ -266,7 +266,7 @@ func TestNothingRunsFromWorkspace(t *testing.T) {
 		must(t, err)
 		_, err = l.r.Clean(t.Context())
 		must(t, err)
-		_, err = l.r.Diff(t.Context(), l.base, tree)
+		_, err = l.r.Diff(t.Context(), l.base, tree, "")
 		must(t, err)
 		must(t, l.r.advance(t.Context(), "feat/x", l.base, l.base))
 		if _, err := os.Stat(mark); err == nil {
@@ -293,7 +293,7 @@ func TestDiff(t *testing.T) {
 	l.git(l.main, "config", "color.ui", "always")
 	l.git(l.main, "mv", "plik", "ż ółw")
 	c := l.commit(l.main, "nazwa")
-	d, err := l.r.Diff(t.Context(), l.base, c)
+	d, err := l.r.Diff(t.Context(), l.base, c, "")
 	must(t, err)
 	if !slices.Equal(d.Files, []string{"plik", "ż ółw"}) || strings.Contains(d.Text, "\x1b") || d.Stat == "" {
 		t.Fatalf("%+v", d)
@@ -301,9 +301,20 @@ func TestDiff(t *testing.T) {
 	if !strings.Contains(d.Text, "a/plik") {
 		t.Fatalf("diff bez prefiksów: %s", d.Text)
 	}
-	d, err = l.r.Diff(t.Context(), c, c)
+	d, err = l.r.Diff(t.Context(), c, c, "")
 	must(t, err)
 	if d.Text != "" || len(d.Files) != 0 {
+		t.Fatalf("%+v", d)
+	}
+}
+
+func TestDiffPrefix(t *testing.T) {
+	l := newLab(t, false)
+	l.write(l.r.Root, "plik", "nowe\n")
+	c := l.commit(l.r.Root, "x")
+	d, err := l.r.Diff(t.Context(), l.base, c, "api")
+	must(t, err)
+	if !strings.Contains(d.Text, "--- a/api/plik\n+++ b/api/plik\n") || !slices.Equal(d.Files, []string{"plik"}) {
 		t.Fatalf("%+v", d)
 	}
 }
@@ -351,7 +362,7 @@ func TestImport(t *testing.T) {
 		mainBefore := l.git(l.r.Root, "rev-parse", "main")
 		file := l.bundle(l.base + "..feat/x")
 		for range 2 { // drugi raz to powtórka po awarii
-			got, err := l.r.ImportBundle(t.Context(), "feat/x", "slug", file)
+			got, err := l.r.ImportBundle(t.Context(), "feat/x", file)
 			if err != nil || got != want {
 				t.Fatal(got, err)
 			}
@@ -419,7 +430,7 @@ func TestImportRejects(t *testing.T) {
 			l.startAgent()
 			file := make(l)
 			before := l.refs()
-			if got, err := l.r.ImportBundle(t.Context(), "feat/x", "slug", file); err == nil {
+			if got, err := l.r.ImportBundle(t.Context(), "feat/x", file); err == nil {
 				t.Fatal("przyjęto", got)
 			}
 			if after := l.refs(); after != before {
@@ -437,7 +448,7 @@ func TestImportIgnoresAgentMain(t *testing.T) {
 	want := l.commit(l.agent, "zadanie")
 	l.git(l.agent, "branch", "main")
 	before := l.git(l.main, "rev-parse", "main")
-	got, err := l.r.ImportBundle(t.Context(), "feat/x", "slug", l.bundle(l.base+"..feat/x", "main"))
+	got, err := l.r.ImportBundle(t.Context(), "feat/x", l.bundle(l.base+"..feat/x", "main"))
 	if err != nil || got != want || l.git(l.main, "rev-parse", "main") != before {
 		t.Fatal(got, err, l.refs())
 	}
@@ -451,7 +462,7 @@ func TestImportRollsBackWhenIndexLocked(t *testing.T) {
 	file := l.bundle(l.base + "..feat/x")
 	before := l.refs()
 	l.write(l.r.GitDir, "index.lock", "")
-	if _, err := l.r.ImportBundle(t.Context(), "feat/x", "slug", file); err == nil {
+	if _, err := l.r.ImportBundle(t.Context(), "feat/x", file); err == nil {
 		t.Fatal("import przy zablokowanym indeksie")
 	}
 	if l.refs() != before {
@@ -499,6 +510,9 @@ func TestMergeConflict(t *testing.T) {
 			l.git(l.main, "worktree", "remove", dir)
 		}
 		before := l.refs()
+		if err := l.r.CheckMerge(t.Context(), "main", head, c); !errors.Is(err, engine.ErrMergeConflict) {
+			t.Fatal(err)
+		}
 		if _, err := l.r.Merge(t.Context(), "main", head, c, "x"); !errors.Is(err, engine.ErrMergeConflict) {
 			t.Fatal(err)
 		}
@@ -516,11 +530,40 @@ func TestMergeNeedsCleanBase(t *testing.T) {
 	l.write(l.r.Root, "nowy", "x")
 	c := l.commit(l.r.Root, "zadanie")
 	l.write(l.main, "robocze", "x")
-	var usage *engine.UsageError
-	if _, err := l.r.Merge(t.Context(), "main", l.base, c, "x"); !errors.As(err, &usage) {
+	if _, err := l.r.Merge(t.Context(), "main", l.base, c, "x"); err == nil {
+		t.Fatal("merge do brudnego katalogu")
+	}
+	if err := l.r.CheckMerge(t.Context(), "main", l.base, c); err == nil || !strings.Contains(err.Error(), l.main) {
 		t.Fatal(err)
 	}
 	if l.git(l.main, "rev-parse", "main") != l.base {
 		t.Fatal("main się zmienił")
+	}
+}
+
+func TestRemoveWorktree(t *testing.T) {
+	l := newLab(t, true)
+	l.write(l.r.Root, "nowy", "x")
+	if err := l.r.RemoveWorktree(t.Context()); err == nil {
+		t.Fatal("usunięto niezacommitowany plik")
+	}
+	os.Remove(filepath.Join(l.r.Root, "nowy"))
+	l.write(l.main, ".git/info/exclude", "*.log\n")
+	l.write(l.r.Root, "a.log", "x")
+	must(t, l.r.RemoveWorktree(t.Context()))
+	must(t, l.r.RemoveWorktree(t.Context()))
+	if _, err := os.Stat(l.r.Root); err == nil || l.git(l.main, "rev-parse", "feat/x") != l.base {
+		t.Fatal("katalog został albo branch zniknął")
+	}
+	// Katalog usunięty ręcznie.
+	l.git(l.main, "worktree", "add", "-q", l.r.Root, "feat/x")
+	os.RemoveAll(l.r.Root)
+	must(t, l.r.RemoveWorktree(t.Context()))
+	if s := l.git(l.main, "worktree", "list"); strings.Contains(s, "feat/x") {
+		t.Fatal(s)
+	}
+	main, _ := Find(t.Context(), l.main)
+	if main.RemoveWorktree(t.Context()) == nil {
+		t.Fatal("główny katalog")
 	}
 }

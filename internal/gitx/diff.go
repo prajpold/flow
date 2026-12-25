@@ -13,14 +13,19 @@ var diffArgs = []string{
 	"diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all",
 }
 
-// Diff porównuje dwa drzewa lub commity.
-func (r Repo) Diff(ctx context.Context, from, to string) (engine.Diff, error) {
+// Diff porównuje dwa drzewa lub commity. Niepusty prefix poprzedza ścieżki
+// w treści diffa, żeby było widać, z którego repozytorium pochodzą.
+func (r Repo) Diff(ctx context.Context, from, to, prefix string) (engine.Diff, error) {
 	run := func(args ...string) (string, error) {
 		return r.run(ctx, append(append(append([]string{}, diffArgs...), append([]string{"--no-color"}, args...)...), from, to, "--")...)
 	}
 	var d engine.Diff
 	var err error
-	if d.Text, err = run(); err != nil {
+	var text []string
+	if prefix != "" {
+		text = []string{"--src-prefix=a/" + prefix + "/", "--dst-prefix=b/" + prefix + "/"}
+	}
+	if d.Text, err = run(text...); err != nil {
 		return engine.Diff{}, err
 	}
 	if d.Stat, err = run("--stat=120"); err != nil {

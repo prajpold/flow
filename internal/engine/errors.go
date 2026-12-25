@@ -81,7 +81,8 @@ func asHalt(err error) *halt {
 	)
 	switch {
 	case errors.As(err, &h):
-		return h
+		// err może mieć na początku nazwę repozytorium.
+		return &halt{reason: h.reason, message: err.Error(), retryAfter: h.retryAfter}
 	case errors.As(err, &c):
 		return &halt{reason: c.Reason, message: c.Message, retryAfter: c.RetryAfter}
 	case errors.Is(err, ErrUntrusted):

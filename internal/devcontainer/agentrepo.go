@@ -11,19 +11,25 @@ import (
 	"path/filepath"
 
 	"github.com/prajpold/flow/internal/engine"
-	"github.com/prajpold/flow/internal/state"
+	"github.com/prajpold/flow/internal/gitx"
 )
 
 // AgentRepo przenosi commity paczkami (git bundle) przez stdin i stdout. Host
 // nie uruchamia Gita w repozytorium agenta i nic z niego nie czyta.
-type AgentRepo struct{ Box *Container }
+type AgentRepo struct {
+	Box *Container
+	// I to numer repozytorium w Box.Repos.
+	I int
+}
+
+func (r AgentRepo) git() gitx.Repo { return r.Box.Repos[r.I].Git }
 
 // maxBundle chroni dysk hosta przed paczką bez końca.
 const maxBundle = 4 << 30
 
 // prepareScript zakłada repozytorium od nowa. Opróżnia zawartość katalogu,
 // bo sam katalog jest zamontowany.
-const prepareScript = shellHelpers + `
+const prepareScript = `
 set -eu
 branch=$1 head=$2
 in=$(mktemp)
@@ -48,11 +54,11 @@ g update-index -q --refresh >/dev/null || true
 `
 
 func (r AgentRepo) Prepare(ctx context.Context, branch, head string) error {
-	name, email, err := r.Box.Repo.Identity(ctx)
+	name, email, err := r.git().Identity(ctx)
 	if err != nil {
 		return err
 	}
-	excludes, err := r.Box.Repo.Excludes(ctx)
+	excludes, err := r.git().Excludes(ctx)
 	if err != nil {
 		return err
 	}
@@ -67,20 +73,20 @@ func (r AgentRepo) Prepare(ctx context.Context, branch, head string) error {
 		return err
 	}
 	defer f.Close()
-	if err := r.Box.Repo.WriteBundle(ctx, branch, f); err != nil {
+	if err := r.git().WriteBundle(ctx, branch, f); err != nil {
 		return err
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	return r.Box.script(ctx, f, io.Discard, prepareScript, branch, head, name, email, excludes)
+	return r.Box.script(ctx, r.I, f, io.Discard, prepareScript, branch, head, name, email, excludes)
 }
 
 // unlock usuwa blokadę po agencie zabitym w trakcie pracy Gita.
 const unlock = `rm -f "$gd/index.lock" "$gd/HEAD.lock"
 `
 
-const leftoversScript = shellHelpers + unlock + `
+const leftoversScript = unlock + `
 g add -A || fail "git add w kontenerze się nie udał"
 if g ls-files -s | grep -q '^160000 '; then
 	g reset -q
@@ -91,13 +97,13 @@ g commit -q --no-verify -m "$1" || fail "git commit w kontenerze się nie udał"
 `
 
 func (r AgentRepo) CommitLeftovers(ctx context.Context, message string) error {
-	return r.Box.script(ctx, nil, io.Discard, leftoversScript, message)
+	return r.Box.script(ctx, r.I, nil, io.Discard, leftoversScript, message)
 }
 
 // bundleScript wypisuje linię nagłówka, a po niej paczkę. Gdy agent pracował
 // na innym branchu wychodzącym z zadania, jego commity trafiają na branch
 // zadania, żeby nie zginęły przy następnym Prepare.
-const bundleScript = shellHelpers + unlock + `
+const bundleScript = unlock + `
 export GIT_NO_REPLACE_OBJECTS=1
 b=refs/heads/$1
 tip=$(g rev-parse -q --verify "$b^{commit}") || tip=$2
@@ -125,7 +131,7 @@ func (r AgentRepo) Import(ctx context.Context, branch, since string) (string, er
 	}
 	defer f.Close()
 	out := &split{rest: &limited{w: f, left: maxBundle}}
-	if err := r.Box.script(ctx, nil, out, bundleScript, branch, since); err != nil {
+	if err := r.Box.script(ctx, r.I, nil, out, bundleScript, branch, since); err != nil {
 		return "", err
 	}
 	switch string(out.line) {
@@ -138,7 +144,7 @@ func (r AgentRepo) Import(ctx context.Context, branch, since string) (string, er
 	if err := f.Close(); err != nil {
 		return "", err
 	}
-	return r.Box.Repo.ImportBundle(ctx, branch, state.Slug(branch), path)
+	return r.git().ImportBundle(ctx, branch, path)
 }
 
 // split oddziela pierwszą linię od reszty strumienia.

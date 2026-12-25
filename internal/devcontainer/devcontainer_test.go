@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -24,7 +26,7 @@ func TestAgentWorkReachesHost(t *testing.T) {
 	both(t, func(l *lab) {
 		ctx := t.Context()
 		var log bytes.Buffer
-		l.c.SetLog(&log)
+		l.c.Log = &log
 		l.up()
 		l.contains(log.String(), "buduję")
 		start := l.head()
@@ -51,11 +53,11 @@ func TestAgentWorkReachesHost(t *testing.T) {
 		if got != want || l.head() != want {
 			l.t.Fatal(got, want, l.head())
 		}
-		root := l.c.Repo.Root
+		root := l.c.root()
 		if s := git(l.t, root, "log", "--format=%s|%an", start+"..HEAD"); s != "flow: pozostałe|Test\nkrok|Test" {
 			l.t.Fatal(s)
 		}
-		if clean, err := l.c.Repo.Clean(ctx); !clean || err != nil {
+		if clean, err := l.c.main().Git.Clean(ctx); !clean || err != nil {
 			l.t.Fatal("host nie jest czysty", err, git(l.t, root, "status", "--porcelain"))
 		}
 	})
@@ -68,7 +70,7 @@ func TestPrepareStartsFresh(t *testing.T) {
 		must(l.t, l.r.Prepare(t.Context(), branch, l.head()))
 		git(l.t, l.ws, "branch", "main")
 		git(l.t, l.ws, "config", "user.name", "podmieniony")
-		hook := filepath.Join(l.c.agentGit(), "hooks", "pre-commit")
+		hook := filepath.Join(l.c.main().agentGit(), "hooks", "pre-commit")
 		os.MkdirAll(filepath.Dir(hook), 0o700)
 		os.WriteFile(hook, []byte("#!/bin/sh\ntouch '"+l.box+"/hook'\nexit 1\n"), 0o700)
 		write(l.t, l.ws, "a", "a")
@@ -101,14 +103,14 @@ func TestAgentOnOtherBranch(t *testing.T) {
 	l.up()
 	start := l.head()
 	must(t, l.r.Prepare(t.Context(), branch, start))
-	mainBefore := git(t, l.c.Repo.Root, "rev-parse", "main")
+	mainBefore := git(t, l.c.root(), "rev-parse", "main")
 	git(t, l.ws, "switch", "-q", "-c", "main")
 	want := l.commit("na main")
 	got, err := l.r.Import(t.Context(), branch, start)
 	if err != nil || got != want || l.head() != want {
 		t.Fatal(got, err)
 	}
-	if git(t, l.c.Repo.Root, "rev-parse", "main") != mainBefore {
+	if git(t, l.c.root(), "rev-parse", "main") != mainBefore {
 		t.Fatal("main na hoście się zmienił")
 	}
 
@@ -130,7 +132,7 @@ func TestLeftoversRejectNestedRepo(t *testing.T) {
 	git(t, filepath.Join(l.ws, "obce"), "init", "-q")
 	git(t, filepath.Join(l.ws, "obce"), "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "x")
 	// Blokada po zabitym agencie nie może zatrzymać flow.
-	write(t, l.c.agentGit(), "index.lock", "")
+	write(t, l.c.main().agentGit(), "index.lock", "")
 	if err := l.r.CommitLeftovers(t.Context(), "x"); err == nil || !strings.Contains(err.Error(), "zagnieżdżone") {
 		t.Fatal(err)
 	}
@@ -141,7 +143,7 @@ func TestRunTests(t *testing.T) {
 	l.up()
 	for cmd, want := range map[string]int{"echo 'a b'; echo c >&2": 0, "exit 3": 3, "nie-ma-takiej-komendy": 127, "exit 97": 97, "kill -9 $$": 137} {
 		var out bytes.Buffer
-		code, err := l.c.RunTests(t.Context(), "RUN1", cmd, &out)
+		code, err := l.c.RunTests(t.Context(), "RUN1", ".", cmd, &out)
 		if err != nil || code != want {
 			t.Fatalf("%s: %d, %v", cmd, code, err)
 		}
@@ -149,11 +151,11 @@ func TestRunTests(t *testing.T) {
 			t.Fatalf("wyjście: %q", &out)
 		}
 	}
-	if _, err := l.c.RunTests(t.Context(), "../x", "true", &bytes.Buffer{}); err == nil {
+	if _, err := l.c.RunTests(t.Context(), "../x", ".", "true", &bytes.Buffer{}); err == nil {
 		t.Fatal("zły identyfikator")
 	}
 	must(t, l.c.Stop(t.Context()))
-	if _, err := l.c.RunTests(t.Context(), "RUN2", "true", &bytes.Buffer{}); !errors.Is(err, engine.ErrContainer) {
+	if _, err := l.c.RunTests(t.Context(), "RUN2", ".", "true", &bytes.Buffer{}); !errors.Is(err, engine.ErrContainer) {
 		t.Fatal(err)
 	}
 }
@@ -186,7 +188,7 @@ func TestSignals(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		// Odporne na INT dziecko w tle: sygnał musi trafić do całej grupy.
-		_, err := l.c.RunTests(ctx, "RUN1", "trap '' INT; sleep 60 & sleep 60", &bytes.Buffer{})
+		_, err := l.c.RunTests(ctx, "RUN1", ".", "trap '' INT; sleep 60 & sleep 60", &bytes.Buffer{})
 		done <- err
 	}()
 	pid := filepath.Join(l.box, "tmp", "flow-RUN1.pid")
@@ -226,7 +228,7 @@ func TestAliveBlocksLateStart(t *testing.T) {
 	if ok, err := l.c.Alive(t.Context(), "RUN1"); ok || err != nil {
 		t.Fatal(ok, err)
 	}
-	_, _ = l.c.RunTests(t.Context(), "RUN1", "touch uruchomione", &bytes.Buffer{})
+	_, _ = l.c.RunTests(t.Context(), "RUN1", ".", "touch uruchomione", &bytes.Buffer{})
 	if _, err := os.Stat(filepath.Join(l.ws, "uruchomione")); err == nil {
 		t.Fatal("komenda ruszyła po sprawdzeniu")
 	}
@@ -240,7 +242,7 @@ func TestStop(t *testing.T) {
 	other := *l.c
 	other.verified = ""
 	must(t, other.Stop(t.Context()))
-	l.contains(l.dockerLog(), "label=devcontainer.local_folder="+l.c.Repo.Root, "stop "+boxID)
+	l.contains(l.dockerLog(), "label=devcontainer.local_folder="+l.c.root(), "stop "+boxID)
 	if ok, err := l.c.Alive(t.Context(), "RUN1"); ok || err != nil {
 		t.Fatal("zatrzymany kontener", ok, err)
 	}
@@ -253,6 +255,7 @@ func TestOverride(t *testing.T) {
 		l.up()
 		var cfg struct {
 			Image        string
+			RunArgs      []string
 			Mounts       []string
 			ContainerEnv map[string]string
 		}
@@ -263,13 +266,16 @@ func TestOverride(t *testing.T) {
 			env["GIT_CONFIG_KEY_1"] != "safe.directory" || env["GIT_CONFIG_VALUE_1"] != workspaceVar {
 			l.t.Fatal(text)
 		}
-		want := []string{"source=v,target=/v,type=volume", "source=" + l.c.agentGit() + ",target=" + workspaceVar + "/.git,type=bind"}
-		if l.c.Repo.Linked() {
-			want = []string{want[0], "source=" + l.c.gitFile() + ",target=" + workspaceVar + "/.git,type=bind,readonly",
-				"source=" + l.c.agentGit() + ",target=/flow-git,type=bind"}
+		want := []string{"source=v,target=/v,type=volume", "source=" + l.c.main().agentGit() + ",target=" + workspaceVar + "/.git,type=bind"}
+		if l.c.main().Git.Linked() {
+			want = []string{want[0], "source=" + l.c.main().gitFile() + ",target=" + workspaceVar + "/.git,type=bind,readonly",
+				"source=" + l.c.main().agentGit() + ",target=" + l.c.main().boxGit() + ",type=bind"}
 		}
 		if strings.Join(cfg.Mounts, "\n") != strings.Join(want, "\n") {
 			l.t.Fatal(cfg.Mounts)
+		}
+		if len(cfg.RunArgs) != 4 || cfg.RunArgs[1] != "flow.task=zadanie" || !strings.HasPrefix(cfg.RunArgs[3], "flow.config=") {
+			l.t.Fatal(cfg.RunArgs)
 		}
 	})
 }
@@ -278,8 +284,8 @@ func TestUnsafeConfig(t *testing.T) {
 	l := newLab(t, false)
 	os.MkdirAll(filepath.Join(l.c.Home, ".colima"), 0o700)
 	os.Symlink(l.c.Home, filepath.Join(l.c.Home, "projekt-link"))
-	os.Symlink(l.c.Repo.Root, filepath.Join(l.c.Home, "ws-link"))
-	write(t, l.c.Repo.Root, ".devcontainer/c.yml", "services: {app: {image: x}}\n")
+	os.Symlink(l.c.root(), filepath.Join(l.c.Home, "ws-link"))
+	write(t, l.c.root(), ".devcontainer/c.yml", "services: {app: {image: x}}\n")
 	for _, cfg := range []string{
 		`{"privileged":true}`,
 		`{"runArgs":["--privileged"]}`,
@@ -325,9 +331,7 @@ func TestUnsafeConfig(t *testing.T) {
 		`{"mounts":["source=${localWorkspaceFolder}/cache,target=/c,type=bind"]}`,
 	} {
 		l.config(cfg)
-		files, err := l.c.Trust.Approved()
-		must(t, err)
-		if _, err := l.c.override(files); err != nil {
+		if _, _, err := l.c.override(); err != nil {
 			t.Fatalf("%s: %v", cfg, err)
 		}
 	}
@@ -336,7 +340,9 @@ func TestUnsafeConfig(t *testing.T) {
 // Compose i features widać dopiero po starcie.
 func TestUnsafeAfterStart(t *testing.T) {
 	l := newLab(t, false)
-	info := func(extra string) string { return `[{"Id":"` + boxID + `","State":{"Running":true},` + extra + `}]` }
+	info := func(extra string) string {
+		return `[{"Id":"` + boxID + `","State":{"Running":true},"Config":{"Labels":{"flow.task":"zadanie"}},` + extra + `}]`
+	}
 	bind := func(src, dst string) string {
 		return info(`"Mounts":[{"Type":"bind","Source":"` + src + `","Destination":"` + dst + `"}]`)
 	}
@@ -370,7 +376,7 @@ func TestUnsafeAfterStart(t *testing.T) {
 			t.Fatalf("%s: %v, działa: %v", name, err, isRunning())
 		}
 	}
-	write(t, l.box, "inspect.json", bind(home+"/projekt", "/workspaces/p"))
+	write(t, l.box, "inspect.json", bind(home+"/projekt", "/workspaces/projekt"))
 	l.c.AllowUnsafe = false
 	l.up()
 }
@@ -390,7 +396,7 @@ func TestUpRequirements(t *testing.T) {
 	write(t, l.box, "claude-version", "9.0.0")
 
 	// Uszkodzone repozytorium agenta naprawia git init w kontenerze.
-	must(t, os.Remove(filepath.Join(l.c.agentGit(), "HEAD")))
+	must(t, os.Remove(filepath.Join(l.c.main().agentGit(), "HEAD")))
 	l.c.verified = ""
 	l.up()
 
@@ -405,13 +411,109 @@ func TestUpRequirements(t *testing.T) {
 	}
 }
 
-func TestChangedConfigNeedsNewContainer(t *testing.T) {
+func TestChangedConfigRecreatesOwnContainer(t *testing.T) {
 	l := newLab(t, false)
+	ctx := t.Context()
 	l.up()
-	l.up() // drugi raz bez zmian
+	start := l.head()
+	must(t, l.r.Prepare(ctx, branch, start))
+	want := l.commit("praca agenta")
+	// Nowy proces bez zmian konfiguracji podnosi ten sam kontener.
+	l.c.verified = ""
+	labels, _ := os.ReadFile(filepath.Join(l.box, "labels"))
+	l.up()
 	l.config(`{"image":"inny"}`)
-	if _, err := l.c.Up(t.Context()); err == nil || !strings.Contains(err.Error(), "docker rm -f 0123456789ab") {
-		t.Fatal(err)
+	l.up()
+	if now, _ := os.ReadFile(filepath.Join(l.box, "labels")); string(now) == string(labels) {
+		t.Fatal("został kontener ze starą konfiguracją")
+	}
+	// Nieprzeniesione commity przeżyły.
+	if got, err := l.r.Import(ctx, branch, start); got != want || err != nil {
+		t.Fatal(got, err)
+	}
+	for _, foreign := range []string{`{}`, `{"flow.task":"inne-zadanie"}`} {
+		write(t, l.box, "labels", foreign)
+		l.c.verified = ""
+		if _, err := l.c.Up(ctx); err == nil || !strings.Contains(err.Error(), "docker rm -f 0123456789ab") {
+			t.Fatal(err)
+		}
+		if now, _ := os.ReadFile(filepath.Join(l.box, "labels")); string(now) != foreign {
+			t.Fatal("cudzy kontener został zastąpiony")
+		}
+	}
+}
+
+func TestRemove(t *testing.T) {
+	l := newLab(t, true)
+	must(t, l.c.Remove(t.Context()))
+	l.up()
+	must(t, l.c.Remove(t.Context()))
+	must(t, l.r.Remove())
+	if exists("labels") || exists("running") {
+		t.Fatal("kontener został")
+	}
+	for _, path := range []string{l.c.runDir().Dir, l.c.main().agentGit(), l.c.main().gitFile()} {
+		if _, err := os.Lstat(path); err == nil {
+			t.Fatal("został", path)
+		}
+	}
+	write(t, l.box, "labels", `{"flow.task":"inne"}`)
+	must(t, l.c.Remove(t.Context()))
+	if !exists("labels") {
+		t.Fatal("usunięto cudzy kontener")
+	}
+}
+
+// Praca agenta w dwóch repozytoriach trafia osobno do każdego.
+func TestTwoRepos(t *testing.T) {
+	both := func(t *testing.T, linked bool) {
+		l := newLab(t, linked, "panel")
+		ctx := t.Context()
+		dirs, err := l.c.Dirs()
+		must(t, err)
+		if dirs[1] != "/workspaces/panel" || path.Dir(dirs[0]) != "/workspaces" {
+			t.Fatal(dirs)
+		}
+		l.up()
+		text, _ := l.c.runDir().Read(overrideFile)
+		panel := l.c.Repos[1]
+		l.contains(text, "source="+panel.Git.Root+",target=/workspaces/panel,type=bind",
+			"source="+panel.gitFile()+",target=/workspaces/panel/.git,type=bind,readonly",
+			"source="+panel.agentGit()+",target=/flow-git/"+panel.id()+",type=bind",
+			`"GIT_CONFIG_VALUE_0": "`+workspaceVar+`"`, `"GIT_CONFIG_VALUE_1": "/workspaces/panel"`, `"GIT_CONFIG_COUNT": "2"`)
+		for i := range l.c.Repos {
+			r := AgentRepo{Box: l.c, I: i}
+			start, err := r.git().Head(ctx)
+			must(t, err)
+			must(t, r.Prepare(ctx, branch, start))
+			write(t, l.dir(i), "nowy", fmt.Sprint(i))
+			must(t, r.CommitLeftovers(ctx, "reszta"))
+			l.syncBack()
+			got, err := r.Import(ctx, branch, start)
+			must(t, err)
+			if s := git(t, r.git().Root, "show", branch+":nowy"); got == start || s != fmt.Sprint(i) {
+				t.Fatal(got, s)
+			}
+		}
+		var out bytes.Buffer
+		if code, err := l.c.RunTests(ctx, "RUN1", dirs[1], "cat plik; ls ../"+filepath.Base(dirs[0]), &out); code != 0 || err != nil {
+			t.Fatal(code, err)
+		}
+		l.contains(out.String(), "panel\n", "nowy")
+	}
+	t.Run("zwykłe", func(t *testing.T) { both(t, false) })
+	t.Run("worktree", func(t *testing.T) { both(t, true) })
+}
+
+func TestRepoCannotHideSystemDir(t *testing.T) {
+	l := newLab(t, true, "etc")
+	l.config(`{"image":"x","workspaceFolder":"/app"}`)
+	if _, err := l.c.Dirs(); err == nil {
+		t.Fatal("repozytorium w /etc")
+	}
+	l.config(`{"image":"x","workspaceFolder":"/praca/${localWorkspaceFolderBasename}"}`)
+	if dirs, err := l.c.Dirs(); err != nil || dirs[0] != "/praca/zadanie" || dirs[1] != "/praca/etc" {
+		t.Fatal(dirs, err)
 	}
 }
 
@@ -421,7 +523,7 @@ func TestAgentDirCannotEscape(t *testing.T) {
 	l.up()
 	victim := filepath.Join(l.c.Home, "ofiara")
 	write(t, l.c.Home, "ofiara", "ważne")
-	must(t, os.Symlink(victim, filepath.Join(l.c.agentGit(), checkFile)))
+	must(t, os.Symlink(victim, filepath.Join(l.c.main().agentGit(), checkFile)))
 	l.c.verified = ""
 	l.up()
 	if data, _ := os.ReadFile(victim); string(data) != "ważne" {

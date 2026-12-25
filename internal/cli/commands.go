@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -91,7 +90,7 @@ func (a *app) work(ctx context.Context, name string, fn func(*engine.Engine) err
 	if err != nil {
 		return err
 	}
-	a.showProgress(e)
+	e.Output = a.logs
 	a.working.Store(true)
 	err = fn(e)
 	a.working.Store(false)
@@ -188,28 +187,51 @@ func (a *app) review(ctx context.Context, _ []string) error {
 	if err != nil {
 		return err
 	}
-	info, err := e.ReviewPreview(ctx)
+	infos, err := e.ReviewPreview(ctx)
 	if err != nil {
 		return err
 	}
-	a.critical(info.CriticalFiles)
-	if err := a.warnHooks(ctx, e); err != nil {
-		return err
+	many := len(infos) > 1
+	infos = slices.DeleteFunc(infos, func(i engine.ReviewInfo) bool { return many && !i.Changed })
+	if len(infos) == 0 {
+		fmt.Fprintln(a.out, "Żadne repozytorium nie ma zmian.")
+		return nil
 	}
 
 	var notes strings.Builder
-	argv := expandReview(cfg.ReviewCmd, info)
-	err = a.runChild(ctx, e.Workspace, argv, &notes)
-	if errors.Is(err, exec.ErrNotFound) {
-		fmt.Fprintf(a.out, "Nie ma programu %q, pokazuję git diff.\n", argv[0])
-		if err := a.gitDiff(ctx, e, info.Base); err != nil {
+	for _, info := range infos {
+		if many {
+			fmt.Fprintf(a.out, "\n%s\n", info.Name)
+		}
+		a.critical(info.CriticalFiles)
+		repo := gitx.Repo{Root: info.Worktree, GitDir: info.GitDir}
+		if err := a.warnHooks(ctx, repo); err != nil {
 			return err
 		}
+		var text strings.Builder
+		argv := expandReview(cfg.ReviewCmd, info)
+		err = a.runChild(ctx, info.Worktree, argv, &text)
+		if errors.Is(err, exec.ErrNotFound) {
+			fmt.Fprintf(a.out, "Nie ma programu %q, pokazuję git diff.\n", argv[0])
+			if err := a.gitDiff(ctx, repo, info.Base); err != nil {
+				return err
+			}
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("%w; uwagi nie zostały zapisane", err)
+		}
+		if many && strings.TrimSpace(text.String()) != "" {
+			fmt.Fprintf(&notes, "## Repozytorium %s\n\n", info.Name)
+		}
+		notes.WriteString(text.String())
+		if many {
+			notes.WriteString("\n")
+		}
+	}
+	if errors.Is(err, exec.ErrNotFound) {
 		fmt.Fprintln(a.out, "Uwagi podasz przez: flow rework \"<uwagi>\"")
 		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("%w; uwagi nie zostały zapisane", err)
 	}
 	if err := e.SaveHumanReview(ctx, notes.String()); err != nil {
 		return err
@@ -274,7 +296,10 @@ func (a *app) done(ctx context.Context, force bool) error {
 	if err := e.Done(ctx, force); err != nil {
 		return err
 	}
-	fmt.Fprintf(a.out, "Zgoda zapisana. Dalej możesz:\n  połączyć kod lokalnie:   flow merge\n  albo wysłać branch i otworzyć pull request:   git push -u origin %s\n", quote(st.Branch))
+	fmt.Fprintf(a.out, "Zgoda zapisana. Dalej możesz:\n  połączyć kod lokalnie:   flow merge\n  albo wysłać branch i otworzyć pull request:\n")
+	for _, r := range st.Repos {
+		fmt.Fprintf(a.out, "    git%s push -u origin %s\n", in(st, r.Worktree), quote(st.Branch))
+	}
 	return nil
 }
 
@@ -290,29 +315,68 @@ func (a *app) merge(ctx context.Context, _ []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(a.out, "Merge: %s -> %s\nCommity: %d\n", info.Branch, info.Base, info.Commits)
-	a.critical(info.CriticalFiles)
-	question := fmt.Sprintf("Połączyć %s z %s?", info.Branch, info.Base)
-	if info.AlreadyMerged {
-		question = fmt.Sprintf("Kod jest już w %s. Zapisać zadanie jako połączone?", info.Base)
-	} else {
-		if info.BehindOrigin {
-			fmt.Fprintf(a.out, "Uwaga: lokalny %s jest za origin według ostatniego git fetch.\n", info.Base)
+	st, _, err := e.Status(ctx)
+	if err != nil {
+		return err
+	}
+	many := len(st.Repos) > 1
+	var joins, merged []string
+	for _, r := range info.Repos {
+		if many {
+			fmt.Fprintf(a.out, "\n%s\n", r.Name)
 		}
-		if info.BaseMoved {
-			fmt.Fprintf(a.out, "Uwaga: %s zmienił się od początku zadania, a połączonego kodu nikt nie testował.\n", info.Base)
+		if r.AlreadyMerged {
+			fmt.Fprintf(a.out, "Kod jest już w %s, zapiszę tylko, że jest połączony.\n", r.Base)
+			merged = append(merged, r.Base)
+			continue
 		}
+		join := info.Branch + " z " + r.Base
+		if many {
+			join = r.Name + ": " + join
+		}
+		joins = append(joins, join)
+		fmt.Fprintf(a.out, "Merge: %s -> %s\nCommity: %d\n", info.Branch, r.Base, r.Commits)
+		a.critical(r.CriticalFiles)
+		if r.BehindOrigin {
+			fmt.Fprintf(a.out, "Uwaga: lokalny %s jest za origin według ostatniego git fetch.\n", r.Base)
+		}
+		if r.BaseMoved {
+			fmt.Fprintf(a.out, "Uwaga: %s zmienił się od początku zadania, a połączonego kodu nikt nie testował.\n", r.Base)
+		}
+	}
+	question := "Połączyć " + strings.Join(joins, ", ") + "?"
+	if len(joins) == 0 {
+		question = "Zapisać zadanie jako połączone?"
 	}
 	if err := a.confirm(ctx, question); err != nil {
 		return err
 	}
-	commit, err := e.Merge(ctx, info)
+	done, err := e.Merge(ctx, info)
+	for _, m := range done {
+		name := m.Base
+		if many {
+			name = m.Name + ": " + name
+		}
+		fmt.Fprintf(a.out, "Gotowe, %s wskazuje na %s.\n", name, short(m.Commit))
+	}
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(a.out, "Gotowe, %s wskazuje na %s. Niczego nie wysłałem, zrobi to komenda:\n  git push origin %s\n",
-		info.Base, short(commit), quote(info.Base))
+	fmt.Fprintln(a.out, "Niczego nie wysłałem, zrobi to:")
+	for _, r := range st.Repos {
+		if r.ToMerge() || r.MergeCommit != "" {
+			fmt.Fprintf(a.out, "  git%s push origin %s\n", in(st, r.Worktree), quote(r.BaseBranch))
+		}
+	}
 	return nil
+}
+
+// in dodaje katalog do komendy Gita, gdy zadanie ma kilka repozytoriów.
+func in(st state.State, dir string) string {
+	if len(st.Repos) < 2 {
+		return ""
+	}
+	return " -C " + quote(dir)
 }
 
 func (a *app) cancel(ctx context.Context, _ []string) error {
@@ -377,20 +441,12 @@ func quote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// showProgress pokazuje człowiekowi logi pracy i budowania kontenera.
-func (a *app) showProgress(e *engine.Engine) {
-	e.Output = a.logs
-	if c, ok := e.Container.(interface{ SetLog(io.Writer) }); ok {
-		c.SetLog(a.logs)
-	}
-}
-
 func (a *app) up(ctx context.Context, _ []string) error {
 	e, err := a.engine(ctx)
 	if err != nil {
 		return err
 	}
-	a.showProgress(e)
+	e.Output = a.logs
 	if err := e.Up(ctx); err != nil {
 		return err
 	}
@@ -418,21 +474,63 @@ func (a *app) trust(ctx context.Context, _ []string) error {
 	if err != nil {
 		return err
 	}
-	store, ok := e.Trust.(trust.Store)
-	if !ok {
-		return errors.New("brak modułu zatwierdzania")
-	}
-	now, err := store.Current()
+	st, _, err := e.Status(ctx)
 	if err != nil {
 		return err
 	}
-	old, err := store.Approved()
+	for i, r := range a.trustTargets(ctx, st) {
+		if i > 0 {
+			fmt.Fprintln(a.out)
+		}
+		if err := a.trustRepo(ctx, e, st, r); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// trustTargets wybiera repozytorium z podanego katalogu, a spoza katalogów
+// zadania wszystkie jego repozytoria.
+func (a *app) trustTargets(ctx context.Context, st state.State) []state.Repo {
+	dir, err := filepath.Abs(a.repo.Value.String())
+	if err != nil {
+		return st.Repos
+	}
+	if repo, err := gitx.Find(ctx, dir); err == nil {
+		for _, r := range st.Repos {
+			if r.Worktree == repo.Root {
+				return []state.Repo{r}
+			}
+		}
+	}
+	return st.Repos
+}
+
+func (a *app) trustRepo(ctx context.Context, e *engine.Engine, st state.State, r state.Repo) error {
+	store := a.Trust(r)
+	now, err := store.Files()
 	if err != nil {
 		return err
+	}
+	// Zadanie wymaga dokładnie swojego odcisku, więc powrót do wersji
+	// zatwierdzonej kiedyś też potrzebuje zgody.
+	old, err := store.Approved(r.TrustHash)
+	if err != nil {
+		return err
+	}
+	if st.Phase == state.Idle {
+		if old, err = store.Approved(now.Fingerprint()); err != nil {
+			return err
+		}
+		if old == nil {
+			if old, err = store.Latest(); err != nil {
+				return err
+			}
+		}
 	}
 	if old != nil && old.Fingerprint() == now.Fingerprint() {
 		fmt.Fprintln(a.out, "Konfiguracja jest już zatwierdzona i się nie zmieniła.")
-		return a.remember(ctx, e)
+		return a.remember(ctx, r)
 	}
 	diff, err := trust.Diff(ctx, old, now)
 	if err != nil {
@@ -452,38 +550,28 @@ func (a *app) trust(ctx context.Context, _ []string) error {
 	if now.HasInitializeCommand() {
 		fmt.Fprintln(a.out, "Uwaga: initializeCommand działa na Twoim komputerze, poza kontenerem, przy każdym jego starcie. Skryptów spoza .devcontainer, które uruchamia, flow nie pilnuje, a agent może je zmienić. Dlatego flow up odmówi, dopóki nie ustawisz allow_unsafe_container w ~/.config/flow/config.json.")
 	}
-	if err := a.confirm(ctx, "Zatwierdzić tę konfigurację dla "+e.Workspace+"?"); err != nil {
+	if err := a.confirm(ctx, "Zatwierdzić tę konfigurację dla "+r.Worktree+"?"); err != nil {
 		return err
 	}
 	// Zapis obejmuje to, co człowiek zobaczył, nawet gdy pliki już są inne.
-	if err := e.ApproveTrust(func() error { return store.Approve(now) }); err != nil {
+	if err := e.ApproveTrust(ctx, r.Worktree, func() (string, error) { return store.Approve(now) }); err != nil {
 		return err
 	}
 	fmt.Fprintln(a.out, "Zatwierdzone.")
-	return a.remember(ctx, e)
+	return a.remember(ctx, r)
 }
 
 // remember dopisuje repozytorium do listy dla flow status --all.
-func (a *app) remember(ctx context.Context, e *engine.Engine) error {
-	repo, ok := e.Repo.(gitx.Repo)
-	if !ok {
-		return errors.New("brak modułu Gita")
-	}
-	if err := a.Repos.Add(ctx, repos.Of(repo)); err != nil {
+func (a *app) remember(ctx context.Context, r state.Repo) error {
+	if err := a.Repos.Add(ctx, repos.Of(gitx.Repo{Common: r.CommonDir})); err != nil {
 		return fmt.Errorf("konfiguracja jest zatwierdzona, ale flow status --all nie pokaże tego repozytorium: %w", err)
 	}
 	return nil
 }
 
 // warnHooks: własny git człowieka uruchomiłby hooki, które może zmienić agent.
-func (a *app) warnHooks(ctx context.Context, e *engine.Engine) error {
-	r, ok := e.Repo.(interface {
-		HooksInWorkspace(context.Context) (string, error)
-	})
-	if !ok {
-		return nil
-	}
-	path, err := r.HooksInWorkspace(ctx)
+func (a *app) warnHooks(ctx context.Context, repo gitx.Repo) error {
+	path, err := repo.HooksInWorkspace(ctx)
 	if path != "" {
 		fmt.Fprintf(a.out, "Uwaga: core.hooksPath wskazuje na %s w projekcie. Sprawdź te pliki, zanim użyjesz własnego gita, bo agent może je zmienić.\n", path)
 	}

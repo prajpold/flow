@@ -3,73 +3,153 @@ package devcontainer
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/prajpold/flow/internal/engine"
 	"github.com/prajpold/flow/internal/trust"
 )
 
 const workspaceVar = "${containerWorkspaceFolder}"
 
-// override dopisuje do zatwierdzonej konfiguracji montowanie repozytorium
-// agenta. --override-config zastępuje całą konfigurację, a --mount nie
-// przyjmuje readonly.
-func (c *Container) override(files trust.Snapshot) ([]byte, error) {
-	name, data := files.Devcontainer()
-	cfg, err := trust.ParseJSONC(data)
+// config czyta zatwierdzoną konfigurację głównego repozytorium.
+func (c *Container) config() (name string, cfg map[string]any, err error) {
+	files, err := c.Trust.Approved(c.Hash)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", name, err)
+		return "", nil, err
+	}
+	if files == nil {
+		return "", nil, engine.ErrUntrusted
+	}
+	name, data := files.Devcontainer()
+	if cfg, err = trust.ParseJSONC(data); err != nil {
+		return "", nil, fmt.Errorf("%s: %w", name, err)
+	}
+	return name, cfg, nil
+}
+
+// Dirs zwraca katalogi repozytoriów w kontenerze. Pozostałe leżą obok
+// głównego, więc ../<nazwa> działa tak samo jak na hoście.
+func (c *Container) Dirs() ([]string, error) {
+	_, cfg, err := c.config()
+	if err != nil {
+		return nil, err
+	}
+	return c.dirs(cfg)
+}
+
+func (c *Container) dirs(cfg map[string]any) ([]string, error) {
+	main := "/workspaces/" + filepath.Base(c.root())
+	if v, ok := cfg["workspaceFolder"].(string); ok && v != "" {
+		main = path.Clean(c.expand(v))
+	}
+	out := []string{main}
+	parent := path.Dir(main)
+	for _, r := range c.Repos[1:] {
+		dir := path.Join(parent, r.Name)
+		if !path.IsAbs(dir) || strings.ContainsAny(dir, ",\"") {
+			return nil, fmt.Errorf("katalog %s w kontenerze ma niedozwoloną nazwę", dir)
+		}
+		if parent == "/" && systemDirs[r.Name] {
+			return nil, fmt.Errorf("repozytorium %s zasłoniłoby katalog systemowy %s w kontenerze; ustaw workspaceFolder na podkatalog, na przykład /workspaces/%s", r.Name, dir, path.Base(main))
+		}
+		out = append(out, dir)
+	}
+	return out, nil
+}
+
+var systemDirs = map[string]bool{
+	"bin": true, "boot": true, "dev": true, "etc": true, "flow-git": true, "home": true, "lib": true, "lib64": true,
+	"media": true, "mnt": true, "opt": true, "proc": true, "root": true, "run": true, "sbin": true, "srv": true,
+	"sys": true, "tmp": true, "usr": true, "var": true,
+}
+
+// override dopisuje do zatwierdzonej konfiguracji montowanie repozytoriów
+// i etykiety. --override-config zastępuje całą konfigurację, a --mount nie
+// przyjmuje readonly. hash nie obejmuje etykiet, bo jest jedną z nich.
+func (c *Container) override() (data []byte, hash string, err error) {
+	name, cfg, err := c.config()
+	if err != nil {
+		return nil, "", err
 	}
 	if !c.AllowUnsafe {
 		if err := c.safeConfig(cfg); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 	}
-	if strings.ContainsAny(c.agentGit(), ",\"") {
-		return nil, fmt.Errorf("ścieżka %s zawiera znak, którego nie przyjmuje Docker", c.agentGit())
+	dirs, err := c.dirs(cfg)
+	if err != nil {
+		return nil, "", err
 	}
 	mounts, ok := cfg["mounts"].([]any)
 	if !ok && cfg["mounts"] != nil {
-		return nil, fmt.Errorf("%s: mounts musi być listą", name)
+		return nil, "", fmt.Errorf("%s: mounts musi być listą", name)
 	}
-	if c.Repo.Linked() {
-		mounts = append(mounts,
-			"source="+c.gitFile()+",target="+workspaceVar+"/.git,type=bind,readonly",
-			"source="+c.agentGit()+",target="+linkedGit+",type=bind")
-	} else {
-		mounts = append(mounts, "source="+c.agentGit()+",target="+workspaceVar+"/.git,type=bind")
-	}
-	cfg["mounts"] = mounts
-
 	env, ok := cfg["containerEnv"].(map[string]any)
 	if !ok {
 		if cfg["containerEnv"] != nil {
-			return nil, fmt.Errorf("%s: containerEnv musi być obiektem", name)
+			return nil, "", fmt.Errorf("%s: containerEnv musi być obiektem", name)
 		}
 		env = map[string]any{}
 	}
-	if err := safeDirectory(env); err != nil {
-		return nil, fmt.Errorf("%s: %w", name, err)
+	for i, r := range c.Repos {
+		if strings.ContainsAny(r.agentGit()+r.Git.Root, ",\"") {
+			return nil, "", fmt.Errorf("ścieżka %s albo %s zawiera znak, którego nie przyjmuje Docker", r.agentGit(), r.Git.Root)
+		}
+		dir := dirs[i]
+		if i == 0 {
+			dir = workspaceVar
+		} else {
+			mounts = append(mounts, "source="+r.Git.Root+",target="+dir+",type=bind")
+		}
+		if r.Git.Linked() {
+			mounts = append(mounts,
+				"source="+r.gitFile()+",target="+dir+"/.git,type=bind,readonly",
+				"source="+r.agentGit()+",target="+r.boxGit()+",type=bind")
+		} else {
+			mounts = append(mounts, "source="+r.agentGit()+",target="+dir+"/.git,type=bind")
+		}
+		if err := safeDirectory(env, dir); err != nil {
+			return nil, "", fmt.Errorf("%s: %w", name, err)
+		}
 	}
-	cfg["containerEnv"] = env
+	cfg["mounts"], cfg["containerEnv"] = mounts, env
+	if data, err = encode(cfg); err != nil {
+		return nil, "", err
+	}
+	sum := sha256.Sum256(data)
+	hash = hex.EncodeToString(sum[:])
+	args, ok := cfg["runArgs"].([]any)
+	if !ok && cfg["runArgs"] != nil {
+		return nil, "", fmt.Errorf("%s: runArgs musi być listą", name)
+	}
+	cfg["runArgs"] = append(args, "--label", taskLabel+"="+c.Task, "--label", configLabel+"="+hash)
+	data, err = encode(cfg)
+	return data, hash, err
+}
 
+func encode(cfg map[string]any) ([]byte, error) {
 	var out bytes.Buffer
 	enc := json.NewEncoder(&out)
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
-	err = enc.Encode(cfg)
+	err := enc.Encode(cfg)
 	return out.Bytes(), err
 }
 
 // safeDirectory dodaje do ustawień Gita w kontenerze safe.directory. Bez tego
 // Git na Colimie przez chwilę po starcie zgłasza "dubious ownership".
-func safeDirectory(env map[string]any) error {
+func safeDirectory(env map[string]any, dir string) error {
 	n := 0
 	if v, ok := env["GIT_CONFIG_COUNT"]; ok {
 		var err error
@@ -79,7 +159,7 @@ func safeDirectory(env map[string]any) error {
 	}
 	i := strconv.Itoa(n)
 	env["GIT_CONFIG_KEY_"+i] = "safe.directory"
-	env["GIT_CONFIG_VALUE_"+i] = workspaceVar
+	env["GIT_CONFIG_VALUE_"+i] = dir
 	env["GIT_CONFIG_COUNT"] = strconv.Itoa(n + 1)
 	return nil
 }
@@ -173,9 +253,9 @@ func (c *Container) expand(s string) string {
 			}
 			return fallback
 		case name == "localWorkspaceFolder":
-			return c.Repo.Root
+			return c.root()
 		case name == "localWorkspaceFolderBasename":
-			return filepath.Base(c.Repo.Root)
+			return filepath.Base(c.root())
 		}
 		return ""
 	})
@@ -188,7 +268,7 @@ func (c *Container) hostPaths(source string) []string {
 	case filepath.IsAbs(source):
 		return []string{source}
 	case strings.Contains(source, "/"), strings.HasPrefix(source, "."):
-		return []string{filepath.Join(c.Repo.Root, source), filepath.Join(c.Home, source)}
+		return []string{filepath.Join(c.root(), source), filepath.Join(c.Home, source)}
 	}
 	return nil // nazwa wolumenu
 }
@@ -222,15 +302,24 @@ func mountSource(mount string) string {
 // taki katalog na dowiązanie do dowolnego miejsca na hoście, a Docker
 // zamontuje jego cel.
 func (c *Container) insideWorkspace(source string) string {
-	root, err := os.Stat(c.Repo.Root)
+	for _, r := range c.Repos {
+		if why := insideOf(r.Git.Root, source); why != "" {
+			return why
+		}
+	}
+	return ""
+}
+
+func insideOf(workspace, source string) string {
+	root, err := os.Stat(workspace)
 	if err != nil {
 		return "nie można sprawdzić katalogu projektu: " + err.Error()
 	}
 	for _, src := range realPaths(source) {
-		if src == c.Repo.Root {
+		if src == workspace {
 			continue
 		}
-		inside := contains(c.Repo.Root, src)
+		inside := contains(workspace, src)
 		// Porównanie plików wykrywa inną wielkość liter i dowiązania w ścieżce.
 		for dir := filepath.Dir(src); !inside && dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
 			info, err := os.Stat(dir)
@@ -268,10 +357,11 @@ func (c *Container) danger(source string) string {
 }
 
 // forbidden to montowania zakazane zawsze, także z allow_unsafe_container:
-// stan i token flow oraz prawdziwe .git.
-func (c *Container) forbidden(source, target, workspace string) string {
+// stan i token flow oraz prawdziwe .git. dirs to katalogi repozytoriów
+// w kontenerze.
+func (c *Container) forbidden(source, target string, dirs []string) string {
 	for _, src := range realPaths(source) {
-		if src == c.agentGit() || src == c.gitFile() {
+		if c.agentPath(src) {
 			return ""
 		}
 		if contains(src, c.Home) {
@@ -282,15 +372,22 @@ func (c *Container) forbidden(source, target, workspace string) string {
 				return "kontener ma dostęp do katalogu flow (" + source + ")"
 			}
 		}
-		// W katalogu projektu prawdziwe .git zasłania repozytorium agenta.
-		if src == c.Repo.Root && target == workspace {
-			continue
-		}
-		if contains(src, c.Repo.Common) || contains(c.Repo.Common, src) {
-			return "kontener ma dostęp do prawdziwego .git (" + source + ")"
+		for i, r := range c.Repos {
+			// W katalogu projektu prawdziwe .git zasłania repozytorium agenta.
+			if src == r.Git.Root && target == dirs[i] {
+				continue
+			}
+			if contains(src, r.Git.Common) || contains(r.Git.Common, src) {
+				return "kontener ma dostęp do prawdziwego .git (" + source + ")"
+			}
 		}
 	}
 	return ""
+}
+
+// agentPath: to montowanie dodał sam flow.
+func (c *Container) agentPath(src string) bool {
+	return slices.ContainsFunc(c.Repos, func(r Repo) bool { return src == r.agentGit() || src == r.gitFile() })
 }
 
 // contains mówi, czy inner to outer albo coś w nim.
@@ -350,6 +447,11 @@ func (c *Container) safe(ctx context.Context, res upResult) error {
 			return err
 		}
 	}
+	dirs, err := c.Dirs()
+	if err != nil {
+		return err
+	}
+	dirs[0] = res.WorkspaceFolder
 	for _, box := range info {
 		if box.HostConfig.Privileged && !c.AllowUnsafe {
 			return errors.New("kontener działa jako privileged" + allowHint)
@@ -358,14 +460,14 @@ func (c *Container) safe(ctx context.Context, res upResult) error {
 			if m.Type != "bind" {
 				continue
 			}
-			if why := c.forbidden(m.Source, m.Destination, res.WorkspaceFolder); why != "" {
+			if why := c.forbidden(m.Source, m.Destination, dirs); why != "" {
 				return errors.New(why)
 			}
 			if c.AllowUnsafe {
 				continue
 			}
 			why := c.danger(m.Source)
-			if why == "" && m.Source != c.agentGit() && m.Source != c.gitFile() {
+			if why == "" && !c.agentPath(m.Source) {
 				why = c.insideWorkspace(m.Source)
 			}
 			if why != "" {

@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 
@@ -24,9 +25,10 @@ import (
 	"github.com/prajpold/flow/internal/state"
 )
 
-// Store trzyma zatwierdzoną wersję plików jednego worktree.
+// Store trzyma zatwierdzone wersje plików repozytorium. Każda treść ma osobny
+// katalog, więc nowy worktree z tą samą treścią nie wymaga nowej zgody.
 type Store struct {
-	Dir       string // trust/<workspace-id>
+	Dir       string // repos/<repo-id>/trust
 	Workspace string
 }
 
@@ -54,12 +56,15 @@ func (s Snapshot) Fingerprint() string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// Current czyta pliki z workspace.
-func (s Store) Current() (Snapshot, error) { return collect(s.Workspace) }
+// Files czyta pliki z workspace.
+func (s Store) Files() (Snapshot, error) { return collect(s.Workspace) }
 
-// Approved zwraca zatwierdzoną kopię albo nil, gdy nic nie zatwierdzono.
-func (s Store) Approved() (Snapshot, error) {
-	path := filepath.Join(s.Dir, approvedFile)
+// Approved zwraca zatwierdzoną kopię o tym odcisku albo nil, gdy jej nie ma.
+func (s Store) Approved(hash string) (Snapshot, error) {
+	if hash == "" || strings.Trim(hash, "0123456789abcdef") != "" {
+		return nil, nil
+	}
+	path := filepath.Join(s.Dir, hash, approvedFile)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -71,42 +76,73 @@ func (s Store) Approved() (Snapshot, error) {
 	if err := json.Unmarshal(data, &a); err != nil {
 		return nil, fmt.Errorf("uszkodzony plik %s: %w", path, err)
 	}
-	if a.Files.Fingerprint() != a.Fingerprint {
+	if a.Files.Fingerprint() != hash {
 		return nil, fmt.Errorf("uszkodzony plik %s: odcisk nie pasuje do treści", path)
 	}
 	return a.Files, nil
 }
 
+// Latest zwraca ostatnio zatwierdzoną kopię albo nil. Służy tylko do pokazania
+// różnic człowiekowi.
+func (s Store) Latest() (Snapshot, error) {
+	files, err := filepath.Glob(filepath.Join(s.Dir, "*", approvedFile))
+	if err != nil {
+		return nil, err
+	}
+	var hash string
+	var newest time.Time
+	for _, f := range files {
+		info, err := os.Stat(f)
+		if err != nil {
+			return nil, err
+		}
+		if info.ModTime().After(newest) {
+			newest, hash = info.ModTime(), filepath.Base(filepath.Dir(f))
+		}
+	}
+	return s.Approved(hash)
+}
+
 // Approve zapisuje dokładnie to, co człowiek obejrzał, a nie to, co jest
 // teraz w workspace.
-func (s Store) Approve(files Snapshot) error {
-	data, err := json.Marshal(approved{Fingerprint: files.Fingerprint(), Files: files})
+func (s Store) Approve(files Snapshot) (hash string, err error) {
+	hash = files.Fingerprint()
+	data, err := json.Marshal(approved{Fingerprint: hash, Files: files})
 	if err != nil {
-		return err
+		return "", err
 	}
-	return state.Task{Dir: s.Dir}.Write(approvedFile, data)
+	return hash, state.Task{Dir: filepath.Join(s.Dir, hash)}.Write(approvedFile, data)
 }
 
-func (s Store) Check(context.Context) error {
-	ok, err := s.Approved()
+// Current zwraca odcisk plików z workspace, jeśli jest zatwierdzony.
+func (s Store) Current(context.Context) (string, error) {
+	now, err := s.Files()
 	if err != nil {
-		return err
+		return "", fmt.Errorf("%w (%v)", engine.ErrUntrusted, err)
+	}
+	hash := now.Fingerprint()
+	ok, err := s.Approved(hash)
+	if err != nil {
+		return "", err
 	}
 	if ok == nil {
-		return engine.ErrUntrusted
+		return "", engine.ErrUntrusted
 	}
-	now, err := s.Current()
-	if err != nil {
-		return fmt.Errorf("%w (%v)", engine.ErrUntrusted, err)
-	}
-	if now.Fingerprint() != ok.Fingerprint() {
-		return engine.ErrUntrusted
-	}
-	return nil
+	return hash, nil
 }
 
-func (s Store) RepoConfig(context.Context) ([]byte, error) {
-	files, err := s.Approved()
+// Check wymaga dokładnie tego odcisku. Inaczej agent mógłby przywrócić starszą,
+// luźniejszą wersję, którą człowiek kiedyś zatwierdził.
+func (s Store) Check(ctx context.Context, hash string) error {
+	now, err := s.Current(ctx)
+	if err == nil && now != hash {
+		return engine.ErrUntrusted
+	}
+	return err
+}
+
+func (s Store) RepoConfig(_ context.Context, hash string) ([]byte, error) {
+	files, err := s.Approved(hash)
 	if err != nil {
 		return nil, err
 	}

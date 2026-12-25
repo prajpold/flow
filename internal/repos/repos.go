@@ -106,6 +106,8 @@ type Overview struct {
 	// wspólny dla wszystkich zadań.
 	LimitUntil time.Time `json:"usage_limit_until,omitzero"`
 	Repos      []Status  `json:"repos"`
+	// Errors to zadania, których stanu nie da się odczytać.
+	Errors []string `json:"errors"`
 }
 
 type Status struct {
@@ -113,9 +115,9 @@ type Status struct {
 	// Label to nazwa, która odróżnia repozytorium od pozostałych.
 	Label string `json:"label"`
 	// Available jest fałszem, gdy ścieżka zniknęła. Stan zadań zostaje.
-	Available bool     `json:"available"`
-	Errors    []string `json:"errors"`
-	Tasks     []Task   `json:"tasks"`
+	Available bool `json:"available"`
+	// Tasks to zadania, w których to repozytorium jest główne.
+	Tasks []Task `json:"tasks"`
 }
 
 type Task struct {
@@ -126,62 +128,62 @@ type Task struct {
 	Allowed          []state.Action `json:"allowed"`
 }
 
-// Collect zbiera stany bez brania blokad. Błąd jednego repozytorium albo
-// zadania trafia do Status.Errors i nie zasłania pozostałych.
+// Collect zbiera stany bez brania blokad. Błąd jednego zadania trafia do
+// Errors i nie zasłania pozostałych.
 func (x Index) Collect(now time.Time) (Overview, error) {
 	list, err := x.Load()
 	if err != nil {
 		return Overview{}, err
 	}
-	all := Overview{Repos: make([]Status, 0, len(list))}
+	all := Overview{Repos: make([]Status, 0, len(list)), Errors: []string{}}
+	store := state.Store{Root: x.Root}
+	slugs, err := store.Slugs()
+	if err != nil {
+		return Overview{}, err
+	}
+	tasks := map[string][]Task{}
+	for _, slug := range slugs {
+		t, err := load(store, slug)
+		if err != nil {
+			all.Errors = append(all.Errors, err.Error())
+			continue
+		}
+		st := t.State
+		if st.Phase == state.Idle {
+			continue
+		}
+		if b := st.Blocked; b != nil && b.Reason == state.UsageLimit && b.RetryAfter.After(now) && b.RetryAfter.After(all.LimitUntil) {
+			all.LimitUntil = b.RetryAfter
+		}
+		main := Of(gitx.Repo{Common: st.Main().CommonDir})
+		if len(tasks[main.ID]) == 0 && !slices.ContainsFunc(list, func(r Repo) bool { return r.ID == main.ID }) {
+			list = append(list, main)
+		}
+		tasks[main.ID] = append(tasks[main.ID], t)
+	}
 	labels := labels(list)
 	for i, r := range list {
-		s := x.collect(r)
-		s.Label = labels[i]
-		for _, t := range s.Tasks {
-			b := t.State.Blocked
-			if b != nil && b.Reason == state.UsageLimit && b.RetryAfter.After(now) && b.RetryAfter.After(all.LimitUntil) {
-				all.LimitUntil = b.RetryAfter
-			}
-		}
+		s := Status{Repo: r, Label: labels[i], Available: available(r.Path), Tasks: append([]Task{}, tasks[r.ID]...)}
+		slices.SortStableFunc(s.Tasks, func(a, b Task) int { return b.State.UpdatedAt.Compare(a.State.UpdatedAt) })
 		all.Repos = append(all.Repos, s)
 	}
 	return all, nil
 }
 
-func (x Index) collect(r Repo) Status {
-	s := Status{Repo: r, Available: available(r.Path), Errors: []string{}, Tasks: []Task{}}
-	fail := func(err error) { s.Errors = append(s.Errors, err.Error()) }
-	store := state.Store{Root: filepath.Join(x.Root, r.ID)}
-	slugs, err := store.Slugs()
+func load(store state.Store, slug string) (Task, error) {
+	st, err := store.Task(slug).Load()
 	if err != nil {
-		fail(err)
+		return Task{}, err
 	}
-	for _, slug := range slugs {
-		st, err := store.Task(slug).Load()
-		if err != nil {
-			fail(err)
-			continue
-		}
-		if st.Phase == state.Idle {
-			continue
-		}
-		t := Task{State: st, Allowed: []state.Action{}}
-		folder := st.Devcontainer.WorkspaceFolder
-		t.WorkspaceMissing = !isDir(folder)
-		pid, held, err := store.LockOwner(state.WorkspaceID(folder))
-		if err != nil {
-			fail(err)
-		}
-		// W tym samym katalogu może właśnie pracować inne zadanie.
-		t.Running = held && st.Run.Active && st.Run.PID == pid
-		if !t.Running {
-			t.Allowed = append(t.Allowed, st.Allowed()...)
-		}
-		s.Tasks = append(s.Tasks, t)
+	t := Task{State: st, Allowed: []state.Action{}}
+	t.WorkspaceMissing = slices.ContainsFunc(st.Repos, func(r state.Repo) bool { return !isDir(r.Worktree) })
+	if _, t.Running, err = store.LockOwner(slug); err != nil {
+		return Task{}, err
 	}
-	slices.SortStableFunc(s.Tasks, func(a, b Task) int { return b.State.UpdatedAt.Compare(a.State.UpdatedAt) })
-	return s
+	if !t.Running {
+		t.Allowed = append(t.Allowed, st.Allowed()...)
+	}
+	return t, nil
 }
 
 func available(path string) bool {

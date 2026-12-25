@@ -14,12 +14,13 @@ import (
 // Nazwy artefaktów w katalogu zadania.
 const (
 	StateFile       = "state.json"
-	ConfigFile      = "config.json"
+	ConfigDir       = "config"
 	TaskFile        = "task.txt"
 	PlanFile        = "plan.md"
 	ReviewFile      = "review.md"
 	HumanReviewFile = "human-review.md"
 	TestsLog        = "tests.log"
+	TestsTail       = "tests-tail.txt" // koniec ostatniego przebiegu dla agenta
 	AgentLog        = "agent.log"
 	AgentJSONL      = "agent.jsonl"
 )
@@ -27,12 +28,15 @@ const (
 // artifacts: state.json jest pierwszy celowo. Jeśli archiwizacja zostanie
 // przerwana, zadanie jest już w IDLE, a resztę plików zbierze następna.
 var artifacts = []string{
-	StateFile, ConfigFile, TaskFile, PlanFile, ReviewFile,
-	HumanReviewFile, TestsLog, AgentLog, AgentJSONL,
+	StateFile, ConfigDir, TaskFile, PlanFile, ReviewFile,
+	HumanReviewFile, TestsLog, TestsTail, AgentLog, AgentJSONL,
 }
 
-// Store to katalog ~/.local/state/flow/<repo-id>.
+// Store to katalog ~/.local/state/flow, wspólny dla wszystkich repozytoriów.
 type Store struct{ Root string }
+
+// RepoDir to katalog danych, które należą do repozytorium, a nie do zadania.
+func (s Store) RepoDir(repoID string) string { return filepath.Join(s.Root, "repos", repoID) }
 
 func (s Store) Task(slug string) Task {
 	return Task{Dir: filepath.Join(s.Root, "tasks", slug)}
@@ -56,7 +60,8 @@ func (s Store) Slugs() ([]string, error) {
 	return out, nil
 }
 
-// States wczytuje stany wszystkich zadań repozytorium.
+// States wczytuje stany wszystkich zadań, także te w IDLE, które mają jeszcze
+// swoje katalogi robocze.
 func (s Store) States() ([]State, error) {
 	slugs, err := s.Slugs()
 	if err != nil {
@@ -68,7 +73,7 @@ func (s Store) States() ([]State, error) {
 		if err != nil {
 			return nil, err
 		}
-		if st.Phase != Idle {
+		if len(st.Repos) > 0 {
 			out = append(out, st)
 		}
 	}
@@ -97,8 +102,8 @@ func (t Task) Load() (State, error) {
 		return State{}, fmt.Errorf("plik %s ma wersję %d, a ten flow obsługuje %d",
 			t.Path(StateFile), st.SchemaVersion, SchemaVersion)
 	}
-	if (st.Phase == Blocked) != (st.Blocked != nil) {
-		return State{}, fmt.Errorf("uszkodzony plik %s: faza %s nie pasuje do pola blocked", t.Path(StateFile), st.Phase)
+	if err := st.check(); err != nil {
+		return State{}, fmt.Errorf("uszkodzony plik %s: %w", t.Path(StateFile), err)
 	}
 	return st, nil
 }
@@ -111,13 +116,15 @@ func (t Task) Save(st State) error {
 	return t.Write(StateFile, append(data, '\n'))
 }
 
-// Write zapisuje plik atomowo: po awarii zostaje stara albo nowa treść.
+// Write zapisuje plik atomowo: po awarii zostaje stara albo nowa treść. Nazwa
+// może zawierać podkatalog.
 func (t Task) Write(name string, data []byte) (err error) {
-	if err := os.MkdirAll(t.Dir, 0o700); err != nil {
+	dir := filepath.Dir(t.Path(name))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	// CreateTemp tworzy plik z prawami 0600.
-	f, err := os.CreateTemp(t.Dir, "."+name+".tmp-*")
+	f, err := os.CreateTemp(dir, "."+filepath.Base(name)+".tmp-*")
 	if err != nil {
 		return err
 	}
@@ -139,8 +146,11 @@ func (t Task) Write(name string, data []byte) (err error) {
 	if err = os.Rename(f.Name(), t.Path(name)); err != nil {
 		return err
 	}
-	return syncDir(t.Dir)
+	return syncDir(dir)
 }
+
+// ConfigPath to nazwa kopii konfiguracji repozytorium w katalogu zadania.
+func ConfigPath(repoID string) string { return filepath.Join(ConfigDir, repoID+".json") }
 
 // Read zwraca pusty tekst, gdy pliku nie ma.
 func (t Task) Read(name string) (string, error) {
@@ -161,6 +171,11 @@ func (t Task) OpenLog(name string) (*os.File, error) {
 
 // Tail zwraca najwyżej tyle ostatnich linii pliku i nie więcej niż maxBytes.
 func (t Task) Tail(name string, lines int, maxBytes int64) (string, error) {
+	return t.TailFrom(name, 0, lines, maxBytes)
+}
+
+// TailFrom robi to samo, ale pomija wszystko przed pozycją from.
+func (t Task) TailFrom(name string, from int64, lines int, maxBytes int64) (string, error) {
 	f, err := os.Open(t.Path(name))
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
@@ -173,7 +188,7 @@ func (t Task) Tail(name string, lines int, maxBytes int64) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	data, err := io.ReadAll(io.NewSectionReader(f, max(0, info.Size()-maxBytes), maxBytes))
+	data, err := io.ReadAll(io.NewSectionReader(f, max(from, info.Size()-maxBytes), maxBytes))
 	if err != nil {
 		return "", err
 	}

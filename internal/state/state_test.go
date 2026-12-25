@@ -3,6 +3,7 @@ package state
 import (
 	"errors"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -10,13 +11,13 @@ import (
 )
 
 func TestSlug(t *testing.T) {
-	if got := Slug("feat/aml-risk-rules"); got != "feat-aml-risk-rules-ef0d9b" {
+	if got := Slug("r", "feat/aml-risk-rules"); !strings.HasPrefix(got, "feat-aml-risk-rules-") || len(got) != 26 {
 		t.Fatal(got)
 	}
-	if Slug("feat/a-b") == Slug("feat-a/b") {
-		t.Fatal("różne branche mają ten sam katalog")
+	if Slug("r", "feat/a-b") == Slug("r", "feat-a/b") || Slug("r", "x") == Slug("q", "x") {
+		t.Fatal("różne zadania mają ten sam katalog")
 	}
-	if got := Slug(".."); got == ".." || strings.Contains(Slug("a/../b"), "/") {
+	if got := Slug("r", ".."); got == ".." || strings.Contains(Slug("r", "a/../b"), "/") {
 		t.Fatal(got)
 	}
 }
@@ -27,7 +28,7 @@ func TestSaveLoad(t *testing.T) {
 	if err != nil || st.Phase != Idle {
 		t.Fatal(st, err)
 	}
-	st.Phase = PlanReview
+	st.Phase, st.Repos = PlanReview, []Repo{{ID: "r", Main: true}}
 	if err := task.Save(st); err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +38,7 @@ func TestSaveLoad(t *testing.T) {
 			t.Fatalf("brak %s w %s", want, raw)
 		}
 	}
-	if got, err := task.Load(); err != nil || got != st {
+	if got, err := task.Load(); err != nil || !reflect.DeepEqual(got, st) {
 		t.Fatal(got, err)
 	}
 	info, _ := os.Stat(task.Path(StateFile))
@@ -52,7 +53,11 @@ func TestSaveLoad(t *testing.T) {
 }
 
 func TestLoadRejectsBadFiles(t *testing.T) {
-	for _, data := range []string{`{`, `{"schema_version": 2}`, `{"schema_version": 1, "phase": "BLOCKED"}`} {
+	for _, data := range []string{`{`, `{"schema_version": 2}`, `{"schema_version": 1, "phase": "BLOCKED"}`,
+		`{"schema_version": 1, "phase": "DONE"}`,
+		`{"schema_version": 1, "phase": "DONE", "repos": [{"main": true}, {"main": true}]}`,
+		`{"schema_version": 1, "phase": "DONE", "repos": [{"main": true}], "iteration": {"repos": []}}`,
+	} {
 		task := Store{Root: t.TempDir()}.Task("x")
 		if err := task.Write(StateFile, []byte(data)); err != nil {
 			t.Fatal(err)
@@ -129,7 +134,13 @@ func TestAllowedAfterLimit(t *testing.T) {
 	if !st.Allows(ActResume) || !st.Allows(ActVerify) {
 		t.Fatal(st.Allowed())
 	}
-	if (State{Phase: Done, MergeCommit: "x"}).Allows(ActVerify) || slices.Contains(State{Phase: HumanReview}.Allowed(), ActMerge) {
+	done := State{Phase: Done, Repos: []Repo{{BaseCommit: "a", ApprovedCommit: "b", MergeCommit: "m"}, {BaseCommit: "a", ApprovedCommit: "a"}}}
+	if done.Allows(ActVerify) || done.Allows(ActMerge) || slices.Contains(State{Phase: HumanReview}.Allowed(), ActMerge) {
 		t.Fatal("niedozwolone przejście")
+	}
+	// Drugie repozytorium ma zmiany bez merge.
+	done.Repos[1].ApprovedCommit = "c"
+	if !done.Allows(ActVerify) || !done.Allows(ActMerge) {
+		t.Fatal(done.Allowed())
 	}
 }

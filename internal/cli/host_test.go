@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -11,7 +10,7 @@ import (
 	"time"
 
 	"github.com/prajpold/flow/internal/config"
-	"github.com/prajpold/flow/internal/engine"
+	"github.com/prajpold/flow/internal/host"
 	"github.com/prajpold/flow/internal/repos"
 	"github.com/prajpold/flow/internal/state"
 )
@@ -44,34 +43,34 @@ func newRepo(t *testing.T) (dir string, run func(args ...string)) {
 
 // project to prawdziwe repozytorium i silnik z prawdziwymi modułami, ale bez
 // Dockera i Claude'a.
-func project(t *testing.T) (h *host, dir string, run func(args ...string)) {
+func project(t *testing.T) (h *world, dir string, run func(args ...string)) {
 	t.Helper()
 	dir, run = newRepo(t)
 	run("switch", "-q", "-c", "feat/x")
 	t.Chdir(dir)
 	h = newHost(t)
 	home := os.Getenv("HOME")
-	h.env.Engine = func(ctx context.Context, dir string) (*engine.Engine, error) {
-		return hostEngine(ctx, home, dir, h.env.Config, h)
-	}
-	h.env.Repos = repos.Index{Root: stateRoot(home)}
+	real := host.Host{Home: home, Config: h.env.Config, Tokens: h}
+	h.env.Engine, h.env.Trust = real.Here, real.Trust
+	h.env.Repos = repos.Index{Root: host.StateDir(home)}
 	e, err := h.env.Engine(t.Context(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.root, h.ws = e.Store.Root, e.Workspace
+	h.root, h.ws, h.id = e.Store.Root, e.New.Main().Worktree, e.New.Main().ID
 	return h, dir, run
 }
 
 func TestHostStateCommands(t *testing.T) {
 	h, _, _ := project(t)
-	task := state.Store{Root: h.root}.Task(state.Slug("feat/x"))
+	e, _ := h.env.Engine(t.Context(), "")
+	task := state.Store{Root: h.root}.Task(h.slug("feat/x"))
 	task.Save(state.State{
-		SchemaVersion: 1, Phase: state.Blocked, LoopCount: 2, MaxLoops: 2, Round: 1,
-		Blocked:      &state.Block{Reason: state.MaxLoops, ResumePhase: state.AutoReview},
-		Devcontainer: state.Devcontainer{WorkspaceFolder: h.ws},
+		SchemaVersion: state.SchemaVersion, Phase: state.Blocked, LoopCount: 2, MaxLoops: 2, Round: 1,
+		Blocked: &state.Block{Reason: state.MaxLoops, ResumePhase: state.AutoReview},
+		Branch:  e.New.Branch, Slug: e.Slug, Repos: e.New.Repos,
 	})
-	task.Write(state.ConfigFile, []byte(`{"test_cmd":"x"}`))
+	task.Write(state.ConfigPath(h.id), []byte(`{"test_cmd":"x"}`))
 	h.want(0, "", "status")
 	h.contains(&h.stdout, "[BLOCKED max_loops] feat/x")
 	h.want(0, "", "reset-loops")
@@ -90,23 +89,26 @@ func TestHostStateCommands(t *testing.T) {
 func TestHostDoneAndMerge(t *testing.T) {
 	h, dir, run := project(t)
 	e, _ := h.env.Engine(t.Context(), "")
-	base, err := e.Repo.Head(t.Context())
+	git := host.Git(e.New.Main())
+	base, err := git.Head(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	os.WriteFile(filepath.Join(dir, "CLAUDE.md"), []byte("nowe\n"), 0o600)
 	run("add", ".")
 	run("commit", "-q", "-m", "zadanie")
-	tree, err := e.Repo.WorkTree(t.Context())
+	tree, err := git.WorkTree(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	task := state.Store{Root: h.root}.Task(state.Slug("feat/x"))
+	task := state.Store{Root: h.root}.Task(h.slug("feat/x"))
+	r := e.New.Repos[0]
+	r.BaseBranch, r.BaseCommit, r.VerifiedTree = "main", base, tree
 	task.Save(state.State{
-		SchemaVersion: 1, Phase: state.HumanReview, MaxLoops: 2, Round: 1, BaseCommit: base, VerifiedTree: tree,
-		Devcontainer: state.Devcontainer{WorkspaceFolder: h.ws},
+		SchemaVersion: state.SchemaVersion, Phase: state.HumanReview, MaxLoops: 2, Round: 1,
+		Branch: e.New.Branch, Slug: e.Slug, Repos: []state.Repo{r},
 	})
-	task.Write(state.ConfigFile, []byte(`{"test_cmd":"x","base_branch":"main"}`))
+	task.Write(state.ConfigPath(h.id), []byte(`{"test_cmd":"x","base_branch":"main"}`))
 	run("config", "core.hooksPath", ".husky")
 	h.user.ReviewCmd = []string{"true"}
 	h.want(0, "", "review")
@@ -170,13 +172,16 @@ func TestStatusAll(t *testing.T) {
 	h.contains(&h.stdout, "[IDLE] feat/y")
 
 	until := time.Now().Add(time.Hour)
-	for branch, st := range map[string]state.State{
-		"feat/x": {Phase: state.PlanReview, Devcontainer: state.Devcontainer{WorkspaceFolder: dir}},
-		"feat/y": {Phase: state.Blocked, Blocked: &state.Block{Reason: state.UsageLimit, ResumePhase: state.Implement, RetryAfter: until},
-			Devcontainer: state.Devcontainer{WorkspaceFolder: dir + "-y"}},
+	for path, st := range map[string]state.State{
+		dir:        {Phase: state.PlanReview},
+		dir + "-y": {Phase: state.Blocked, Blocked: &state.Block{Reason: state.UsageLimit, ResumePhase: state.Implement, RetryAfter: until}},
 	} {
-		st.SchemaVersion, st.Branch = state.SchemaVersion, branch
-		if err := (state.Store{Root: h.root}).Task(state.Slug(branch)).Save(st); err != nil {
+		e, err := h.env.Engine(t.Context(), path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.SchemaVersion, st.Branch, st.Slug, st.Repos = state.SchemaVersion, e.New.Branch, e.Slug, e.New.Repos
+		if err := e.Store.Task(e.Slug).Save(st); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -203,7 +208,7 @@ func TestUpAndDown(t *testing.T) {
 	h.want(0, "", "up")
 	h.contains(&h.stdout, "spełnia wymagania")
 	h.want(0, "", "down")
-	lock, err := state.Store{Root: h.root}.Lock(state.WorkspaceID(h.ws))
+	lock, err := state.Store{Root: h.root}.Lock(h.slug("feat/x"))
 	if err != nil {
 		t.Fatal(err)
 	}

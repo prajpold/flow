@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/prajpold/flow/internal/state"
 )
 
 // WriteBundle wypisuje branch z całą historią, ale bez innych refów.
@@ -21,10 +23,10 @@ func (r Repo) WriteBundle(ctx context.Context, branch string, out io.Writer) err
 }
 
 // ImportBundle przenosi na branch commity z paczki, którą przygotował agent.
-// Przy błędzie branch się nie zmienia. slug to nazwa tymczasowego refa i tak
-// jak branch pochodzi z hosta, nigdy z paczki.
-func (r Repo) ImportBundle(ctx context.Context, branch, slug, file string) (head string, err error) {
-	ref, tmp := "refs/heads/"+branch, "refs/flow/import/"+slug
+// Przy błędzie branch się nie zmienia. Nazwa brancha pochodzi z hosta, nigdy
+// z paczki.
+func (r Repo) ImportBundle(ctx context.Context, branch, file string) (head string, err error) {
+	ref, tmp := "refs/heads/"+branch, "refs/flow/import/"+state.WorkspaceID(r.Root)
 	current, err := r.Resolve(ctx, branch)
 	if err != nil {
 		return "", err

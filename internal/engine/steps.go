@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,14 +24,14 @@ func (s *session) plan(ctx context.Context) error {
 	if err := s.ready(ctx, true); err != nil {
 		return err
 	}
-	if err := s.prepareAgentRepo(ctx); err != nil {
+	if err := s.prepareAgentRepos(ctx); err != nil {
 		return err
 	}
 	task, err := s.task.Read(state.TaskFile)
 	if err != nil {
 		return err
 	}
-	before, err := s.Repo.WorkTree(ctx)
+	before, err := s.trees(ctx)
 	if err != nil {
 		return err
 	}
@@ -45,11 +47,11 @@ func (s *session) plan(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	after, err := s.Repo.WorkTree(ctx)
+	after, err := s.trees(ctx)
 	if err != nil {
 		return err
 	}
-	if after != before {
+	if !slices.Equal(after, before) {
 		return stop(state.WorkspaceModified, "pliki projektu zmieniły się podczas planowania")
 	}
 	if strings.TrimSpace(plan) == "" {
@@ -75,15 +77,20 @@ func (s *session) implement(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	now, err := s.Repo.WorkTree(ctx)
+	now, err := s.trees(ctx)
 	if err != nil {
 		return err
 	}
-	base, err := s.Repo.CommitTree(ctx, s.st.BaseCommit)
+	changed := false
+	err = s.each(func(i int, r state.Repo, git Repo) error {
+		base, err := git.CommitTree(ctx, r.BaseCommit)
+		changed = changed || base != now[i]
+		return err
+	})
 	if err != nil {
 		return err
 	}
-	if now == base {
+	if !changed {
 		return stop(state.NoChanges, "implementacja nie zmieniła kodu")
 	}
 	return s.update(func(st *state.State) {
@@ -92,13 +99,34 @@ func (s *session) implement(ctx context.Context) error {
 	})
 }
 
+// trees liczy odcisk kodu w każdym repozytorium.
+func (s *session) trees(ctx context.Context) ([]string, error) {
+	out := make([]string, len(s.st.Repos))
+	err := s.each(func(i int, _ state.Repo, git Repo) (err error) {
+		out[i], err = git.WorkTree(ctx)
+		return err
+	})
+	return out, err
+}
+
+func (s *session) sameTrees(ctx context.Context, it state.Iteration) (bool, error) {
+	now, err := s.trees(ctx)
+	return slices.EqualFunc(now, it.Repos, func(tree string, r state.RepoResult) bool { return tree == r.Tree }), err
+}
+
+// tests uruchamia testy wszystkich repozytoriów, także tych bez zmian i także
+// po nieudanych wcześniejszych, bo zmiana w jednym może zepsuć drugie.
 func (s *session) tests(ctx context.Context) error {
 	if err := s.ready(ctx, false); err != nil {
 		return err
 	}
-	tree, err := s.Repo.WorkTree(ctx)
+	trees, err := s.trees(ctx)
 	if err != nil {
 		return err
+	}
+	dirs, err := s.Container.Dirs()
+	if err != nil {
+		return stop(state.ContainerError, "%v", err)
 	}
 	file, err := s.task.OpenLog(state.TestsLog)
 	if err != nil {
@@ -109,31 +137,33 @@ func (s *session) tests(ctx context.Context) error {
 	fmt.Fprintf(log, "\n=== runda %d, iteracja %d/%d, %s ===\n",
 		s.st.Round, s.st.LoopCount+1, s.st.MaxLoops, time.Now().Format(time.RFC3339))
 
-	it := state.Iteration{Tree: tree}
-	err = s.exec(ctx, s.Timeouts.Tests, func(ctx context.Context, runID string) error {
-		var err error
-		it.TestsExitCode, err = s.Container.RunTests(ctx, runID, s.cfg.TestCmd, log)
-		if err == nil && it.TestsExitCode != 0 {
-			// Kod testów ubitych sygnałem to nie ich wynik.
-			return ctx.Err()
-		}
-		return err
-	})
-	switch {
-	case errors.Is(err, errTimeout):
-		it.TestsTimedOut = true
-		fmt.Fprintf(log, "\n=== przekroczony limit czasu %s ===\n", time.Duration(s.Timeouts.Tests))
-	case err != nil:
-		var h *halt
-		if errors.As(err, &h) || errors.Is(err, context.Canceled) {
+	it := state.Iteration{}
+	var tails strings.Builder
+	for i, r := range s.st.Repos {
+		from, err := file.Seek(0, io.SeekEnd)
+		if err != nil {
 			return err
 		}
-		return stop(state.ContainerError, "nie udało się uruchomić testów: %v", err)
-	case it.TestsExitCode == 126 || it.TestsExitCode == 127:
-		return stop(state.TestCmdError, "nie da się uruchomić test_cmd %q (kod %d)", s.cfg.TestCmd, it.TestsExitCode)
+		if len(s.st.Repos) > 1 {
+			fmt.Fprintf(log, "\n=== %s ===\n", r.Name)
+		}
+		res, err := s.testRepo(ctx, i, dirs[i], log)
+		if err != nil {
+			return s.named(i, err)
+		}
+		res.Tree = trees[i]
+		it.Repos = append(it.Repos, res)
+		tail, err := s.task.TailFrom(state.TestsLog, from, tailLines, tailBytes)
+		if err != nil {
+			return err
+		}
+		tails.WriteString(tail)
+	}
+	if err := s.task.Write(state.TestsTail, []byte(tails.String())); err != nil {
+		return err
 	}
 	// Druga kontrola jest po review. Ta pierwsza oszczędza limit Claude'a.
-	if err := s.unchanged(ctx, tree); err != nil {
+	if err := s.unchanged(ctx, it); err != nil {
 		return err
 	}
 	return s.update(func(st *state.State) {
@@ -142,12 +172,39 @@ func (s *session) tests(ctx context.Context) error {
 	})
 }
 
-func (s *session) unchanged(ctx context.Context, tree string) error {
-	now, err := s.Repo.WorkTree(ctx)
+func (s *session) testRepo(ctx context.Context, i int, dir string, log io.Writer) (res state.RepoResult, err error) {
+	cmd := s.cfg[i].TestCmd
+	err = s.exec(ctx, s.Timeouts.Tests, func(ctx context.Context, runID string) error {
+		var err error
+		res.TestsExitCode, err = s.Container.RunTests(ctx, runID, dir, cmd, log)
+		if err == nil && res.TestsExitCode != 0 {
+			// Kod testów ubitych sygnałem to nie ich wynik.
+			return ctx.Err()
+		}
+		return err
+	})
+	switch {
+	case errors.Is(err, errTimeout):
+		res.TestsTimedOut = true
+		fmt.Fprintf(log, "\n=== przekroczony limit czasu %s ===\n", time.Duration(s.Timeouts.Tests))
+	case err != nil:
+		var h *halt
+		if errors.As(err, &h) || errors.Is(err, context.Canceled) {
+			return res, err
+		}
+		return res, stop(state.ContainerError, "nie udało się uruchomić testów: %v", err)
+	case res.TestsExitCode == 126 || res.TestsExitCode == 127:
+		return res, stop(state.TestCmdError, "nie da się uruchomić test_cmd %q (kod %d)", cmd, res.TestsExitCode)
+	}
+	return res, nil
+}
+
+func (s *session) unchanged(ctx context.Context, it state.Iteration) error {
+	same, err := s.sameTrees(ctx, it)
 	if err != nil {
 		return err
 	}
-	if now != tree {
+	if !same {
 		return stop(state.WorkspaceModified, "kod zmienił się w trakcie iteracji")
 	}
 	return nil
@@ -158,7 +215,7 @@ func (s *session) review(ctx context.Context) error {
 		return err
 	}
 	it := *s.st.Iteration
-	if err := s.unchanged(ctx, it.Tree); err != nil {
+	if err := s.unchanged(ctx, it); err != nil {
 		return err
 	}
 	req, err := s.reviewRequest(ctx, it)
@@ -169,11 +226,11 @@ func (s *session) review(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := s.unchanged(ctx, it.Tree); err != nil {
+	if err := s.unchanged(ctx, it); err != nil {
 		return err
 	}
 	verdict := judge(it, rev)
-	if err := s.task.Write(state.ReviewFile, []byte(formatReview(it, rev, verdict))); err != nil {
+	if err := s.task.Write(state.ReviewFile, []byte(formatReview(req.Tests, rev, verdict))); err != nil {
 		return err
 	}
 
@@ -197,7 +254,9 @@ func (s *session) review(ctx context.Context) error {
 			return
 		}
 		st.Phase = state.HumanReview
-		st.VerifiedTree = it.Tree
+		for i := range st.Repos {
+			st.Repos[i].VerifiedTree = it.Repos[i].Tree
+		}
 		st.HumanNotes = false
 	})
 	if err != nil || !notesUsed {
@@ -211,27 +270,58 @@ func (s *session) reviewRequest(ctx context.Context, it state.Iteration) (Review
 	if err != nil {
 		return ReviewRequest{}, err
 	}
-	tail, err := s.task.Tail(state.TestsLog, tailLines, tailBytes)
+	tail, err := s.task.Read(state.TestsTail)
 	if err != nil {
 		return ReviewRequest{}, err
 	}
-	diff, err := s.Repo.Diff(ctx, s.st.BaseCommit, it.Tree)
+	req := ReviewRequest{Plan: plan, TestsTail: tail}
+	for i, res := range it.Repos {
+		req.Tests = append(req.Tests, TestResult{Name: s.prefix(i), RepoResult: res})
+	}
+	err = s.each(func(i int, r state.Repo, git Repo) error {
+		diff, err := s.diff(ctx, i, it.Repos[i].Tree)
+		if err != nil {
+			return err
+		}
+		req.Diff += diff.Text
+		if diff.Stat != "" && s.prefix(i) != "" {
+			req.DiffStat += r.Name + ":\n"
+		}
+		req.DiffStat += diff.Stat
+		req.Files = append(req.Files, diff.Files...)
+		return nil
+	})
 	if err != nil {
 		return ReviewRequest{}, err
 	}
-	if len(diff.Text) > maxDiffBytes {
-		diff.Text = ""
+	if len(req.Diff) > maxDiffBytes {
+		req.Diff = ""
 	}
-	req := ReviewRequest{
-		Plan: plan, Files: diff.Files, Diff: diff.Text, DiffStat: diff.Stat,
-		TestsExitCode: it.TestsExitCode, TestsTimedOut: it.TestsTimedOut, TestsTail: tail,
-	}
-	for _, f := range diff.Files {
+	for _, f := range req.Files {
 		if isTestFile(f) {
 			req.TestFiles = append(req.TestFiles, f)
 		}
 	}
 	return req, nil
+}
+
+// prefix to nazwa repozytorium przed ścieżkami plików. Przy jednym jest pusta.
+func (s *session) prefix(i int) string {
+	if len(s.st.Repos) == 1 {
+		return ""
+	}
+	return s.st.Repos[i].Name
+}
+
+// diff zwraca zmiany zadania w jednym repozytorium, ze ścieżkami jak w review.
+func (s *session) diff(ctx context.Context, i int, to string) (Diff, error) {
+	d, err := s.Repos[i].Git.Diff(ctx, s.st.Repos[i].BaseCommit, to, s.prefix(i))
+	files := make([]string, len(d.Files))
+	for j, f := range d.Files {
+		files[j] = path.Join(s.prefix(i), f)
+	}
+	d.Files = files
+	return d, err
 }
 
 // askReview ponawia review raz, gdy wynik jest nieczytelny. Inne błędy, na
@@ -283,17 +373,13 @@ func judge(it state.Iteration, r Review) state.Verdict {
 
 // formatReview tworzy review.md dla człowieka i dla kroku fix. Ostatnia linia
 // to werdykt całej iteracji, więc przy nieudanych testach jest nim FAIL.
-func formatReview(it state.Iteration, r Review, verdict state.Verdict) string {
+func formatReview(tests []TestResult, r Review, verdict state.Verdict) string {
 	var b strings.Builder
 	b.WriteString("# Review\n\n")
-	switch {
-	case it.TestsTimedOut:
-		b.WriteString("Testy: przekroczony limit czasu\n\n")
-	case it.TestsExitCode != 0:
-		fmt.Fprintf(&b, "Testy: nieudane (kod %d)\n\n", it.TestsExitCode)
-	default:
-		b.WriteString("Testy: przeszły\n\n")
+	for _, t := range tests {
+		fmt.Fprintf(&b, "Testy: %s\n", t)
 	}
+	b.WriteString("\n")
 	if r.Summary != "" {
 		b.WriteString(r.Summary + "\n\n")
 	}
@@ -323,7 +409,7 @@ func (s *session) fix(ctx context.Context) error {
 	if req.Review, err = s.task.Read(state.ReviewFile); err != nil {
 		return err
 	}
-	if req.TestsTail, err = s.task.Tail(state.TestsLog, tailLines, tailBytes); err != nil {
+	if req.TestsTail, err = s.task.Read(state.TestsTail); err != nil {
 		return err
 	}
 	if s.st.HumanNotes {
