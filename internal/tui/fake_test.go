@@ -1,0 +1,383 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/prajpold/flow/internal/engine"
+	"github.com/prajpold/flow/internal/repos"
+	"github.com/prajpold/flow/internal/state"
+)
+
+var clock = time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)
+
+const planText = `# Password reset
+
+## Goal
+Users reset a forgotten password with a link sent by email. The link works once and stops working after an hour, so an old message never opens the account.
+
+## Steps
+1. Add a table for reset tokens, store only the hash of the token.
+2. Add POST /password/reset, answer the same way for unknown addresses.
+   - limit requests per address
+3. Send the message with the existing mailer.
+`
+
+const diffText = `diff --git a/internal/mail/send.go b/internal/mail/send.go
+index 1..2 100644
+--- a/internal/mail/send.go
++++ b/internal/mail/send.go
+@@ -5,3 +5,4 @@ package mail
+ func Send(to string) error {
+-	return post(to)
++	body := "crème 日本"
++	return post(to, body)
+ }
+diff --git a/migrations/002.sql b/migrations/002.sql
+new file mode 100644
+index 0..3
+--- /dev/null
++++ b/migrations/002.sql
+@@ -0,0 +1,2 @@
++CREATE TABLE reset_tokens (hash text PRIMARY KEY);
++-- expires after an hour
+`
+
+type fakeBackend struct {
+	mu      sync.Mutex
+	over    Overview
+	notes   map[string][]state.Note
+	plans   map[string]string
+	code    []engine.RepoCode
+	info    engine.MergeInfo
+	err     error
+	log     string
+	last    []string
+	calls   []string
+	started chan string
+	block   bool
+	stopped []string
+	failAct error
+}
+
+func (f *fakeBackend) call(parts ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, strings.Join(parts, " "))
+}
+
+func (f *fakeBackend) called() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return strings.Join(f.calls, "\n")
+}
+
+func (f *fakeBackend) change(slug string, fn func(*Item)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.over.Items = slices.Clone(f.over.Items)
+	for i := range f.over.Items {
+		if f.over.Items[i].State.Slug == slug {
+			fn(&f.over.Items[i])
+			f.over.Items[i].State.UpdatedAt = f.over.Items[i].State.UpdatedAt.Add(time.Second)
+		}
+	}
+}
+
+func (f *fakeBackend) Overview() (Overview, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return Overview{Items: slices.Clone(f.over.Items), Repos: f.over.Repos, Errors: f.over.Errors}, nil
+}
+
+func (f *fakeBackend) PlannedDir(r repos.Repo, text string) (string, error) {
+	name, _, _ := strings.Cut(text, " ")
+	return "/home/me/worktrees/" + name + "/" + r.Name, nil
+}
+
+func (f *fakeBackend) work(ctx context.Context, slug string) error {
+	if !f.block {
+		return f.failAct
+	}
+	f.change(slug, func(it *Item) { it.State.Phase, it.State.Blocked, it.Running = state.Implement, nil, true })
+	f.started <- slug
+	<-ctx.Done()
+	f.change(slug, func(it *Item) {
+		it.Running, it.State.Phase = false, state.Blocked
+		it.State.Blocked = &state.Block{Reason: state.Interrupted, ResumePhase: state.Implement}
+	})
+	f.mu.Lock()
+	f.stopped = append(f.stopped, slug)
+	f.mu.Unlock()
+	return ctx.Err()
+}
+
+func (f *fakeBackend) Create(ctx context.Context, dirs []string, text string) (string, []string, func() error, error) {
+	f.call("create", strings.Join(dirs, ","), text)
+	if f.err != nil {
+		return "", nil, nil, f.err
+	}
+	return "new", nil, func() error { f.call("plan"); return f.work(ctx, "new") }, nil
+}
+
+func (f *fakeBackend) Act(ctx context.Context, slug string, a state.Action, text string) error {
+	f.call("act", slug, string(a), text)
+	return f.work(ctx, slug)
+}
+
+func (f *fakeBackend) Cancel(slug string) error { f.call("cancel", slug); return nil }
+
+func (f *fakeBackend) Plan(slug string) (string, error) { return f.plans[slug], nil }
+
+func (f *fakeBackend) Notes(slug string) ([]state.Note, error) { return f.notes[slug], nil }
+
+func (f *fakeBackend) SaveNotes(slug string, notes []state.Note) error {
+	f.notes[slug] = notes
+	return nil
+}
+
+func (f *fakeBackend) Code(context.Context, string) ([]engine.RepoCode, error) { return f.code, nil }
+
+func (f *fakeBackend) Preview(_ context.Context, slug string) (engine.MergeInfo, error) {
+	f.call("preview", slug)
+	return f.info, f.err
+}
+
+func (f *fakeBackend) Merge(_ context.Context, slug string, info engine.MergeInfo) ([]engine.Merged, error) {
+	f.call("merge", slug)
+	if f.err != nil {
+		return nil, f.err
+	}
+	var out []engine.Merged
+	for _, r := range info.Repos {
+		out = append(out, engine.Merged{Name: r.Name, Base: r.Base})
+	}
+	return out, nil
+}
+
+func (f *fakeBackend) Log(_, name string) (string, error) { return name + "\n" + f.log, nil }
+
+func (f *fakeBackend) LastRepos() []string { return f.last }
+
+func (f *fakeBackend) SaveLastRepos(ids []string) error { f.last = ids; return nil }
+
+func task(slug, name string, phase state.Phase, change func(*Item)) Item {
+	it := Item{Name: name, Label: "aml-service", State: state.State{
+		Slug: slug, Branch: "feat/" + slug, Phase: phase, MaxLoops: 3, UpdatedAt: clock.Add(-3 * time.Minute),
+		Repos: []state.Repo{{ID: "service", Name: "aml-service", Main: true, BaseBranch: "master",
+			BaseCommit: "base", ApprovedCommit: "", Worktree: "/home/me/worktrees/" + slug + "/aml-service"}},
+		Devcontainer: state.Devcontainer{ContainerID: "box"},
+	}}
+	if change != nil {
+		change(&it)
+	}
+	return it
+}
+
+func samples() []Item {
+	return []Item{
+		task("reset", "Reset a forgotten password by email", state.PlanReview, nil),
+		task("mail", "Déjà vu crème brûlée 日本語 in message titles", state.HumanReview, func(it *Item) {
+			it.State.LastTests, it.State.LastReview = state.Pass, state.Fail
+			it.State.Repos = append(it.State.Repos, state.Repo{ID: "panel", Name: "aml-panel", BaseBranch: "main"})
+			it.State.UpdatedAt = clock.Add(-time.Hour)
+		}),
+		task("export", "Export the report to CSV", state.Blocked, func(it *Item) {
+			it.State.Blocked = &state.Block{Reason: state.UsageLimit, ResumePhase: state.Implement, RetryAfter: clock.Add(2 * time.Hour)}
+			it.State.UpdatedAt = clock.Add(-2 * time.Hour)
+		}),
+		task("audit", "Audit log for logins", state.AutoReview, func(it *Item) {
+			it.Running = true
+			it.State.Step, it.State.Run.Active = state.StepTests, true
+			it.State.StageSince = clock.Add(-3 * time.Minute)
+			it.State.StageTimes = map[state.Stage]int{state.StagePlan: 130, state.StageCode: 720}
+		}),
+		task("limits", "Rate limits", state.Implement, func(it *Item) {
+			it.Running = true
+			it.State.Run.Active, it.State.Run.Queued = true, true
+			it.State.UpdatedAt = clock.Add(-4 * time.Minute)
+		}),
+		task("old", "Upgrade the linter", state.Done, func(it *Item) {
+			it.State.Repos[0].ApprovedCommit, it.State.Repos[0].MergeCommit = "c", "m"
+			it.State.UpdatedAt = clock.Add(-48 * time.Hour)
+		}),
+	}
+}
+
+type ui struct {
+	t *testing.T
+	b *fakeBackend
+	m *Model
+
+	quit bool
+	wait bool
+}
+
+func newUI(t *testing.T, w, h int, items ...Item) *ui {
+	t.Helper()
+	if items == nil {
+		items = samples()
+	}
+	b := &fakeBackend{
+		notes: map[string][]state.Note{}, plans: map[string]string{"reset": planText}, started: make(chan string, 9),
+		code: []engine.RepoCode{
+			{Name: "aml-service", Worktree: "/home/me/worktrees/mail/aml-service", Head: "s1", Diff: diffText, Critical: []string{"migrations/002.sql"}},
+			{Name: "aml-panel", Worktree: "/home/me/worktrees/mail/aml-panel", Head: "p1", Diff: strings.ReplaceAll(diffText[:strings.Index(diffText, "diff --git a/migr")], "send", "form")},
+		},
+		info: engine.MergeInfo{Branch: "feat/mail", Repos: []engine.RepoMerge{
+			{Name: "aml-service", Base: "master", Commit: "s1", CriticalFiles: []string{"x"}, BaseMoved: true},
+			{Name: "aml-panel", Base: "main", Commit: "p1", BehindOrigin: true},
+		}},
+	}
+	b.over.Items = items
+	for _, n := range []string{"service", "panel", "docs"} {
+		b.over.Repos = append(b.over.Repos, repos.Status{Repo: repos.Repo{ID: n, Name: "aml-" + n, Path: "/src/aml-" + n}, Label: "aml-" + n, Available: true})
+	}
+	u := &ui{t: t, b: b, m: New(t.Context(), b, "/home/me")}
+	u.m.now = func() time.Time { return clock }
+	u.send(tea.WindowSizeMsg{Width: w, Height: h})
+	u.sync()
+	return u
+}
+
+func (u *ui) send(msg tea.Msg) {
+	_, cmd := u.m.Update(msg)
+	u.run(cmd)
+}
+
+func (u *ui) run(cmd tea.Cmd) {
+	if cmd == nil {
+		return
+	}
+	out := make(chan tea.Msg, 1)
+	go func() { out <- cmd() }()
+	limit := 40 * time.Millisecond
+	if u.wait {
+		limit = 2 * time.Second
+	}
+	select {
+	case msg := <-out:
+		switch msg := msg.(type) {
+		case nil:
+		case tea.QuitMsg:
+			u.quit = true
+		case tea.BatchMsg:
+			for _, c := range msg {
+				u.run(c)
+			}
+		case spinMsg, refreshMsg:
+		default:
+			u.send(msg)
+		}
+	case <-time.After(limit):
+	}
+}
+
+func (u *ui) sync() {
+	over, err := u.b.Overview()
+	u.m.asked++
+	_, cmd := u.m.Update(onceMsg{u.m.asked, over, err})
+	u.run(cmd)
+}
+
+func press(s string) tea.KeyPressMsg {
+	switch s {
+	case "enter":
+		return tea.KeyPressMsg{Code: tea.KeyEnter}
+	case "esc":
+		return tea.KeyPressMsg{Code: tea.KeyEscape}
+	case "tab":
+		return tea.KeyPressMsg{Code: tea.KeyTab}
+	case "space":
+		return tea.KeyPressMsg{Code: tea.KeySpace, Text: " "}
+	case "down":
+		return tea.KeyPressMsg{Code: tea.KeyDown}
+	case "up":
+		return tea.KeyPressMsg{Code: tea.KeyUp}
+	}
+	if rest, ok := strings.CutPrefix(s, "ctrl+"); ok {
+		return tea.KeyPressMsg{Code: rune(rest[0]), Mod: tea.ModCtrl}
+	}
+	return tea.KeyPressMsg{Code: []rune(s)[0], Text: s}
+}
+
+func (u *ui) keys(list ...string) {
+	for _, k := range list {
+		u.send(press(k))
+	}
+}
+
+func (u *ui) typed(text string) {
+	for _, r := range text {
+		if r == ' ' {
+			u.keys("space")
+		} else {
+			u.keys(string(r))
+		}
+	}
+}
+
+func (u *ui) open(slug string) {
+	u.t.Helper()
+	u.m.back()
+	u.keys("g", "g")
+	for range u.m.slugs {
+		if u.m.sel == slug {
+			break
+		}
+		u.keys("j")
+	}
+	if u.m.sel != slug {
+		u.t.Fatalf("task %s is not on the list", slug)
+	}
+	u.keys("l")
+}
+
+func (u *ui) text() string {
+	u.t.Helper()
+	content, cursor := u.m.draw()
+	lines := strings.Split(ansi.Strip(content), "\n")
+	if u.m.h > 0 && len(lines) != u.m.h && u.m.h >= 1 {
+		u.t.Fatalf("%d lines on a screen with %d", len(lines), u.m.h)
+	}
+	for i, l := range lines {
+		if u.m.w > 4 && ansi.StringWidth(l) > u.m.w {
+			u.t.Fatalf("line %d is %d wide on a screen with %d: %q", i, ansi.StringWidth(l), u.m.w, l)
+		}
+		lines[i] = strings.TrimRight(l, " ")
+	}
+	if cursor != nil && (cursor.X >= u.m.w || cursor.Y >= u.m.h) {
+		u.t.Fatalf("cursor outside the screen: %+v", cursor.Position)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (u *ui) shows(want ...string) {
+	u.t.Helper()
+	text := u.text()
+	for _, w := range want {
+		if !strings.Contains(text, w) {
+			u.t.Fatalf("missing %q in:\n%s", w, text)
+		}
+	}
+}
+
+func (u *ui) hides(bad ...string) {
+	u.t.Helper()
+	text := u.text()
+	for _, w := range bad {
+		if strings.Contains(text, w) {
+			u.t.Fatalf("unexpected %q in:\n%s", w, text)
+		}
+	}
+}
+
+var errBusy = errors.New("busy")

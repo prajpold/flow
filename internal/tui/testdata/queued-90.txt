@@ -1,0 +1,30 @@
+  Rate limits
+  aml-service  feat/limits
+
+  ✓ plan
+  ○ code    queued
+  ○ tests
+  ○ review
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+   L  log    x  interrupt    h  back
+
+  ~/worktrees/limits/aml-service     container ●  waiting 3  running 1  queued 1  done 1

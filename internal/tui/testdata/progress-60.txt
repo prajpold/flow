@@ -1,0 +1,30 @@
+  Audit log for logins
+  aml-service  feat/audit
+
+  ✓ plan    2m
+  ✓ code    12m
+  ⠋ tests   3m
+  ○ review
+
+  tests.log
+  ok   internal/mail
+  ok   internal/auth
+  running internal/api
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+   L  log    x  interrupt    h  back
+
+  ~/worktrees/audit/aml-service              ! 3  ~ 1  ✓ 1

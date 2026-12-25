@@ -1,0 +1,30 @@
+  Reset a forgotten password by email
+  aml-service  feat/reset
+
+  Password reset
+
+  Goal
+  Users reset a forgotten password with a link sent by
+  email. The link works once and stops working after an
+  hour, so an old message never opens the account.
+
+  Steps
+  1. Add a table for reset tokens, store only the hash of
+     the token.
+  2. Add POST /password/reset, answer the same way for
+     unknown addresses.
+     - limit requests per address
+  3. Send the message with the existing mailer.
+
+
+
+
+
+
+  Note
+  use the table we already have
+
+
+   enter  save    esc  cancel
+
+  ~/worktrees/reset/aml-service              ! 3  ~ 1  ✓ 1

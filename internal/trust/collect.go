@@ -1,0 +1,393 @@
+package trust
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+)
+
+const (
+	repoConfig = ".flow/config.json"
+	rootLock   = ".devcontainer-lock.json"
+	dirLock    = ".devcontainer/devcontainer-lock.json"
+	maxFiles   = 2000
+	maxBytes   = 10 << 20
+)
+
+var configPaths = []string{".devcontainer/devcontainer.json", ".devcontainer.json"}
+
+var ErrEmpty = errors.New("nothing to approve, add .flow/config.json and .devcontainer/devcontainer.json")
+
+type File struct {
+	Exec bool   `json:"exec"`
+	Data []byte `json:"data"`
+}
+
+type Snapshot map[string]File
+
+type kind int
+
+const (
+	kindFile kind = iota
+	kindDir
+	kindLink
+	kindOther
+)
+
+type source interface {
+	lstat(name string) (kind, error)
+	read(name string, limit int) (File, error)
+	list(name string) ([]string, error)
+}
+
+type collector struct {
+	source
+	files Snapshot
+	bytes int
+}
+
+func collect(workspace string) (Snapshot, error) {
+	root, err := os.OpenRoot(workspace)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return gather(dirSource{root})
+}
+
+func gather(from source) (Snapshot, error) {
+	c := &collector{source: from, files: Snapshot{}}
+	for _, name := range []string{repoConfig, ".devcontainer.json", rootLock} {
+		if err := c.add(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+	}
+	if err := c.addDir(".devcontainer"); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	if len(c.files) == 0 {
+		return nil, ErrEmpty
+	}
+	name, data := c.files.Devcontainer()
+	if name == "" {
+		return c.files, nil
+	}
+	cfg, err := ParseJSONC(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	return c.files, c.references(path.Dir(name), cfg)
+}
+
+func (c *collector) check(name string) (kind, error) {
+	var k kind
+	parts := strings.Split(name, "/")
+	for i := range parts {
+		var err error
+		p := strings.Join(parts[:i+1], "/")
+		if k, err = c.lstat(p); err != nil {
+			return k, err
+		}
+		if k == kindLink {
+			return k, fmt.Errorf("%s is a symbolic link, but configuration files must be regular files", p)
+		}
+	}
+	return k, nil
+}
+
+func (c *collector) add(name string) error {
+	if _, ok := c.files[name]; ok {
+		return nil
+	}
+	k, err := c.check(name)
+	if err != nil {
+		return err
+	}
+	if k != kindFile {
+		return fmt.Errorf("%s is not a regular file", name)
+	}
+	f, err := c.read(name, maxBytes-c.bytes+1)
+	if err != nil {
+		return err
+	}
+	c.bytes += len(f.Data)
+	if c.bytes > maxBytes || len(c.files) >= maxFiles {
+		return fmt.Errorf("the container configuration is too large (limit: %d files, %d MB)", maxFiles, maxBytes>>20)
+	}
+	c.files[name] = f
+	return nil
+}
+
+func (c *collector) addDir(name string) error {
+	k, err := c.check(name)
+	if err != nil {
+		return err
+	}
+	if k != kindDir {
+		return fmt.Errorf("%s is not a directory", name)
+	}
+	entries, err := c.list(name)
+	if err != nil {
+		return err
+	}
+	if len(entries) > maxFiles {
+		return fmt.Errorf("too many files in %s", name)
+	}
+	for _, e := range entries {
+		if e == ".DS_Store" {
+			continue
+		}
+		p := name + "/" + e
+		if k, err = c.check(p); err == nil && k == kindDir {
+			err = c.addDir(p)
+		} else if err == nil {
+			err = c.add(p)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *collector) reference(dir, name string) (string, error) {
+	p, err := resolve(dir, name)
+	if err != nil {
+		return "", err
+	}
+	if err := c.add(p); err != nil {
+		return "", fmt.Errorf("file referenced in the container configuration: %w", err)
+	}
+	return p, nil
+}
+
+func resolve(dir, name string) (string, error) {
+	if strings.Contains(name, "$") {
+		return "", fmt.Errorf("path %q contains a variable, so flow cannot guard this file", name)
+	}
+	p := path.Join(dir, filepath.ToSlash(name))
+	if path.IsAbs(name) || !filepath.IsLocal(p) {
+		return "", fmt.Errorf("path %q leaves the project", name)
+	}
+	return p, nil
+}
+
+func (c *collector) references(dir string, cfg map[string]any) error {
+	build, _ := cfg["build"].(map[string]any)
+	for _, v := range []any{cfg["dockerFile"], build["dockerfile"]} {
+		if name, ok := v.(string); ok {
+			if _, err := c.reference(dir, name); err != nil {
+				return err
+			}
+		}
+	}
+	names := stringsOf(cfg["dockerComposeFile"])
+	if len(names) == 0 {
+		return nil
+	}
+	first, err := resolve(dir, names[0])
+	if err != nil {
+		return err
+	}
+	for _, env := range []string{".env", path.Join(path.Dir(first), ".env")} {
+		if err := c.add(env); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	seen := map[string]bool{}
+	for _, name := range names {
+		if err := c.compose(dir, name, seen); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type composeFile struct {
+	Include  []yaml.Node `yaml:"include"`
+	Services map[string]struct {
+		Build   yaml.Node `yaml:"build"`
+		Extends yaml.Node `yaml:"extends"`
+		EnvFile yaml.Node `yaml:"env_file"`
+	} `yaml:"services"`
+}
+
+func (c *collector) compose(dir, name string, seen map[string]bool) error {
+	p, err := c.reference(dir, name)
+	if err != nil || seen[p] {
+		return err
+	}
+	seen[p] = true
+	var f composeFile
+	if err := yaml.Unmarshal(c.files[p].Data, &f); err != nil {
+		return fmt.Errorf("%s: %w", p, err)
+	}
+	dir = path.Dir(p)
+	for i := range f.Include {
+		paths, envs, err := include(&f.Include[i])
+		if err != nil {
+			return fmt.Errorf("%s: %w", p, err)
+		}
+		for _, inc := range paths {
+			if err := c.compose(dir, inc, seen); err != nil {
+				return err
+			}
+		}
+		for _, env := range envs {
+			if _, err := c.reference(dir, env); err != nil {
+				return err
+			}
+		}
+	}
+	for _, s := range f.Services {
+		if file := field(&s.Extends, "file"); file != "" {
+			if err := c.compose(dir, file, seen); err != nil {
+				return err
+			}
+		}
+		envs, err := paths(&s.EnvFile)
+		if err != nil {
+			return fmt.Errorf("%s: %w", p, err)
+		}
+		for _, env := range envs {
+			if _, err := c.reference(dir, env); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+		}
+		if err := c.buildFile(dir, &s.Build); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *collector) buildFile(dir string, build *yaml.Node) error {
+	build = deref(build)
+	if build.IsZero() {
+		return nil
+	}
+	context, dockerfile := ".", "Dockerfile"
+	if build.Kind == yaml.ScalarNode {
+		context = build.Value
+	} else {
+		if v := field(build, "context"); v != "" {
+			context = v
+		}
+		if field(build, "dockerfile_inline") != "" {
+			return nil
+		}
+		if v := field(build, "dockerfile"); v != "" {
+			dockerfile = v
+		}
+	}
+	if strings.Contains(context, "://") || strings.HasPrefix(context, "git@") {
+		return nil
+	}
+	context, err := resolve(dir, context)
+	if err != nil {
+		return err
+	}
+	_, err = c.reference(context, dockerfile)
+	return err
+}
+
+func deref(n *yaml.Node) *yaml.Node {
+	for n.Kind == yaml.AliasNode {
+		n = n.Alias
+	}
+	return n
+}
+
+func field(n *yaml.Node, key string) string {
+	var m map[string]any
+	if n = deref(n); n.Kind != yaml.MappingNode || n.Decode(&m) != nil {
+		return ""
+	}
+	s, _ := m[key].(string)
+	return s
+}
+
+func include(n *yaml.Node) (files, envs []string, err error) {
+	if n = deref(n); n.Kind != yaml.MappingNode {
+		files, err = paths(n)
+		return files, nil, err
+	}
+	var m map[string]yaml.Node
+	if err := n.Decode(&m); err != nil {
+		return nil, nil, err
+	}
+	p, e := m["path"], m["env_file"]
+	if files, err = paths(&p); err == nil {
+		envs, err = paths(&e)
+	}
+	return files, envs, err
+}
+
+func paths(n *yaml.Node) ([]string, error) {
+	n = deref(n)
+	switch n.Kind {
+	case 0:
+		return nil, nil
+	case yaml.ScalarNode:
+		if n.Tag == "!!null" {
+			return nil, nil
+		}
+		return []string{n.Value}, nil
+	case yaml.MappingNode:
+		if p := field(n, "path"); p != "" {
+			return []string{p}, nil
+		}
+	case yaml.SequenceNode:
+		var out []string
+		for _, item := range n.Content {
+			p, err := paths(item)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, p...)
+		}
+		return out, nil
+	}
+	return nil, fmt.Errorf("line %d: unknown path form", n.Line)
+}
+
+func stringsOf(v any) []string {
+	switch v := v.(type) {
+	case string:
+		return []string{v}
+	case []any:
+		var out []string
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+func (s Snapshot) Devcontainer() (name string, data []byte) {
+	for _, p := range configPaths {
+		if f, ok := s[p]; ok {
+			return p, f.Data
+		}
+	}
+	return "", nil
+}
+
+func (s Snapshot) names() []string {
+	var out []string
+	for name := range s {
+		out = append(out, name)
+	}
+	slices.Sort(out)
+	return out
+}

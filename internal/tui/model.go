@@ -1,0 +1,734 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"image/color"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"charm.land/bubbles/v2/textarea"
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/prajpold/flow/internal/engine"
+	"github.com/prajpold/flow/internal/repos"
+	"github.com/prajpold/flow/internal/state"
+)
+
+type screen int
+
+const (
+	screenList screen = iota
+	screenNew
+	screenPlan
+	screenProgress
+	screenCode
+	screenStuck
+)
+
+const (
+	spinEvery    = 120 * time.Millisecond
+	refreshEvery = 700 * time.Millisecond
+	messageFor   = 8 * time.Second
+)
+
+type job struct {
+	cancel context.CancelFunc
+	name   string
+}
+
+type field struct {
+	label string
+	area  textarea.Model
+	send  func(string) tea.Cmd
+}
+
+type question struct {
+	text     string
+	warnings []string
+	yes      func() tea.Cmd
+}
+
+type message struct {
+	text  string
+	color color.Color
+	until time.Time
+}
+
+type Model struct {
+	ctx  context.Context
+	b    Backend
+	home string
+	now  func() time.Time
+
+	w, h int
+	dark bool
+	p    palette
+	spin int
+	tick bool
+
+	over   Overview
+	loaded bool
+	list   rows
+	slugs  []string
+	sel    string
+	want   string
+	asked  int
+	seen   int
+
+	open     string
+	making   bool
+	peek     bool
+	phase    state.Phase
+	log      bool
+	logText  string
+	help     bool
+	quitting bool
+	prev     string
+
+	data    taskData
+	dataSeq int
+	body    rows
+	bodyKey string
+	noteRev int
+	file    int
+	fileCur map[string]pager
+
+	field  *field
+	ask    *question
+	notice string
+	msg    message
+
+	draft   textarea.Model
+	pickAt  int
+	onRepos bool
+	picked  []string
+	planned string
+
+	jobs map[string]job
+	seq  int
+	wg   *sync.WaitGroup
+}
+
+type taskData struct {
+	slug    string
+	stamp   time.Time
+	phase   state.Phase
+	loaded  bool
+	plan    string
+	notes   []state.Note
+	code    *codeView
+	problem string
+}
+
+type (
+	spinMsg     struct{}
+	refreshMsg  struct{}
+	shutdownMsg struct{}
+
+	overviewMsg struct {
+		seq  int
+		over Overview
+		err  error
+	}
+	dataMsg struct {
+		seq  int
+		data taskData
+	}
+	logMsg struct {
+		slug, text string
+	}
+	createdMsg struct {
+		key, slug, name, text string
+		warnings              []string
+		plan                  func() error
+		cancel                context.CancelFunc
+		err                   error
+	}
+	workMsg struct {
+		key, name string
+		err       error
+	}
+	previewMsg struct {
+		key, slug string
+		info      engine.MergeInfo
+		err       error
+	}
+	mergedMsg struct {
+		key, name string
+		done      []engine.Merged
+		err       error
+	}
+)
+
+func New(ctx context.Context, b Backend, home string) *Model {
+	m := &Model{
+		ctx: ctx, b: b, home: home, now: time.Now, w: 80, h: 24, dark: true,
+		jobs: map[string]job{}, wg: &sync.WaitGroup{}, fileCur: map[string]pager{},
+	}
+	m.p = newPalette(m.dark)
+	m.draft = m.newArea()
+	return m
+}
+
+func (m *Model) Init() tea.Cmd {
+	return tea.Batch(tea.RequestBackgroundColor, m.refresh())
+}
+
+func (m *Model) refresh() tea.Cmd {
+	m.asked++
+	b, seq := m.b, m.asked
+	return func() tea.Msg {
+		over, err := b.Overview()
+		return overviewMsg{seq, over, err}
+	}
+}
+
+func (m *Model) background(run func() tea.Msg) tea.Cmd {
+	out := make(chan tea.Msg, 1)
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		out <- run()
+	}()
+	return func() tea.Msg { return <-out }
+}
+
+func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.w, m.h = msg.Width, msg.Height
+	case tea.BackgroundColorMsg:
+		m.dark = msg.IsDark()
+		m.p = newPalette(m.dark)
+		m.bodyKey = ""
+		m.style(&m.draft)
+		if m.field != nil {
+			m.style(&m.field.area)
+		}
+	case spinMsg:
+		m.tick = false
+		m.spin++
+		return m, m.spinner()
+	case refreshMsg:
+		return m, m.refresh()
+	case overviewMsg:
+		return m, m.gotOverview(msg)
+	case onceMsg:
+		return m, m.apply(overviewMsg(msg))
+	case dataMsg:
+		m.gotData(msg)
+	case logMsg:
+		if msg.slug == m.open {
+			m.logText = msg.text
+		}
+	case createdMsg:
+		return m, m.created(msg)
+	case workMsg:
+		delete(m.jobs, msg.key)
+		m.fail(msg.name, msg.err)
+		return m, m.after()
+	case previewMsg:
+		delete(m.jobs, msg.key)
+		return m, tea.Batch(m.previewed(msg), m.after())
+	case mergedMsg:
+		delete(m.jobs, msg.key)
+		m.merged(msg)
+		return m, m.after()
+	case shutdownMsg:
+		return m, m.quit()
+	case tea.PasteMsg:
+		msg.Content = strings.Join(cleanLines(msg.Content), "\n")
+		return m, m.typed(msg)
+	case tea.KeyPressMsg:
+		return m, m.key(msg)
+	default:
+		return m, m.typed(msg)
+	}
+	return m, nil
+}
+
+func (m *Model) after() tea.Cmd {
+	if m.quitting && len(m.jobs) == 0 {
+		return tea.Quit
+	}
+	return m.refreshOnce()
+}
+
+func (m *Model) refreshOnce() tea.Cmd {
+	load := m.refresh()
+	return func() tea.Msg { return onceMsg(load().(overviewMsg)) }
+}
+
+type onceMsg overviewMsg
+
+func (m *Model) spinner() tea.Cmd {
+	if m.tick || !slices.ContainsFunc(m.over.Items, func(it Item) bool { return m.running(it) && !it.State.Run.Queued }) {
+		return nil
+	}
+	m.tick = true
+	return tea.Tick(spinEvery, func(time.Time) tea.Msg { return spinMsg{} })
+}
+
+func (m *Model) running(it Item) bool {
+	_, mine := m.jobs[it.State.Slug]
+	return it.State.Phase.Working() && (it.Running || mine)
+}
+
+func (m *Model) dead(it Item) bool { return it.State.Phase.Working() && !m.running(it) }
+
+func (m *Model) can(it Item, a state.Action) bool {
+	if _, busy := m.jobs[it.State.Slug]; busy || it.Running {
+		return false
+	}
+	if m.dead(it) {
+		return a == state.ActResume
+	}
+	return it.State.Allows(a)
+}
+
+type group int
+
+const (
+	waiting group = iota
+	working
+	finished
+)
+
+func (m *Model) group(it Item) group {
+	switch {
+	case m.running(it):
+		return working
+	case it.State.Merged():
+		return finished
+	}
+	return waiting
+}
+
+func (m *Model) item(slug string) (Item, bool) {
+	for _, it := range m.over.Items {
+		if it.State.Slug == slug {
+			return it, true
+		}
+	}
+	return Item{}, false
+}
+
+func (m *Model) screen() screen {
+	if m.making {
+		return screenNew
+	}
+	it, ok := m.item(m.open)
+	if !ok {
+		return screenList
+	}
+	switch {
+	case m.running(it):
+		return screenProgress
+	case (m.dead(it) || it.State.Phase == state.Blocked) && !m.peek:
+		return screenStuck
+	case it.State.Phase == state.PlanReview:
+		return screenPlan
+	}
+	return screenCode
+}
+
+func (m *Model) say(text string, c color.Color) {
+	m.msg = message{text: text, color: c, until: m.now().Add(messageFor)}
+}
+
+func (m *Model) gotOverview(msg overviewMsg) tea.Cmd {
+	next := tea.Tick(refreshEvery, func(time.Time) tea.Msg { return refreshMsg{} })
+	return tea.Batch(m.apply(msg), next)
+}
+
+func (m *Model) apply(msg overviewMsg) tea.Cmd {
+	if msg.seq < m.seen {
+		return nil
+	}
+	m.seen = msg.seq
+	if msg.err != nil {
+		m.say(clean(msg.err.Error()), m.p.red)
+		return nil
+	}
+	before := m.over.Items
+	first := !m.loaded
+	m.over, m.loaded = msg.over, true
+	was := m.screen()
+	for i := range m.over.Items {
+		it := &m.over.Items[i]
+		it.Name = clean(it.Name)
+		if first {
+			continue
+		}
+		j := slices.IndexFunc(before, func(o Item) bool { return o.State.Slug == it.State.Slug })
+		if j < 0 || !before[j].State.Phase.Working() || m.running(*it) || it.State.Slug == m.open {
+			continue
+		}
+		text, c := m.status(*it)
+		m.say("● "+it.Name+": "+text, c)
+	}
+	if len(m.over.Errors) > 0 {
+		m.say(clean(m.over.Errors[0]), m.p.red)
+	}
+	if first && len(m.picked) == 0 {
+		m.defaultRepos()
+	}
+	m.arrange()
+	if m.open != "" {
+		it, ok := m.item(m.open)
+		if !ok {
+			m.back()
+		} else if m.phase != it.State.Phase {
+			m.phase, m.peek, m.field, m.ask, m.notice = it.State.Phase, false, nil, nil, ""
+		}
+	}
+	if m.screen() != was {
+		m.prev = ""
+	}
+	return tea.Batch(m.spinner(), m.load(false), m.loadLog())
+}
+
+func (m *Model) arrange() {
+	items := slices.Clone(m.over.Items)
+	slices.SortStableFunc(items, func(a, b Item) int {
+		if x, y := m.group(a), m.group(b); x != y {
+			return int(x) - int(y)
+		}
+		return b.State.UpdatedAt.Compare(a.State.UpdatedAt)
+	})
+	at := max(0, slices.Index(m.slugs, m.sel))
+	m.slugs = nil
+	for _, it := range items {
+		m.slugs = append(m.slugs, it.State.Slug)
+	}
+	if slices.Contains(m.slugs, m.want) {
+		m.sel, m.want = m.want, ""
+	}
+	if !slices.Contains(m.slugs, m.sel) {
+		m.sel = ""
+		if len(m.slugs) > 0 {
+			m.sel = m.slugs[min(at, len(m.slugs)-1)]
+		}
+	}
+}
+
+func (m *Model) load(force bool) tea.Cmd {
+	it, ok := m.item(m.open)
+	if !ok || m.running(it) {
+		return nil
+	}
+	st := it.State
+	if !force && m.data.slug == st.Slug && m.data.stamp.Equal(st.UpdatedAt) && m.data.phase == st.Phase {
+		return nil
+	}
+	keep := m.data.slug == st.Slug && m.data.phase == st.Phase
+	old := m.data
+	m.data = taskData{slug: st.Slug, stamp: st.UpdatedAt, phase: st.Phase}
+	if keep {
+		m.data.plan, m.data.code, m.data.notes, m.data.loaded = old.plan, old.code, old.notes, old.loaded
+	} else {
+		m.body, m.file, m.fileCur = rows{}, 0, map[string]pager{}
+	}
+	m.bodyKey = ""
+	m.dataSeq++
+	seq, b, ctx, data := m.dataSeq, m.b, m.ctx, m.data
+	return func() tea.Msg {
+		data.loaded, data.problem = true, ""
+		var err error
+		if data.notes, err = b.Notes(data.slug); err == nil {
+			if data.phase == state.PlanReview {
+				data.plan, err = b.Plan(data.slug)
+			} else {
+				var list []engine.RepoCode
+				if list, err = b.Code(ctx, data.slug); err == nil {
+					data.code = newCode(list)
+				}
+			}
+		}
+		if err != nil {
+			data.problem = err.Error()
+		}
+		return dataMsg{seq, data}
+	}
+}
+
+func (m *Model) gotData(msg dataMsg) {
+	if msg.seq != m.dataSeq || msg.data.slug != m.open {
+		return
+	}
+	m.data, m.bodyKey = msg.data, ""
+	if m.data.code != nil {
+		m.file = max(0, min(m.file, len(m.data.code.files)-1))
+	}
+}
+
+func (m *Model) loadLog() tea.Cmd {
+	it, ok := m.item(m.open)
+	if !ok || !m.log || m.screen() != screenProgress {
+		return nil
+	}
+	name := state.AgentLog
+	if it.State.Stage() == state.StageTests {
+		name = state.TestsLog
+	}
+	b, slug := m.b, m.open
+	return func() tea.Msg {
+		text, err := b.Log(slug, name)
+		if err != nil {
+			text = err.Error()
+		}
+		return logMsg{slug, text}
+	}
+}
+
+func (m *Model) fail(name string, err error) {
+	var blocked *engine.BlockedError
+	if err == nil || errors.As(err, &blocked) || errors.Is(err, context.Canceled) {
+		return
+	}
+	m.notice = clean(err.Error())
+	if m.open == "" && name != "" {
+		m.notice = name + ": " + m.notice
+	}
+}
+
+func (m *Model) start(it Item, action state.Action, text string) tea.Cmd {
+	slug := it.State.Slug
+	if !m.can(it, action) {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(m.ctx)
+	m.jobs[slug] = job{cancel: cancel, name: it.Name}
+	m.say("Starting", m.p.grey)
+	b := m.b
+	return tea.Batch(m.background(func() tea.Msg {
+		defer cancel()
+		return workMsg{slug, it.Name, b.Act(ctx, slug, action, text)}
+	}), m.spinner())
+}
+
+func (m *Model) create() tea.Cmd {
+	text := strings.TrimSpace(m.draft.Value())
+	dirs := m.dirs()
+	if text == "" {
+		return nil
+	}
+	if len(dirs) == 0 {
+		m.notice = "Choose a repository first. A new one is added with flow trust."
+		return nil
+	}
+	name, _, _ := strings.Cut(text, "\n")
+	name = clean(name)
+	if err := m.b.SaveLastRepos(m.picked); err != nil {
+		m.notice = clean(err.Error())
+		return nil
+	}
+	m.seq++
+	key := fmt.Sprintf("new/%d", m.seq)
+	ctx, cancel := context.WithCancel(m.ctx)
+	m.jobs[key] = job{cancel: cancel, name: name}
+	m.making = false
+	m.draft.Reset()
+	m.say("Creating "+name, m.p.grey)
+	b := m.b
+	return m.background(func() tea.Msg {
+		slug, warnings, plan, err := b.Create(ctx, dirs, text)
+		return createdMsg{key: key, slug: slug, name: name, text: text, warnings: warnings, plan: plan, cancel: cancel, err: err}
+	})
+}
+
+func (m *Model) created(msg createdMsg) tea.Cmd {
+	delete(m.jobs, msg.key)
+	if msg.err != nil {
+		msg.cancel()
+		if strings.TrimSpace(m.draft.Value()) == "" {
+			m.draft.SetValue(msg.text)
+		}
+		m.fail(msg.name, msg.err)
+		return m.after()
+	}
+	if len(msg.warnings) > 0 {
+		m.notice = clean(strings.Join(msg.warnings, " "))
+	}
+	m.jobs[msg.slug] = job{cancel: msg.cancel, name: msg.name}
+	m.want = msg.slug
+	return tea.Batch(m.background(func() tea.Msg {
+		defer msg.cancel()
+		return workMsg{msg.slug, msg.name, msg.plan()}
+	}), m.refreshOnce())
+}
+
+func (m *Model) preview(it Item) tea.Cmd {
+	slug, b, ctx := it.State.Slug, m.b, m.ctx
+	m.jobs[slug] = job{}
+	return m.background(func() tea.Msg {
+		info, err := b.Preview(ctx, slug)
+		return previewMsg{slug, slug, info, err}
+	})
+}
+
+func (m *Model) previewed(msg previewMsg) tea.Cmd {
+	it, ok := m.item(msg.slug)
+	if m.open != msg.slug || !ok || m.data.code == nil {
+		return nil
+	}
+	if msg.err != nil {
+		m.fail(it.Name, msg.err)
+		return nil
+	}
+	var parts, warnings []string
+	many := len(it.State.Repos) > 1
+	critical := 0
+	for _, r := range msg.info.Repos {
+		i := slices.IndexFunc(m.data.code.repos, func(c engine.RepoCode) bool { return c.Name == r.Name })
+		if i < 0 || m.data.code.repos[i].Head != r.Commit {
+			m.notice = "The code changed since you opened it. Look at it again before you accept."
+			return m.load(true)
+		}
+		name, base := "", clean(r.Base)
+		if many {
+			name = r.Name + " "
+		}
+		parts = append(parts, name+"→ "+base)
+		critical += len(r.CriticalFiles)
+		if r.BehindOrigin {
+			warnings = append(warnings, name+base+" is behind origin")
+		}
+		if r.BaseMoved {
+			warnings = append(warnings, name+base+" moved since the task started")
+		}
+		if r.AlreadyMerged {
+			warnings = append(warnings, name+"is already in "+base)
+		}
+	}
+	if critical > 0 {
+		warnings = append(warnings, plural(critical, "critical file"))
+	}
+	if n := m.noteCount(true); n > 0 {
+		warnings = append(warnings, plural(n, "note")+" not sent")
+	}
+	text := "merge " + strings.Join(parts, ", ")
+	if len(parts) == 0 {
+		text = "accept without changes"
+	}
+	m.ask = &question{text: text + "?", warnings: warnings, yes: func() tea.Cmd {
+		b, ctx := m.b, context.WithoutCancel(m.ctx)
+		m.jobs[msg.slug] = job{}
+		m.say("Merging", m.p.grey)
+		return m.background(func() tea.Msg {
+			done, err := b.Merge(ctx, msg.slug, msg.info)
+			return mergedMsg{msg.slug, it.Name, done, err}
+		})
+	}}
+	return nil
+}
+
+func (m *Model) merged(msg mergedMsg) {
+	if msg.err != nil {
+		m.fail(msg.name, msg.err)
+		return
+	}
+	var bases []string
+	for _, d := range msg.done {
+		if !slices.Contains(bases, d.Base) {
+			bases = append(bases, d.Base)
+		}
+	}
+	m.say("✓ "+msg.name+" → "+clean(strings.Join(bases, ", ")), m.p.green)
+	if m.open == msg.key {
+		m.back()
+	}
+}
+
+func (m *Model) back() {
+	m.open, m.peek, m.log, m.logText = "", false, false, ""
+	m.field, m.ask, m.notice, m.prev = nil, nil, "", ""
+	m.data = taskData{}
+	m.dataSeq++
+}
+
+func (m *Model) quit() tea.Cmd {
+	m.quitting = true
+	m.ask, m.field = nil, nil
+	for _, j := range m.jobs {
+		if j.cancel != nil {
+			j.cancel()
+		}
+	}
+	if len(m.jobs) == 0 {
+		return tea.Quit
+	}
+	return nil
+}
+
+func (m *Model) noteCount(code bool) int {
+	n := 0
+	for _, note := range m.data.notes {
+		if (note.File != "") == code {
+			n++
+		}
+	}
+	return n
+}
+
+func plural(n int, word string) string {
+	if n == 1 {
+		return "1 " + word
+	}
+	return fmt.Sprintf("%d %ss", n, word)
+}
+
+func (m *Model) repos() []repos.Status {
+	var out []repos.Status
+	for _, r := range m.over.Repos {
+		if r.Available {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (m *Model) defaultRepos() {
+	known := m.repos()
+	has := func(id string) bool {
+		return slices.ContainsFunc(known, func(r repos.Status) bool { return r.ID == id })
+	}
+	for _, id := range m.b.LastRepos() {
+		if has(id) && !slices.Contains(m.picked, id) {
+			m.picked = append(m.picked, id)
+		}
+	}
+	if len(m.picked) == 0 && len(known) > 0 {
+		m.picked = []string{known[0].ID}
+	}
+	if len(m.picked) > 0 {
+		m.pickAt = slices.IndexFunc(known, func(r repos.Status) bool { return r.ID == m.picked[0] })
+	}
+}
+
+func (m *Model) dirs() []string {
+	var out []string
+	for _, id := range m.picked {
+		for _, r := range m.repos() {
+			if r.ID == id {
+				out = append(out, r.Path)
+			}
+		}
+	}
+	return out
+}
+
+func (m *Model) plan() {
+	m.planned = ""
+	for _, r := range m.repos() {
+		if len(m.picked) > 0 && r.ID == m.picked[0] {
+			if dir, err := m.b.PlannedDir(r.Repo, m.draft.Value()); err == nil {
+				m.planned = dir
+			}
+		}
+	}
+}

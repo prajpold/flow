@@ -1,0 +1,30 @@
+  flow
+
+
+  Waiting for you
+  ● Reset a forgotten password by em…  ━━━ ━━━ ━━━ ━━━  review plan                            aml-service  feat/reset
+  ● Déjà vu crème brûlée 日本語 in m…  ━━━ ━━━ ━━━ ━━━  review code                          aml-service +1  feat/mail
+  ✗ Export the report to CSV           ━━━ ━━━ ━━━ ━━━  stuck                                 aml-service  feat/export
+
+  In progress
+  ⠋ Audit log for logins               ━━━ ━━━ ━━━ ━━━  tests 3m                               aml-service  feat/audit
+  ○ Rate limits                        ━━━ ━━━ ━━━ ━━━  queued                                aml-service  feat/limits
+
+  Done
+  ✓ Upgrade the linter                 ━━━ ━━━ ━━━ ━━━  in master, Mar 8                         aml-service  feat/old
+
+
+
+
+
+
+
+
+
+
+
+  Quit? y/n   1 task will be interrupted
+
+   y  yes    n  no
+
+  ~/worktrees/reset/aml-service                                                 waiting 3  running 1  queued 1  done 1
