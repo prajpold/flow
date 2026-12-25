@@ -340,15 +340,13 @@ func TestMissingModules(t *testing.T) {
 		return nil, errors.New("silnik nie powinien ruszyć")
 	}
 	for _, args := range [][]string{
-		{"plan", "x"}, {"approve"}, {"verify"}, {"review"}, {"rework", "x"}, {"resume"}, {"done"}, {"merge"},
+		{"plan", "x"}, {"approve"}, {"verify"}, {"rework", "x"}, {"resume"},
 	} {
 		h.want(1, "tak\n", args...)
-		h.contains(&h.stderr, "czeka na moduły")
+		h.contains(&h.stderr, "czeka na moduł")
 	}
-	for _, name := range []string{"trust", "up", "down", "tui"} {
-		h.want(1, "", name)
-		h.contains(&h.stderr, "następnym etapie")
-	}
+	h.want(1, "", "tui")
+	h.contains(&h.stderr, "następnym etapie")
 }
 
 func TestQuote(t *testing.T) {

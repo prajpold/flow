@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"github.com/prajpold/flow/internal/auth"
 	"github.com/prajpold/flow/internal/engine"
 	"github.com/prajpold/flow/internal/state"
+	"github.com/prajpold/flow/internal/trust"
 )
 
 func (a *app) addCommands(root *cobra.Command) {
@@ -34,9 +36,9 @@ func (a *app) addCommands(root *cobra.Command) {
 
 	root.AddCommand(
 		command("login", "zapisuje token subskrypcji z claude setup-token", 0, 0, a.login),
-		command("trust", "zatwierdza konfigurację projektu i kontenera", 0, 0, a.notBuilt("trust")),
-		command("up", "podnosi kontener i sprawdza wymagania", 0, 0, a.notBuilt("up")),
-		command("down", "zatrzymuje kontener", 0, 0, a.notBuilt("down")),
+		command("trust", "zatwierdza konfigurację projektu i kontenera", 0, 0, a.trust),
+		command("up", "podnosi kontener i sprawdza wymagania", 0, 0, a.up),
+		command("down", "zatrzymuje kontener", 0, 0, a.down),
 		command(`plan "<opis>"`, "zaczyna zadanie: agent przygotowuje plan", 1, 1,
 			func(ctx context.Context, args []string) error {
 				return a.work(ctx, "plan", func(e *engine.Engine) error { return e.Plan(ctx, args[0]) })
@@ -92,7 +94,7 @@ func (a *app) work(ctx context.Context, name string, fn func(*engine.Engine) err
 	if err != nil {
 		return err
 	}
-	e.Output = a.logs
+	a.showProgress(e)
 	a.working.Store(true)
 	err = fn(e)
 	a.working.Store(false)
@@ -181,9 +183,6 @@ func (a *app) editPlan(ctx context.Context, _ []string) error {
 }
 
 func (a *app) review(ctx context.Context, _ []string) error {
-	if err := a.ready("review"); err != nil {
-		return err
-	}
 	cfg, err := a.Config()
 	if err != nil {
 		return err
@@ -197,6 +196,9 @@ func (a *app) review(ctx context.Context, _ []string) error {
 		return err
 	}
 	a.critical(info.CriticalFiles)
+	if err := a.warnHooks(ctx, e); err != nil {
+		return err
+	}
 
 	var notes strings.Builder
 	argv := expandReview(cfg.ReviewCmd, info)
@@ -252,9 +254,6 @@ func (a *app) critical(files []string) {
 }
 
 func (a *app) done(ctx context.Context, force bool) error {
-	if err := a.ready("done"); err != nil {
-		return err
-	}
 	if err := a.needTerminal("done"); err != nil {
 		return err
 	}
@@ -283,9 +282,6 @@ func (a *app) done(ctx context.Context, force bool) error {
 }
 
 func (a *app) merge(ctx context.Context, _ []string) error {
-	if err := a.ready("merge"); err != nil {
-		return err
-	}
 	if err := a.needTerminal("merge"); err != nil {
 		return err
 	}
@@ -382,4 +378,105 @@ func quote(s string) string {
 		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// showProgress pokazuje człowiekowi logi pracy i budowania kontenera.
+func (a *app) showProgress(e *engine.Engine) {
+	e.Output = a.logs
+	if c, ok := e.Container.(interface{ SetLog(io.Writer) }); ok {
+		c.SetLog(a.logs)
+	}
+}
+
+func (a *app) up(ctx context.Context, _ []string) error {
+	e, err := a.Engine(ctx)
+	if err != nil {
+		return err
+	}
+	a.showProgress(e)
+	if err := e.Up(ctx); err != nil {
+		return err
+	}
+	fmt.Fprintln(a.out, "\nKontener działa i spełnia wymagania.")
+	return nil
+}
+
+func (a *app) down(ctx context.Context, _ []string) error {
+	e, err := a.Engine(ctx)
+	if err != nil {
+		return err
+	}
+	if err := e.Down(ctx); err != nil {
+		return err
+	}
+	fmt.Fprintln(a.out, "Kontener zatrzymany.")
+	return nil
+}
+
+func (a *app) trust(ctx context.Context, _ []string) error {
+	if err := a.needTerminal("trust"); err != nil {
+		return err
+	}
+	e, err := a.Engine(ctx)
+	if err != nil {
+		return err
+	}
+	store, ok := e.Trust.(trust.Store)
+	if !ok {
+		return errors.New("brak modułu zatwierdzania")
+	}
+	now, err := store.Current()
+	if err != nil {
+		return err
+	}
+	old, err := store.Approved()
+	if err != nil {
+		return err
+	}
+	if old != nil && old.Fingerprint() == now.Fingerprint() {
+		fmt.Fprintln(a.out, "Konfiguracja jest już zatwierdzona i się nie zmieniła.")
+		return nil
+	}
+	diff, err := trust.Diff(ctx, old, now)
+	if err != nil {
+		return err
+	}
+	access, err := now.HostAccess()
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(a.out, diff)
+	if len(access) > 0 {
+		fmt.Fprintln(a.out, "Ustawienia, które sięgają Twojego komputera:")
+		for _, line := range access {
+			fmt.Fprintln(a.out, "  "+line)
+		}
+	}
+	if now.HasInitializeCommand() {
+		fmt.Fprintln(a.out, "Uwaga: initializeCommand działa na Twoim komputerze, poza kontenerem, przy każdym jego starcie. Skryptów spoza .devcontainer, które uruchamia, flow nie pilnuje, a agent może je zmienić.")
+	}
+	if err := a.confirm(ctx, "Zatwierdzić tę konfigurację dla "+e.Workspace+"?"); err != nil {
+		return err
+	}
+	// Zapis obejmuje to, co człowiek zobaczył, nawet gdy pliki już są inne.
+	if err := e.ApproveTrust(func() error { return store.Approve(now) }); err != nil {
+		return err
+	}
+	fmt.Fprintln(a.out, "Zatwierdzone.")
+	return nil
+}
+
+// warnHooks: własny git człowieka uruchomiłby hooki, które może zmienić agent.
+func (a *app) warnHooks(ctx context.Context, e *engine.Engine) error {
+	r, ok := e.Repo.(interface {
+		HooksInWorkspace(context.Context) (string, error)
+	})
+	if !ok {
+		return nil
+	}
+	path, err := r.HooksInWorkspace(ctx)
+	if path != "" {
+		fmt.Fprintf(a.out, "Uwaga: core.hooksPath wskazuje na %s w projekcie. Sprawdź te pliki, zanim użyjesz własnego gita, bo agent może je zmienić.\n", path)
+	}
+	return err
 }

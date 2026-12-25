@@ -34,8 +34,8 @@ type Env struct {
 	Tokens auth.TokenStore
 	Config func() (config.User, error)
 	Engine func(ctx context.Context) (*engine.Engine, error)
-	// Missing to błąd komend, które czekają na moduły kontenera, Gita
-	// i agenta. nil oznacza, że moduły są.
+	// Missing to błąd komend, które czekają na moduł Claude'a. nil oznacza,
+	// że moduł jest.
 	Missing error
 }
 

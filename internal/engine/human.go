@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"fmt"
+	"time"
 
 	"github.com/prajpold/flow/internal/state"
 )
@@ -48,4 +50,43 @@ func (e *Engine) ReviewPreview(ctx context.Context) (info ReviewInfo, err error)
 		return nil
 	})
 	return info, err
+}
+
+// Up podnosi kontener i sprawdza wymagania, ale nie zaczyna pracy.
+func (e *Engine) Up(ctx context.Context) error {
+	return e.locked(func() error {
+		if err := (&session{Engine: e}).checkTrust(ctx); err != nil {
+			return err
+		}
+		limit := time.Duration(e.Timeouts.Up)
+		upCtx, cancel := context.WithTimeout(ctx, limit)
+		defer cancel()
+		_, err := e.Container.Up(upCtx)
+		if err != nil && ctx.Err() == nil && upCtx.Err() != nil {
+			return fmt.Errorf("kontener nie wstał w czasie %s", limit)
+		}
+		return err
+	})
+}
+
+// Down zatrzymuje kontener. Gdy trwa praca, odmawia.
+func (e *Engine) Down(ctx context.Context) error {
+	return e.locked(func() error {
+		ctx, cancel := context.WithTimeout(ctx, shortTimeout)
+		defer cancel()
+		return e.Container.Stop(ctx)
+	})
+}
+
+// ApproveTrust zapisuje zatwierdzenie, gdy nic nie pracuje.
+func (e *Engine) ApproveTrust(save func() error) error { return e.locked(save) }
+
+// locked wykonuje fn z blokadą worktree, ale bez wczytywania zadania.
+func (e *Engine) locked(fn func() error) error {
+	lock, err := e.Store.Lock(state.WorkspaceID(e.Workspace))
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+	return fn()
 }
