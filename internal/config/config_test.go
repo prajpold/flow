@@ -11,12 +11,13 @@ func TestParseUser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if time.Duration(u.Timeouts.Tests) != 5*time.Minute || time.Duration(u.Timeouts.Implement) != time.Hour || u.AuthMode != Subscription {
+	if time.Duration(u.Timeouts.Tests) != 5*time.Minute || time.Duration(u.Timeouts.Implement) != time.Hour || u.AuthMode != Subscription || u.MaxParallelTasks != 2 {
 		t.Fatalf("%+v", u)
 	}
 	for _, bad := range []string{
 		`{"auth_mode": "api_key"}`, `{"claude_extra_args": ["--bare"]}`, `{"claude_extra_args": ["--settings=x"]}`,
 		`{"timeouts": {"tests": "0s"}}`, `{"timeouts": {"tests": 5}}`, `{"unknown": 1}`, `{"editor_cmd": []}`, `{} {}`,
+		`{"worktree_root": "trees"}`, `{"worktree_root": ""}`, `{"max_parallel_tasks": 0}`,
 	} {
 		if _, err := ParseUser([]byte(bad)); err == nil {
 			t.Errorf("accepted %s", bad)
@@ -32,6 +33,8 @@ func TestParseRepo(t *testing.T) {
 	for _, bad := range []string{
 		``, `{"test_cmd": " "}`, `{"test_cmd": "x", "max_loops": 0}`, `{"test_cmd": "x", "max_loops": 11}`,
 		`{"test_cmd": "x", "editor_cmd": ["sh"]}`, `{"test_cmd": "x", "critical_path_patterns": ["a/["]}`,
+		`{"test_cmd": "x", "copy_files": ["../x"]}`, `{"test_cmd": "x", "copy_files": ["/x"]}`, `{"test_cmd": "x", "copy_files": [""]}`,
+		`{"test_cmd": "x", "copy_files": ["a/../.git/config"]}`,
 	} {
 		if _, err := ParseRepo([]byte(bad)); err == nil {
 			t.Errorf("accepted %s", bad)

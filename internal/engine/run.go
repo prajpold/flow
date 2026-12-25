@@ -31,6 +31,20 @@ func (s *session) start(ctx context.Context, change func(*state.State)) error {
 	if err != nil {
 		return err
 	}
+	if s.Slots > 0 {
+		slot, err := s.Store.Slot(ctx, s.Slots, func() error {
+			return s.update(func(st *state.State) { st.Run.Queued = true })
+		})
+		if err != nil {
+			return s.block(asHalt(err))
+		}
+		defer slot.Release()
+		if s.st.Run.Queued {
+			if err := s.update(func(st *state.State) { st.Run.Queued = false }); err != nil {
+				return s.block(asHalt(err))
+			}
+		}
+	}
 	for s.st.Phase.Working() {
 		if err := s.next(ctx); err != nil {
 			if !s.st.Phase.Working() {

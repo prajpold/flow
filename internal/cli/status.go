@@ -22,7 +22,7 @@ type statusJSON struct {
 }
 
 func (a *app) status(ctx context.Context, asJSON bool) error {
-	e, err := a.engine(ctx)
+	e, err := a.engine(ctx, "")
 	if err != nil {
 		return err
 	}
@@ -52,8 +52,8 @@ func (a *app) writeJSON(v any) error {
 }
 
 func (a *app) statusAll(asJSON bool) error {
-	if a.repo.Changed {
-		return &engine.UsageError{Message: "--all and --repo exclude each other"}
+	if len(a.dirs) > 0 || a.task != "" {
+		return &engine.UsageError{Message: "--all excludes --repo and --task"}
 	}
 	all, err := a.Repos.Collect(time.Now())
 	if err != nil {
@@ -88,6 +88,7 @@ func describeAll(all repos.Overview) string {
 		}
 		for _, t := range r.Tasks {
 			line("  %s %s", t.State.Label(), t.State.Branch)
+			line("    Task: %s", t.State.Slug)
 			if folder := t.State.Main().Worktree; folder != r.Path {
 				line("    Directory: %s", folder)
 			}
@@ -98,6 +99,8 @@ func describeAll(all repos.Overview) string {
 			case !r.Available:
 			case t.WorkspaceMissing:
 				line("    The task directory is gone.")
+			case t.Running && t.State.Run.Queued:
+				line("    Waiting for a free place, other tasks are working.")
 			case t.Running:
 				line("    Work in progress.")
 			case t.State.Phase.Working():
@@ -176,6 +179,8 @@ func describe(st state.State, running bool) string {
 		}
 	}
 	switch {
+	case running && st.Run.Queued:
+		line("Waiting for a free place, other tasks are working. Interrupt it with: flow cancel")
 	case running:
 		line("Work in progress. Interrupt it with: flow cancel")
 	case st.Phase.Working():

@@ -31,6 +31,7 @@ type gitWorld struct {
 	work      string
 	agent     []string
 	agentGone bool
+	gone      bool
 	prepared  string
 	n         int
 	conflict  bool
@@ -312,7 +313,8 @@ func (f fakeRepo) CountCommits(_ context.Context, from, to string) (int, error) 
 	return n, nil
 }
 func (f fakeRepo) BehindOrigin(context.Context, string) (bool, error) { return false, nil }
-func (f fakeRepo) RemoveWorktree(context.Context) error               { return nil }
+func (f fakeRepo) Gone() bool                                         { return f.w.gone }
+func (f fakeRepo) RemoveWorktree(context.Context) error               { f.w.gone = true; return nil }
 func (f fakeRepo) CheckMerge(context.Context, string, string, string) error {
 	if f.w.conflict {
 		return ErrMergeConflict

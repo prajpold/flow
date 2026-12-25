@@ -18,6 +18,7 @@ type Engine struct {
 	Slug     string
 	New      state.State
 	Timeouts config.Timeouts
+	Slots    int
 
 	Host Host
 	Auth Auth
@@ -503,7 +504,7 @@ func (e *Engine) withTask(ctx context.Context, a state.Action, fn func(context.C
 	if !s.st.Allows(a) {
 		return notAllowed(s.st, a)
 	}
-	if s.st.Phase != state.Idle && a != state.ActReset {
+	if s.st.Phase != state.Idle && a != state.ActReset && a != state.ActClean {
 		if err := s.checkBranches(ctx); err != nil {
 			return err
 		}
@@ -513,6 +514,9 @@ func (e *Engine) withTask(ctx context.Context, a state.Action, fn func(context.C
 
 func (s *session) checkBranches(ctx context.Context) error {
 	for i, r := range s.st.Repos {
+		if s.Repos[i].Git.Gone() {
+			return usage("directory %s is gone; bring it back or run: flow reset", r.Worktree)
+		}
 		branch, err := s.Repos[i].Git.Branch(ctx)
 		if err != nil {
 			return s.named(i, err)

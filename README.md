@@ -30,7 +30,47 @@ go build -o flow ./cmd/flow
 ./flow --help
 ```
 
-Commands work on the repository in the current directory or in the one given with `--repo <path>`. `flow status --all` shows tasks from all repositories where `flow trust` was run, and works from any directory.
+### A task
+
+Commit `.flow/config.json` and `.devcontainer/devcontainer.json` to the main branch and run `flow trust` there. Then:
+
+```sh
+flow plan "Add search by name"
+flow approve
+flow review
+flow done
+flow merge
+flow clean
+```
+
+`flow plan` starts from the local main branch, without a fetch, and creates a branch and a worktree in `~/worktrees/<task>/<repository>`. Uncommitted changes in your own directory stay there and do not enter the task. The branch name comes from the first words of the description or from `--branch`; when it is taken, it gets the next number. `flow plan --here` works on the current branch of the current directory instead.
+
+A task can cover several repositories: `flow plan "..." --repo api --repo web`. The first one is the main one, its Dev Container and `max_loops` are used. All of them get the same branch name, and the merge covers all of them.
+
+Commands work on the task whose worktree you are in. Elsewhere in the repository they take its only unfinished task, or the one given with `--task <name>`. `--repo <path>` points to another directory. `flow status --all` shows tasks from all known repositories and works from any directory.
+
+`flow clean` removes the container, the worktree and the agent's repository after a merge or `flow reset`, never on its own. It refuses when the worktree has uncommitted changes; files ignored by Git are deleted with the worktree. The branch, the task archive and the Docker image stay.
+
+### Configuration
+
+`.flow/config.json` in the repository:
+
+| Key | Meaning |
+|---|---|
+| `test_cmd` | the test command, required |
+| `max_loops` | how many times the agent may fix the code in a round, 2 by default |
+| `base_branch` | the main branch, by default the one from origin, `main` or `master` |
+| `critical_path_patterns` | files highlighted during your review |
+| `copy_files` | files ignored by Git to copy from the main directory to a new worktree, for example `[".env"]`; the agent can read them |
+
+`~/.config/flow/config.json` on your computer, among others:
+
+| Key | Meaning |
+|---|---|
+| `worktree_root` | where new worktrees are created, `~/worktrees` by default |
+| `max_parallel_tasks` | how many tasks may work at once, 2 by default; the others wait in a queue |
+| `editor_cmd`, `review_cmd` | programs for the plan and for the code review |
+| `timeouts` | time limits: `up`, `plan`, `implement`, `tests`, `review`, `fix` |
 
 Exit codes: 0 success, 1 error or stopped work, 2 wrong usage, 3 another flow process is already working on the task or in its directory, 130 interrupted by the user.
 

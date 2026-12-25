@@ -14,6 +14,7 @@ import (
 	"github.com/prajpold/flow/internal/auth"
 	"github.com/prajpold/flow/internal/config"
 	"github.com/prajpold/flow/internal/engine"
+	"github.com/prajpold/flow/internal/host"
 	"github.com/prajpold/flow/internal/state"
 )
 
@@ -49,7 +50,7 @@ func newHost(t *testing.T) *world {
 	h.env = Env{
 		Interactive: true,
 		Config:      func() (config.User, error) { return h.user, nil },
-		Engine:      func(context.Context, string) (*engine.Engine, error) { return h.engine(), nil },
+		Engine:      func(context.Context, host.Target) (*engine.Engine, error) { return h.engine(), nil },
 		Tokens:      h,
 	}
 	return h
@@ -164,6 +165,7 @@ func (r repo) CommitTree(_ context.Context, c string) (string, error)    { retur
 func (r repo) IsAncestor(_ context.Context, a, c string) (bool, error) {
 	return a == c || a == "c0", nil
 }
+func (r repo) Gone() bool                           { return false }
 func (r repo) RemoveWorktree(context.Context) error { return nil }
 func (r repo) CheckMerge(context.Context, string, string, string) error {
 	if r.h.conflict {

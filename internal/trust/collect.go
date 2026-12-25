@@ -3,14 +3,12 @@ package trust
 import (
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -23,6 +21,8 @@ const (
 
 var configPaths = []string{".devcontainer/devcontainer.json", ".devcontainer.json"}
 
+var ErrEmpty = errors.New("nothing to approve, add .flow/config.json and .devcontainer/devcontainer.json")
+
 type File struct {
 	Exec bool   `json:"exec"`
 	Data []byte `json:"data"`
@@ -30,8 +30,23 @@ type File struct {
 
 type Snapshot map[string]File
 
+type kind int
+
+const (
+	kindFile kind = iota
+	kindDir
+	kindLink
+	kindOther
+)
+
+type source interface {
+	lstat(name string) (kind, error)
+	read(name string, limit int) (File, error)
+	list(name string) ([]string, error)
+}
+
 type collector struct {
-	root  *os.Root
+	source
 	files Snapshot
 	bytes int
 }
@@ -42,7 +57,11 @@ func collect(workspace string) (Snapshot, error) {
 		return nil, err
 	}
 	defer root.Close()
-	c := &collector{root: root, files: Snapshot{}}
+	return gather(dirSource{root})
+}
+
+func gather(from source) (Snapshot, error) {
+	c := &collector{source: from, files: Snapshot{}}
 	for _, name := range []string{repoConfig, ".devcontainer.json"} {
 		if err := c.add(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
@@ -51,9 +70,12 @@ func collect(workspace string) (Snapshot, error) {
 	if err := c.addDir(".devcontainer"); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
+	if len(c.files) == 0 {
+		return nil, ErrEmpty
+	}
 	name, data := c.files.Devcontainer()
 	if name == "" {
-		return nil, errors.New("no container configuration, add .devcontainer/devcontainer.json")
+		return c.files, nil
 	}
 	cfg, err := ParseJSONC(data)
 	if err != nil {
@@ -62,84 +84,68 @@ func collect(workspace string) (Snapshot, error) {
 	return c.files, c.references(path.Dir(name), cfg)
 }
 
-func (c *collector) lstat(name string) (fs.FileInfo, error) {
-	var info fs.FileInfo
+func (c *collector) check(name string) (kind, error) {
+	var k kind
 	parts := strings.Split(name, "/")
 	for i := range parts {
 		var err error
 		p := strings.Join(parts[:i+1], "/")
-		if info, err = c.root.Lstat(p); err != nil {
-			return nil, err
+		if k, err = c.lstat(p); err != nil {
+			return k, err
 		}
-		if info.Mode()&fs.ModeSymlink != 0 {
-			return nil, fmt.Errorf("%s is a symbolic link, but configuration files must be regular files", p)
+		if k == kindLink {
+			return k, fmt.Errorf("%s is a symbolic link, but configuration files must be regular files", p)
 		}
 	}
-	return info, nil
+	return k, nil
 }
 
 func (c *collector) add(name string) error {
 	if _, ok := c.files[name]; ok {
 		return nil
 	}
-	info, err := c.lstat(name)
+	k, err := c.check(name)
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() {
+	if k != kindFile {
 		return fmt.Errorf("%s is not a regular file", name)
 	}
-	f, err := c.root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	f, err := c.read(name, maxBytes-c.bytes+1)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	if info, err = f.Stat(); err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a regular file", name)
-	}
-	data, err := io.ReadAll(io.LimitReader(f, int64(maxBytes-c.bytes+1)))
-	if err != nil {
-		return err
-	}
-	c.bytes += len(data)
+	c.bytes += len(f.Data)
 	if c.bytes > maxBytes || len(c.files) >= maxFiles {
 		return fmt.Errorf("the container configuration is too large (limit: %d files, %d MB)", maxFiles, maxBytes>>20)
 	}
-	c.files[name] = File{Exec: info.Mode()&0o111 != 0, Data: data}
+	c.files[name] = f
 	return nil
 }
 
 func (c *collector) addDir(name string) error {
-	info, err := c.lstat(name)
+	k, err := c.check(name)
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() {
+	if k != kindDir {
 		return fmt.Errorf("%s is not a directory", name)
 	}
-	d, err := c.root.Open(name)
+	entries, err := c.list(name)
 	if err != nil {
-		return err
-	}
-	entries, err := d.ReadDir(maxFiles + 1)
-	d.Close()
-	if err != nil && err != io.EOF {
 		return err
 	}
 	if len(entries) > maxFiles {
 		return fmt.Errorf("too many files in %s", name)
 	}
 	for _, e := range entries {
-		if e.Name() == ".DS_Store" {
+		if e == ".DS_Store" {
 			continue
 		}
-		p := name + "/" + e.Name()
-		if e.IsDir() {
+		p := name + "/" + e
+		if k, err = c.check(p); err == nil && k == kindDir {
 			err = c.addDir(p)
-		} else {
+		} else if err == nil {
 			err = c.add(p)
 		}
 		if err != nil {

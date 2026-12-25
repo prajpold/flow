@@ -119,8 +119,7 @@ func (r Repo) RemoveWorktree(ctx context.Context) error {
 	if _, err := os.Stat(r.GitDir); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	common := Repo{Root: r.Common, GitDir: r.Common, Common: r.Common}
-	_, err := common.run(ctx, "worktree", "remove", "--", r.Root)
+	_, err := r.bare().run(ctx, "worktree", "remove", "--", r.Root)
 	return err
 }
 

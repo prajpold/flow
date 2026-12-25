@@ -15,13 +15,15 @@ import (
 	"github.com/prajpold/flow/internal/auth"
 	"github.com/prajpold/flow/internal/engine"
 	"github.com/prajpold/flow/internal/gitx"
+	"github.com/prajpold/flow/internal/host"
 	"github.com/prajpold/flow/internal/repos"
 	"github.com/prajpold/flow/internal/state"
 	"github.com/prajpold/flow/internal/trust"
 )
 
 func (a *app) addCommands(root *cobra.Command) {
-	var asJSON, all, forceDone, forceReset bool
+	var asJSON, all, forceDone, forceReset, here bool
+	var branch string
 
 	status := command("status [--all] [--json]", "shows the task state and the next step", 0, 0,
 		func(ctx context.Context, _ []string) error {
@@ -41,38 +43,41 @@ func (a *app) addCommands(root *cobra.Command) {
 		func(ctx context.Context, _ []string) error { return a.reset(ctx, forceReset) })
 	reset.Flags().BoolVar(&forceReset, "force", false, "drops agent commits that could not be imported")
 
+	plan := command(`plan "<description>" [--repo <path>]... [--branch <name>] [--here]`, "starts a task in its own worktree: the agent prepares a plan", 1, 1,
+		func(ctx context.Context, args []string) error { return a.plan(ctx, args[0], branch, here) })
+	plan.Flags().StringVar(&branch, "branch", "", "names the task branch, by default the name comes from the description")
+	plan.Flags().BoolVar(&here, "here", false, "works on the current branch in this directory, without a new worktree")
+
 	root.AddCommand(
 		command("login", "saves the subscription token from claude setup-token", 0, 0, a.login),
 		command("trust", "approves the project and container configuration", 0, 0, a.trust),
 		command("up", "starts the container and checks the requirements", 0, 0, a.up),
 		command("down", "stops the container", 0, 0, a.down),
-		command(`plan "<description>"`, "starts a task: the agent prepares a plan", 1, 1,
-			func(ctx context.Context, args []string) error {
-				return a.work(ctx, "plan", func(e *engine.Engine) error { return e.Plan(ctx, args[0]) })
-			}),
+		plan,
 		command("edit-plan", "opens the plan in an editor", 0, 0, a.editPlan),
 		command("approve", "accepts the plan: implementation, tests, review and fixes", 0, 0,
 			func(ctx context.Context, _ []string) error {
-				return a.work(ctx, "approve", func(e *engine.Engine) error { return e.Approve(ctx) })
+				return a.work(ctx, state.ActApprove, func(e *engine.Engine) error { return e.Approve(ctx) })
 			}),
 		command("verify", "repeats tests and review, for example after a manual fix", 0, 0,
 			func(ctx context.Context, _ []string) error {
-				return a.work(ctx, "verify", func(e *engine.Engine) error { return e.Verify(ctx) })
+				return a.work(ctx, state.ActVerify, func(e *engine.Engine) error { return e.Verify(ctx) })
 			}),
 		command("review", "opens the changes for your review and saves your notes", 0, 0, a.review),
 		command(`rework ["<notes>"]`, "asks the agent for fixes based on your notes", 0, 1,
 			func(ctx context.Context, args []string) error {
-				return a.work(ctx, "rework", func(e *engine.Engine) error { return e.Rework(ctx, strings.Join(args, "")) })
+				return a.work(ctx, state.ActRework, func(e *engine.Engine) error { return e.Rework(ctx, strings.Join(args, "")) })
 			}),
 		done,
 		command("merge", "merges the approved code into the main branch", 0, 0, a.merge),
 		command("resume", "resumes stopped work", 0, 0,
 			func(ctx context.Context, _ []string) error {
-				return a.work(ctx, "resume", func(e *engine.Engine) error { return e.Resume(ctx) })
+				return a.work(ctx, state.ActResume, func(e *engine.Engine) error { return e.Resume(ctx) })
 			}),
 		command("cancel", "interrupts running work, also from another terminal", 0, 0, a.cancel),
 		command("reset-loops", "gives the task a new fix limit", 0, 0, a.resetLoops),
 		reset,
+		command("clean", "removes the container and worktree of a merged or reset task", 0, 0, a.clean),
 		status,
 		command("tui", "opens the full-screen interface", 0, 0, a.notBuilt("tui")),
 	)
@@ -84,14 +89,77 @@ func (a *app) notBuilt(name string) func(context.Context, []string) error {
 	}
 }
 
-func (a *app) work(ctx context.Context, name string, fn func(*engine.Engine) error) error {
-	e, err := a.engine(ctx)
+func (a *app) plan(ctx context.Context, description, branch string, here bool) error {
+	if here && branch != "" {
+		return &engine.UsageError{Message: "--here works on the current branch, so it excludes --branch"}
+	}
+	run := func(e *engine.Engine) error { return e.Plan(ctx, description) }
+	if here || a.task != "" || branch == "" && len(a.dirs) < 2 {
+		e, err := a.target(ctx, host.Target{Own: true, Action: state.ActPlan})
+		if err != nil {
+			return err
+		}
+		st, _, err := e.Status(ctx)
+		if err != nil {
+			return err
+		}
+		if here || a.task != "" || st.Phase == state.PlanReview || st.Phase == state.Idle && st.Main().Created {
+			return a.runWork(ctx, e, run)
+		}
+	}
+	if slices.Contains(a.dirs, "") {
+		return &engine.UsageError{Message: "--repo needs a path"}
+	}
+	if a.task != "" {
+		return &engine.UsageError{Message: "--task excludes --branch and several --repo options"}
+	}
+	c, err := a.New(ctx, host.NewTask{Dirs: a.dirs, Branch: branch, Description: description})
 	if err != nil {
 		return err
 	}
+	for _, w := range c.Warnings {
+		fmt.Fprintln(a.err, "Note:", w)
+	}
+	fmt.Fprintf(a.out, "Task %s\n", c.Slug)
+	for _, r := range c.New.Repos {
+		fmt.Fprintf(a.out, "  %s\n", r.Worktree)
+	}
+	return errors.Join(a.runWork(ctx, c.Engine, run), c.Discard(ctx))
+}
+
+func (a *app) clean(ctx context.Context, _ []string) error {
+	e, err := a.engine(ctx, state.ActClean)
+	if err != nil {
+		return err
+	}
+	st, _, err := e.Status(ctx)
+	if err != nil {
+		return err
+	}
+	if err := e.Clean(ctx); err != nil {
+		return err
+	}
+	for _, r := range st.Repos {
+		if r.Created {
+			fmt.Fprintf(a.out, "Removed %s\n", r.Worktree)
+		}
+	}
+	fmt.Fprintf(a.out, "The container is removed. Branch %s and the task archive stay.\n", st.Branch)
+	return nil
+}
+
+func (a *app) work(ctx context.Context, action state.Action, fn func(*engine.Engine) error) error {
+	e, err := a.engine(ctx, action)
+	if err != nil {
+		return err
+	}
+	return a.runWork(ctx, e, fn)
+}
+
+func (a *app) runWork(ctx context.Context, e *engine.Engine, fn func(*engine.Engine) error) error {
 	e.Output = a.logs
 	a.working.Store(true)
-	err = fn(e)
+	err := fn(e)
 	a.working.Store(false)
 	var blocked *engine.BlockedError
 	if err == nil || errors.As(err, &blocked) {
@@ -152,7 +220,7 @@ func (a *app) editPlan(ctx context.Context, _ []string) error {
 	if err != nil {
 		return err
 	}
-	e, err := a.engine(ctx)
+	e, err := a.engine(ctx, state.ActEditPlan)
 	if err != nil {
 		return err
 	}
@@ -178,7 +246,7 @@ func (a *app) review(ctx context.Context, _ []string) error {
 	if err != nil {
 		return err
 	}
-	e, err := a.engine(ctx)
+	e, err := a.engine(ctx, state.ActReview)
 	if err != nil {
 		return err
 	}
@@ -268,7 +336,7 @@ func (a *app) done(ctx context.Context, force bool) error {
 	if err := a.needTerminal("done"); err != nil {
 		return err
 	}
-	e, err := a.engine(ctx)
+	e, err := a.engine(ctx, state.ActDone)
 	if err != nil {
 		return err
 	}
@@ -299,7 +367,7 @@ func (a *app) merge(ctx context.Context, _ []string) error {
 	if err := a.needTerminal("merge"); err != nil {
 		return err
 	}
-	e, err := a.engine(ctx)
+	e, err := a.engine(ctx, state.ActMerge)
 	if err != nil {
 		return err
 	}
@@ -371,7 +439,7 @@ func in(st state.State, dir string) string {
 }
 
 func (a *app) cancel(ctx context.Context, _ []string) error {
-	e, err := a.engine(ctx)
+	e, err := a.engine(ctx, "")
 	if err != nil {
 		return err
 	}
@@ -383,7 +451,7 @@ func (a *app) cancel(ctx context.Context, _ []string) error {
 }
 
 func (a *app) resetLoops(ctx context.Context, _ []string) error {
-	e, err := a.engine(ctx)
+	e, err := a.engine(ctx, state.ActResetLoops)
 	if err != nil {
 		return err
 	}
@@ -399,7 +467,7 @@ func (a *app) reset(ctx context.Context, force bool) error {
 			return err
 		}
 	}
-	e, err := a.engine(ctx)
+	e, err := a.engine(ctx, state.ActReset)
 	if err != nil {
 		return err
 	}
@@ -431,7 +499,7 @@ func quote(s string) string {
 }
 
 func (a *app) up(ctx context.Context, _ []string) error {
-	e, err := a.engine(ctx)
+	e, err := a.engine(ctx, "")
 	if err != nil {
 		return err
 	}
@@ -444,7 +512,7 @@ func (a *app) up(ctx context.Context, _ []string) error {
 }
 
 func (a *app) down(ctx context.Context, _ []string) error {
-	e, err := a.engine(ctx)
+	e, err := a.engine(ctx, "")
 	if err != nil {
 		return err
 	}
@@ -459,7 +527,7 @@ func (a *app) trust(ctx context.Context, _ []string) error {
 	if err := a.needTerminal("trust"); err != nil {
 		return err
 	}
-	e, err := a.engine(ctx)
+	e, err := a.target(ctx, host.Target{Own: true})
 	if err != nil {
 		return err
 	}
@@ -479,8 +547,14 @@ func (a *app) trust(ctx context.Context, _ []string) error {
 }
 
 func (a *app) trustTargets(ctx context.Context, st state.State) []state.Repo {
-	dir, err := filepath.Abs(a.repo.Value.String())
+	if a.task != "" {
+		return st.Repos
+	}
+	dir, err := a.dir()
 	if err != nil {
+		return st.Repos
+	}
+	if dir, err = filepath.Abs(dir); err != nil {
 		return st.Repos
 	}
 	if repo, err := gitx.Find(ctx, dir); err == nil {
@@ -531,6 +605,15 @@ func (a *app) trustRepo(ctx context.Context, e *engine.Engine, st state.State, r
 		for _, line := range access {
 			fmt.Fprintln(a.out, "  "+line)
 		}
+	}
+	if shared := now.SharedResources(); len(shared) > 0 {
+		fmt.Fprintln(a.out, "Note: two tasks at once would collide on these container settings:")
+		for _, line := range shared {
+			fmt.Fprintln(a.out, "  "+line)
+		}
+	}
+	if name, _ := now.Devcontainer(); name == "" {
+		fmt.Fprintln(a.out, "Note: there is no devcontainer.json, so this repository can only be added to a task of another one.")
 	}
 	if now.HasInitializeCommand() {
 		fmt.Fprintln(a.out, "Note: initializeCommand runs on your computer, outside the container, every time it starts. flow does not guard scripts outside .devcontainer that it runs, and the agent can change them. That is why flow up refuses until you set allow_unsafe_container in ~/.config/flow/config.json.")

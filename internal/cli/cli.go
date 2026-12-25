@@ -7,16 +7,17 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
 
 	"github.com/spf13/cobra"
-	"github.com/spf13/pflag"
 
 	"github.com/prajpold/flow/internal/auth"
 	"github.com/prajpold/flow/internal/config"
 	"github.com/prajpold/flow/internal/engine"
+	"github.com/prajpold/flow/internal/host"
 	"github.com/prajpold/flow/internal/repos"
 	"github.com/prajpold/flow/internal/state"
 	"github.com/prajpold/flow/internal/termtext"
@@ -32,7 +33,8 @@ type Env struct {
 
 	Tokens auth.TokenStore
 	Config func() (config.User, error)
-	Engine func(ctx context.Context, dir string) (*engine.Engine, error)
+	Engine func(ctx context.Context, t host.Target) (*engine.Engine, error)
+	New    func(ctx context.Context, n host.NewTask) (*host.Created, error)
 	Trust  func(state.Repo) trust.Store
 	Repos  repos.Index
 }
@@ -42,7 +44,8 @@ type app struct {
 	out     io.Writer
 	err     io.Writer
 	logs    io.Writer
-	repo    *pflag.Flag
+	dirs    []string
+	task    string
 	started bool
 	child   atomic.Bool
 	working atomic.Bool
@@ -140,8 +143,8 @@ func (a *app) root() *cobra.Command {
 	}
 	root.SetUsageTemplate(usageTemplate)
 	root.PersistentFlags().BoolP("help", "h", false, "shows help")
-	root.PersistentFlags().String("repo", "", "works on the repository in the given directory instead of the current one")
-	a.repo = root.PersistentFlags().Lookup("repo")
+	root.PersistentFlags().StringArrayVar(&a.dirs, "repo", nil, "works on the repository in the given directory instead of the current one")
+	root.PersistentFlags().StringVar(&a.task, "task", "", "works on the task with the given name from flow status --all")
 	root.SetFlagErrorFunc(func(c *cobra.Command, err error) error {
 		return fmt.Errorf("bad options (%w), for help run: %s --help", err, c.CommandPath())
 	})
@@ -160,12 +163,26 @@ func (a *app) root() *cobra.Command {
 	return root
 }
 
-func (a *app) engine(ctx context.Context) (*engine.Engine, error) {
-	dir := a.repo.Value.String()
-	if a.repo.Changed && dir == "" {
-		return nil, &engine.UsageError{Message: "--repo needs a path"}
+func (a *app) dir() (string, error) {
+	if slices.Contains(a.dirs, "") {
+		return "", &engine.UsageError{Message: "--repo needs a path"}
 	}
-	return a.Engine(ctx, dir)
+	if len(a.dirs) > 1 {
+		return "", &engine.UsageError{Message: "several --repo options work only with flow plan for a new task"}
+	}
+	return strings.Join(a.dirs, ""), nil
+}
+
+func (a *app) engine(ctx context.Context, action state.Action) (*engine.Engine, error) {
+	return a.target(ctx, host.Target{Action: action})
+}
+
+func (a *app) target(ctx context.Context, t host.Target) (_ *engine.Engine, err error) {
+	if t.Dir, err = a.dir(); err != nil {
+		return nil, err
+	}
+	t.Task = a.task
+	return a.Engine(ctx, t)
 }
 
 func command(use, short string, min, max int, run func(ctx context.Context, args []string) error) *cobra.Command {

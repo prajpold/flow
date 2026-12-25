@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -46,6 +47,8 @@ type User struct {
 	AuthMode             string   `json:"auth_mode"`
 	ClaudeExtraArgs      []string `json:"claude_extra_args"`
 	AllowUnsafeContainer bool     `json:"allow_unsafe_container"`
+	WorktreeRoot         string   `json:"worktree_root"`
+	MaxParallelTasks     int      `json:"max_parallel_tasks"`
 	Timeouts             Timeouts `json:"timeouts"`
 }
 
@@ -55,6 +58,9 @@ func DefaultUser() User {
 		EditorCmd: []string{"nvim"},
 		ReviewCmd: []string{"tuicr", "--stdout", "{scope}"},
 		AuthMode:  Subscription,
+
+		WorktreeRoot:     "~/worktrees",
+		MaxParallelTasks: 2,
 		Timeouts: Timeouts{
 			Up: min(15), Plan: min(15), Implement: min(60),
 			Tests: min(20), Review: min(20), Fix: min(30),
@@ -96,6 +102,12 @@ func ParseUser(data []byte) (User, error) {
 			return User{}, fmt.Errorf("claude_extra_args must not contain %s, flow sets this option", name)
 		}
 	}
+	if !filepath.IsAbs(u.WorktreeRoot) && !strings.HasPrefix(u.WorktreeRoot, "~/") {
+		return User{}, fmt.Errorf("worktree_root must be an absolute path or start with ~/, got %q", u.WorktreeRoot)
+	}
+	if u.MaxParallelTasks < 1 {
+		return User{}, fmt.Errorf("max_parallel_tasks must be at least 1, got %d", u.MaxParallelTasks)
+	}
 	t := u.Timeouts
 	for name, d := range map[string]Duration{
 		"up": t.Up, "plan": t.Plan, "implement": t.Implement,
@@ -122,6 +134,7 @@ type Repo struct {
 	MaxLoops             int      `json:"max_loops"`
 	BaseBranch           string   `json:"base_branch,omitempty"`
 	CriticalPathPatterns []string `json:"critical_path_patterns"`
+	CopyFiles            []string `json:"copy_files,omitempty"`
 }
 
 func ParseRepo(data []byte) (Repo, error) {
@@ -146,6 +159,11 @@ func ParseRepo(data []byte) (Repo, error) {
 	for _, p := range r.CriticalPathPatterns {
 		if err := checkPattern(p); err != nil {
 			return Repo{}, fmt.Errorf("bad pattern in critical_path_patterns: %q", p)
+		}
+	}
+	for _, f := range r.CopyFiles {
+		if !filepath.IsLocal(f) || filepath.Clean(f) == "." || strings.HasPrefix(filepath.Clean(f)+"/", ".git/") {
+			return Repo{}, fmt.Errorf("copy_files must contain paths of files inside the repository, got %q", f)
 		}
 	}
 	return r, nil

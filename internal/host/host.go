@@ -3,9 +3,12 @@ package host
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/prajpold/flow/internal/auth"
 	"github.com/prajpold/flow/internal/claude"
@@ -34,7 +37,7 @@ func Git(r state.Repo) gitx.Repo {
 }
 
 func (h Host) Trust(r state.Repo) trust.Store {
-	return trust.Store{Dir: filepath.Join(h.Store().RepoDir(r.ID), "trust"), Workspace: r.Worktree}
+	return trust.Store{Dir: filepath.Join(h.Store().RepoDir(r.ID), "trust"), Workspace: r.Worktree, Main: r.Main}
 }
 
 func (h Host) Task(slug string) (*engine.Engine, error) {
@@ -47,7 +50,7 @@ func (h Host) Task(slug string) (*engine.Engine, error) {
 		return nil, err
 	}
 	return &engine.Engine{
-		Store: h.Store(), Slug: slug, Timeouts: user.Timeouts,
+		Store: h.Store(), Slug: slug, Timeouts: user.Timeouts, Slots: user.MaxParallelTasks,
 		Host: tools{h, user, provider}, Auth: provider,
 	}, nil
 }
@@ -97,8 +100,28 @@ func describe(r gitx.Repo) state.Repo {
 	return state.Repo{ID: info.ID, Name: info.Name, Worktree: r.Root, GitDir: r.GitDir, CommonDir: r.Common}
 }
 
-func (h Host) Here(ctx context.Context, dir string) (*engine.Engine, error) {
-	repo, err := find(ctx, dir)
+type Target struct {
+	Dir    string
+	Task   string
+	Own    bool
+	Action state.Action
+}
+
+func (h Host) Engine(ctx context.Context, t Target) (*engine.Engine, error) {
+	states, err := h.Store().States()
+	if err != nil {
+		return nil, err
+	}
+	if t.Task != "" {
+		if t.Dir != "" {
+			return nil, &engine.UsageError{Message: "--task and --repo exclude each other"}
+		}
+		if !slices.ContainsFunc(states, func(st state.State) bool { return st.Slug == t.Task }) {
+			return nil, &engine.UsageError{Message: fmt.Sprintf("there is no task %q, for a list run: flow status --all", t.Task)}
+		}
+		return h.Task(t.Task)
+	}
+	repo, err := find(ctx, t.Dir)
 	if err != nil {
 		return nil, err
 	}
@@ -106,13 +129,26 @@ func (h Host) Here(ctx context.Context, dir string) (*engine.Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	states, err := h.Store().States()
-	if err != nil {
-		return nil, err
+	if st, ok := inWorktree(states, repo.Root, branch); ok {
+		return h.Task(st.Slug)
 	}
-	for _, st := range states {
-		if st.Branch == branch && st.Uses(repo.Root) {
-			return h.Task(st.Slug)
+	if !t.Own {
+		id := repo.ID()
+		var open []state.State
+		for _, st := range states {
+			fits := st.Phase != state.Idle && !st.Merged()
+			if t.Action == state.ActClean {
+				fits = st.Allows(state.ActClean) && st.Main().Created
+			}
+			if fits && slices.ContainsFunc(st.Repos, func(r state.Repo) bool { return r.ID == id }) {
+				open = append(open, st)
+			}
+		}
+		if len(open) == 1 {
+			return h.Task(open[0].Slug)
+		}
+		if len(open) > 1 {
+			return nil, &engine.UsageError{Message: "this repository has several tasks, choose one with --task <slug>:\n" + list(open)}
 		}
 	}
 	r := describe(repo)
@@ -122,4 +158,28 @@ func (h Host) Here(ctx context.Context, dir string) (*engine.Engine, error) {
 		e.New = state.State{Branch: branch, Repos: []state.Repo{r}}
 	}
 	return e, err
+}
+
+func inWorktree(states []state.State, root, branch string) (state.State, bool) {
+	var created state.State
+	for _, st := range states {
+		for _, r := range st.Repos {
+			switch {
+			case r.Worktree != root:
+			case st.Branch == branch && (r.Created || st.Phase != state.Idle):
+				return st, true
+			case r.Created:
+				created = st
+			}
+		}
+	}
+	return created, created.Slug != ""
+}
+
+func list(states []state.State) string {
+	var lines []string
+	for _, st := range states {
+		lines = append(lines, fmt.Sprintf("  %s  %s", st.Slug, st.Label()))
+	}
+	return strings.Join(lines, "\n")
 }

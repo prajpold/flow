@@ -209,3 +209,20 @@ func TestMergeSeveralRepos(t *testing.T) {
 		}
 	})
 }
+
+func TestMissingDirectoryIsAUsageError(t *testing.T) {
+	w, e := newWorld(t)
+	if err := e.Plan(t.Context(), "x"); err != nil {
+		t.Fatal(err)
+	}
+	w.gone = true
+	if err := e.Approve(t.Context()); ExitCode(err) != 2 {
+		t.Fatal(err)
+	}
+	if err := e.Reset(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Clean(t.Context()); err != nil || !w.removed || !w.agentGone {
+		t.Fatal(err, w.removed, w.agentGone)
+	}
+}

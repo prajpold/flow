@@ -102,9 +102,9 @@ func TestE2E(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", e2eToken)
 	h := newHost(t)
 	real := host.Host{Home: home, Config: h.env.Config, Tokens: h}
-	h.env.Engine, h.env.Trust = real.Here, real.Trust
+	h.env.Engine, h.env.New, h.env.Trust = real.Engine, real.NewTask, real.Trust
 	h.env.Repos = repos.Index{Root: host.StateDir(home)}
-	e, err := h.env.Engine(t.Context(), "")
+	e, err := h.env.Engine(t.Context(), host.Target{Own: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestE2E(t *testing.T) {
 
 	h.want(0, "yes\n", "trust")
 	task := strings.Repeat("naïve café 日本語 ", 5000) + "THE-END"
-	h.want(0, "", "plan", task)
+	h.want(0, "", "plan", "--here", task)
 	h.wantPhase(state.PlanReview)
 	id := containers()[0]
 	if prompt := output("docker", "exec", id, "cat", "/tmp/fake/plan"); !strings.HasPrefix(prompt, "Prepare a plan") || !strings.Contains(prompt, task) {

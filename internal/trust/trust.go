@@ -25,7 +25,10 @@ import (
 type Store struct {
 	Dir       string
 	Workspace string
+	Main      bool
 }
+
+var ErrNoContainer = errors.New("no container configuration, add .devcontainer/devcontainer.json")
 
 const approvedFile = "approved.json"
 
@@ -50,6 +53,21 @@ func (s Snapshot) Fingerprint() string {
 }
 
 func (s Store) Files() (Snapshot, error) { return collect(s.Workspace) }
+
+func (s Store) Verify(files Snapshot) (hash string, err error) {
+	if name, _ := files.Devcontainer(); s.Main && name == "" {
+		return "", fmt.Errorf("%w (%v)", engine.ErrUntrusted, ErrNoContainer)
+	}
+	hash = files.Fingerprint()
+	ok, err := s.Approved(hash)
+	if err != nil {
+		return "", err
+	}
+	if ok == nil {
+		return "", engine.ErrUntrusted
+	}
+	return hash, nil
+}
 
 func (s Store) Approved(hash string) (Snapshot, error) {
 	if hash == "" || strings.Trim(hash, "0123456789abcdef") != "" {
@@ -106,15 +124,7 @@ func (s Store) Current(context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%w (%v)", engine.ErrUntrusted, err)
 	}
-	hash := now.Fingerprint()
-	ok, err := s.Approved(hash)
-	if err != nil {
-		return "", err
-	}
-	if ok == nil {
-		return "", engine.ErrUntrusted
-	}
-	return hash, nil
+	return s.Verify(now)
 }
 
 func (s Store) Check(ctx context.Context, hash string) error {
@@ -182,6 +192,9 @@ func (s Snapshot) write(dir string) error {
 
 func (s Snapshot) HostAccess() ([]string, error) {
 	name, data := s.Devcontainer()
+	if name == "" {
+		return nil, nil
+	}
 	cfg, err := ParseJSONC(data)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
@@ -215,6 +228,36 @@ func (s Snapshot) HostAccess() ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+func (s Snapshot) SharedResources() []string {
+	_, data := s.Devcontainer()
+	cfg, _ := ParseJSONC(data)
+	var out []string
+	if v, ok := cfg["appPort"]; ok {
+		text, _ := json.Marshal(v)
+		out = append(out, "appPort: "+string(text))
+	}
+	args := stringsOf(cfg["runArgs"])
+	for i, arg := range args {
+		name, value, joined := strings.Cut(arg, "=")
+		if !strings.HasPrefix(arg, "--") && strings.HasPrefix(arg, "-p") && len(arg) > 2 {
+			name, value, joined = "-p", arg[2:], true
+		}
+		if !joined && i+1 < len(args) {
+			value = args[i+1]
+		}
+		switch name {
+		case "--name":
+			out = append(out, "--name "+value)
+		case "-p", "--publish":
+			ports := strings.Split(strings.TrimSuffix(value, "/tcp"), ":")
+			if len(ports) > 1 && ports[len(ports)-2] != "" && ports[len(ports)-2] != "0" {
+				out = append(out, "--publish "+value)
+			}
+		}
+	}
+	return out
 }
 
 func (s Snapshot) HasInitializeCommand() bool {

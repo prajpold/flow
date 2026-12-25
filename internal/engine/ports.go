@@ -52,6 +52,7 @@ type AgentRepo interface {
 }
 
 type Repo interface {
+	Gone() bool
 	Branch(ctx context.Context) (string, error)
 	Head(ctx context.Context) (string, error)
 	DefaultBranch(ctx context.Context) (string, error)

@@ -228,19 +228,23 @@ const (
 	ActResume     Action = "resume"
 	ActResetLoops Action = "reset-loops"
 	ActReset      Action = "reset"
+	ActClean      Action = "clean"
 )
 
 func (s State) Allowed() []Action {
 	switch s.Phase {
 	case Idle:
-		return []Action{ActPlan, ActReset}
+		return []Action{ActPlan, ActReset, ActClean}
 	case PlanReview:
 		return []Action{ActApprove, ActEditPlan, ActPlan, ActReset}
 	case HumanReview:
 		return []Action{ActReview, ActRework, ActVerify, ActDone, ActReset}
 	case Done:
+		if s.Merged() && slices.ContainsFunc(s.Repos, func(r Repo) bool { return r.Created }) {
+			return []Action{ActClean, ActPlan, ActReset}
+		}
 		if s.Merged() {
-			return []Action{ActPlan, ActReset}
+			return []Action{ActPlan, ActReset, ActClean}
 		}
 		return []Action{ActMerge, ActVerify, ActPlan, ActReset}
 	case Blocked:

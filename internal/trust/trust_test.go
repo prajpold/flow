@@ -3,6 +3,7 @@ package trust
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/prajpold/flow/internal/engine"
+	"github.com/prajpold/flow/internal/gitx"
 )
 
 var _ engine.Trust = Store{}
@@ -254,4 +256,54 @@ func TestDiffAndHostAccess(t *testing.T) {
 	if diff, err = Diff(t.Context(), now, now); diff != "" || err != nil {
 		t.Fatal(diff, err)
 	}
+}
+
+func TestCommitMatchesWorkingFiles(t *testing.T) {
+	s := setup(t, map[string]string{
+		".flow/config.json":               `{"test_cmd":"x"}`,
+		".devcontainer/devcontainer.json": `{"dockerComposeFile":"../compose.yml"}`,
+		".devcontainer/sub/run.sh":        "echo\r\n",
+		"compose.yml":                     "services: {a: {env_file: app.env}}\n",
+		"app.env":                         "A=1\n",
+		".gitattributes":                  "*.sh text eol=crlf\n",
+		"other":                           "x",
+	})
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
+		cmd.Dir = s.Workspace
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	os.Chmod(filepath.Join(s.Workspace, ".devcontainer/sub/run.sh"), 0o700)
+	git("init", "-q", "-b", "main")
+	git("add", ".")
+	git("commit", "-q", "-m", "start")
+	repo, err := gitx.Find(t.Context(), s.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := approve(t, s)
+	put(t, s, ".flow/config.json", "changed")
+	got, err := Commit(t.Context(), repo, "main")
+	if err != nil || len(got) != 5 || !reflect.DeepEqual(got, want) {
+		t.Fatal(err, got.names(), want.names())
+	}
+	os.Remove(filepath.Join(s.Workspace, "app.env"))
+	os.Symlink("other", filepath.Join(s.Workspace, "app.env"))
+	git("add", ".")
+	git("commit", "-q", "-m", "link")
+	if _, err := Commit(t.Context(), repo, "main"); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Fatal(err)
+	}
+}
+
+func TestOnlyMainNeedsContainer(t *testing.T) {
+	s := setup(t, map[string]string{".flow/config.json": `{"test_cmd":"x"}`})
+	approve(t, s)
+	s.Main = true
+	untrusted(t, s)
 }

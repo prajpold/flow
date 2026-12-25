@@ -19,7 +19,7 @@ import (
 func TestFromPlanToMerge(t *testing.T) {
 	h := newHost(t)
 	h.log = "\x1b[31mreading the code\x1b[0m\n"
-	h.want(0, "", "plan", "task")
+	h.want(0, "", "plan", "--here", "task")
 	h.contains(&h.stdout, "reading the code", "# Task plan", "[PLAN_REVIEW] feat/x", "Next: flow approve")
 	if strings.ContainsAny(h.stdout.String(), "\x1b\a") {
 		t.Fatalf("control sequences on the screen: %q", &h.stdout)
@@ -61,7 +61,7 @@ func TestMergeConflict(t *testing.T) {
 func reviewed(t *testing.T) *world {
 	t.Helper()
 	h := newHost(t)
-	h.want(0, "", "plan", "task")
+	h.want(0, "", "plan", "--here", "task")
 	h.want(0, "", "approve")
 	return h
 }
@@ -114,7 +114,7 @@ func TestDoneForce(t *testing.T) {
 func TestUsageErrors(t *testing.T) {
 	h := newHost(t)
 	for _, args := range [][]string{
-		{"unknown"}, {"plan"}, {"plan", ""}, {"plan", "a", "b"}, {"status", "x"}, {"status", "--xml"},
+		{"unknown"}, {"plan"}, {"plan", "--here", ""}, {"plan", "a", "b"}, {"status", "x"}, {"status", "--xml"},
 		{"rework", "a", "b"}, {"approve"}, {"rework", "x"}, {"edit-plan"}, {"cancel"}, {"help", "unknown"},
 	} {
 		h.want(2, "", args...)
@@ -143,7 +143,7 @@ func TestLocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lock.Release()
-	h.want(3, "", "plan", "task")
+	h.want(3, "", "plan", "--here", "task")
 	h.want(0, "", "status", "--json")
 	var got statusJSON
 	if err := json.Unmarshal(h.stdout.Bytes(), &got); err != nil {
@@ -210,7 +210,7 @@ func TestDescribeBlocked(t *testing.T) {
 func TestLoopLimitThenReset(t *testing.T) {
 	h := newHost(t)
 	h.verdict = state.Fail
-	h.want(0, "", "plan", "task")
+	h.want(0, "", "plan", "--here", "task")
 	h.want(1, "", "approve")
 	h.contains(&h.stderr, "max_loops")
 	h.contains(&h.stdout, "Next: flow reset-loops")
@@ -235,7 +235,7 @@ func TestInterrupt(t *testing.T) {
 				<-ctx.Done()
 				return ctx.Err()
 			}
-			h.want(130, "", "plan", "task")
+			h.want(130, "", "plan", "--here", "task")
 			if st := h.wantPhase(state.Blocked); st.Blocked.Reason != state.Interrupted {
 				t.Fatalf("state: %+v", st)
 			}
@@ -249,14 +249,14 @@ func TestInterrupt(t *testing.T) {
 
 func TestInterruptInChildIsIgnored(t *testing.T) {
 	h := newHost(t)
-	h.want(0, "", "plan", "task")
+	h.want(0, "", "plan", "--here", "task")
 	h.user.EditorCmd = []string{h.script("kill -INT $PPID; sleep 0.2")}
 	h.want(0, "", "edit-plan")
 }
 
 func TestEditPlan(t *testing.T) {
 	h := newHost(t)
-	h.want(0, "", "plan", "task")
+	h.want(0, "", "plan", "--here", "task")
 	h.user.EditorCmd = []string{h.script(`pwd -P > pwd.txt; echo "$1" > "$2"; chmod 644 "$2"`), "new plan"}
 	h.want(0, "", "edit-plan")
 	task := state.Store{Root: h.root}.Task(h.slug("feat/x"))

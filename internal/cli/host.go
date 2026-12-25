@@ -32,7 +32,8 @@ func Main() int {
 		Tokens:      tokens,
 		Config:      loadConfig,
 		Repos:       repos.Index{Root: host.StateDir(home)},
-		Engine:      h.Here,
+		Engine:      h.Engine,
+		New:         h.NewTask,
 		Trust:       h.Trust,
 	}, os.Args[1:])
 }

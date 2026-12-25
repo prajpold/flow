@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -48,9 +49,9 @@ func project(t *testing.T) (h *world, dir string, run func(args ...string)) {
 	h = newHost(t)
 	home := os.Getenv("HOME")
 	real := host.Host{Home: home, Config: h.env.Config, Tokens: h}
-	h.env.Engine, h.env.Trust = real.Here, real.Trust
+	h.env.Engine, h.env.New, h.env.Trust = real.Engine, real.NewTask, real.Trust
 	h.env.Repos = repos.Index{Root: host.StateDir(home)}
-	e, err := h.env.Engine(t.Context(), "")
+	e, err := h.env.Engine(t.Context(), host.Target{Own: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +61,7 @@ func project(t *testing.T) (h *world, dir string, run func(args ...string)) {
 
 func TestHostStateCommands(t *testing.T) {
 	h, _, _ := project(t)
-	e, _ := h.env.Engine(t.Context(), "")
+	e, _ := h.env.Engine(t.Context(), host.Target{Own: true})
 	task := state.Store{Root: h.root}.Task(h.slug("feat/x"))
 	task.Save(state.State{
 		SchemaVersion: state.SchemaVersion, Phase: state.Blocked, LoopCount: 2, MaxLoops: 2, Round: 1,
@@ -84,7 +85,7 @@ func TestHostStateCommands(t *testing.T) {
 
 func TestHostDoneAndMerge(t *testing.T) {
 	h, dir, run := project(t)
-	e, _ := h.env.Engine(t.Context(), "")
+	e, _ := h.env.Engine(t.Context(), host.Target{Own: true})
 	git := host.Git(e.New.Main())
 	base, err := git.Head(t.Context())
 	if err != nil {
@@ -171,7 +172,7 @@ func TestStatusAll(t *testing.T) {
 		dir:        {Phase: state.PlanReview},
 		dir + "-y": {Phase: state.Blocked, Blocked: &state.Block{Reason: state.UsageLimit, ResumePhase: state.Implement, RetryAfter: until}},
 	} {
-		e, err := h.env.Engine(t.Context(), path)
+		e, err := h.env.Engine(t.Context(), host.Target{Dir: path, Own: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -181,7 +182,7 @@ func TestStatusAll(t *testing.T) {
 		}
 	}
 	h.want(0, "", "status", "--all")
-	h.contains(&h.stdout, "project ("+dir+")", "[PLAN_REVIEW] feat/x\n    Next: flow approve", "[BLOCKED usage_limit] feat/y\n    Directory: "+dir+"-y")
+	h.contains(&h.stdout, "project ("+dir+")", "[PLAN_REVIEW] feat/x\n    Task: "+h.slug("feat/x")+"\n    Next: flow approve", "[BLOCKED usage_limit] feat/y\n    Task: "+h.slug("feat/y")+"\n    Directory: "+dir+"-y")
 	if n := strings.Count(h.stdout.String(), localTime(until)); n != 1 {
 		t.Fatalf("limit shown %d times:\n%s", n, &h.stdout)
 	}
@@ -218,11 +219,59 @@ func TestReviewWithoutTool(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "file"), []byte("new\x1b]0;x\x07\n"), 0o600)
 	h := newHost(t)
 	h.ws = dir
-	h.want(0, "", "plan", "task")
+	h.want(0, "", "plan", "--here", "task")
 	h.want(0, "", "approve")
 	h.user = config.DefaultUser()
 	h.user.ReviewCmd = []string{"flow-no-such-program", "{scope}"}
 	h.env.Interactive = false
 	h.want(0, "", "review")
 	h.contains(&h.stdout, "-old\n+new\n", "flow rework")
+}
+
+func TestPlanInNewWorktree(t *testing.T) {
+	h, dir, run := project(t)
+	h.user.WorktreeRoot = filepath.Join(filepath.Dir(dir), "worktrees")
+	real := h.env.New
+	h.env.New = func(ctx context.Context, n host.NewTask) (*host.Created, error) {
+		c, err := real(ctx, n)
+		if err == nil {
+			c.Host, c.Auth = h, box{h}
+		}
+		return c, err
+	}
+	run("switch", "-q", "main")
+	os.Mkdir(filepath.Join(dir, ".devcontainer"), 0o700)
+	os.Mkdir(filepath.Join(dir, ".flow"), 0o700)
+	os.WriteFile(filepath.Join(dir, ".devcontainer", "devcontainer.json"), []byte(`{"image":"x","runArgs":["--name=box","-p","8080:80","-p","90"]}`), 0o600)
+	os.WriteFile(filepath.Join(dir, ".flow", "config.json"), []byte(`{"test_cmd":"x"}`), 0o600)
+	h.want(0, "yes\n", "trust")
+	h.contains(&h.stdout, "would collide", "--name box", "--publish 8080:80")
+	if strings.Contains(h.stdout.String(), "--publish 90") {
+		t.Fatalf("a random port shown as fixed: %s", &h.stdout)
+	}
+	h.want(2, "", "plan", "Add search")
+	h.contains(&h.stderr, "commit it to main")
+	run("add", ".")
+	run("commit", "-q", "-m", "config")
+
+	for _, args := range [][]string{
+		{"plan", "x", "--here", "--branch", "y"}, {"plan", "x", "--here", "--repo", dir, "--repo", dir},
+		{"plan", "x", "--repo", dir, "--repo", dir}, {"plan", "x", "--task", "missing"},
+		{"plan", "x", "--task", "missing", "--branch", "y"}, {"status", "--repo", dir, "--repo", dir}, {"status", "--task", "missing"},
+	} {
+		h.want(2, "", args...)
+	}
+	h.branch = "add-search"
+	h.want(0, "", "plan", "Add search")
+	h.contains(&h.stdout, "Task add-search-", h.user.WorktreeRoot, "[PLAN_REVIEW] add-search")
+	h.want(0, "", "status")
+	h.contains(&h.stdout, "[PLAN_REVIEW] add-search")
+	h.want(2, "", "clean")
+	h.want(0, "", "reset")
+	h.want(0, "", "clean")
+	h.contains(&h.stdout, "Removed "+h.user.WorktreeRoot, "Branch add-search")
+	if entries, _ := os.ReadDir(h.user.WorktreeRoot); len(entries) != 0 {
+		t.Fatal(entries)
+	}
+	run("rev-parse", "--verify", "refs/heads/add-search")
 }
