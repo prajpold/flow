@@ -111,8 +111,7 @@ func checkSettings(root *os.Root, name string) error {
 	return nil
 }
 
-// FileStore trzyma token w pliku z prawami 0600 (Linux). Keychain na macOS
-// dojdzie razem z flow login.
+// FileStore trzyma token w pliku z prawami 0600 (Linux).
 type FileStore struct{ Path string }
 
 func (s FileStore) Load(context.Context) (string, error) {

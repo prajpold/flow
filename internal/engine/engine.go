@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"syscall"
@@ -28,6 +29,10 @@ type Engine struct {
 	Claude    Claude
 	Trust     Trust
 	Auth      Auth
+
+	// Output dostaje kopię agent.log i tests.log, żeby człowiek widział postęp.
+	// Może być nil. Treść nie jest zaufana, więc czyści ją odbiorca.
+	Output io.Writer
 }
 
 // session to jedna komenda trzymająca blokadę worktree.
@@ -182,6 +187,9 @@ func (e *Engine) Status(ctx context.Context) (st state.State, running bool, err 
 	}
 	if st, err = e.Store.Task(state.Slug(branch)).Load(); err != nil {
 		return state.State{}, false, err
+	}
+	if branch != "" {
+		st.Branch, st.Slug = branch, state.Slug(branch)
 	}
 	_, running, err = e.Store.LockOwner(state.WorkspaceID(e.Workspace))
 	return st, running, err

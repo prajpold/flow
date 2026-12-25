@@ -4,7 +4,7 @@ Narzędzie terminalowe w Go, które prowadzi Claude Code przez plan, implementac
 
 ## Stan prac
 
-Gotowy jest silnik, testowany na atrapach. Narzędzia nie da się jeszcze uruchomić.
+Gotowy jest silnik i komendy CLI, testowane na atrapach. Agenta nie da się jeszcze uruchomić: działają `login`, `status`, `cancel`, `edit-plan`, `reset-loops` i `reset`, a pozostałe komendy odmawiają, bo czekają na brakujące moduły.
 
 | Pakiet | Co robi |
 |---|---|
@@ -12,8 +12,21 @@ Gotowy jest silnik, testowany na atrapach. Narzędzia nie da się jeszcze urucho
 | `internal/config` | konfiguracja użytkownika i projektu |
 | `internal/auth` | logowanie za interfejsem `Provider`; jedyna implementacja to subskrypcja |
 | `internal/engine` | maszyna stanów i pętla; `ports.go` opisuje, czego silnik potrzebuje od kontenera, Gita i Claude'a |
+| `internal/cli` | komendy, potwierdzenia człowieka, wypisywanie stanu |
+| `internal/termtext` | usuwa z logów sekwencje sterujące terminala |
 
-Brakuje modułów kontenera, Gita i Claude'a, zatwierdzania (`flow trust`), komend CLI i TUI.
+Brakuje modułów kontenera, Gita i Claude'a, zatwierdzania (`flow trust`) i TUI.
+
+## Uruchomienie
+
+Potrzebny jest Go 1.25 lub nowszy.
+
+```sh
+go build -o flow ./cmd/flow
+./flow --help
+```
+
+Kody wyjścia: 0 sukces, 1 błąd albo zatrzymana praca, 2 złe użycie, 3 w katalogu działa już inny proces flow, 130 przerwane przez użytkownika.
 
 ## Testy
 

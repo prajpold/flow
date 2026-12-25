@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"syscall"
 	"time"
@@ -297,13 +298,22 @@ func (s *session) agentWork(ctx context.Context, name string, limit config.Durat
 	return s.importCommits(ctx)
 }
 
+// tee dopisuje do logu i pokazuje to samo człowiekowi.
+func (e *Engine) tee(log io.Writer) io.Writer {
+	if e.Output == nil {
+		return log
+	}
+	return io.MultiWriter(log, e.Output)
+}
+
 // claude uruchamia jedną fazę Claude'a z logami zadania.
 func (s *session) claude(ctx context.Context, limit config.Duration, fn func(context.Context, Call) error) error {
-	log, err := s.task.OpenLog(state.AgentLog)
+	file, err := s.task.OpenLog(state.AgentLog)
 	if err != nil {
 		return err
 	}
-	defer log.Close()
+	defer file.Close()
+	log := s.tee(file)
 	raw, err := s.task.OpenLog(state.AgentJSONL)
 	if err != nil {
 		return err

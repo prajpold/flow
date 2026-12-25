@@ -100,11 +100,12 @@ func (s *session) tests(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	log, err := s.task.OpenLog(state.TestsLog)
+	file, err := s.task.OpenLog(state.TestsLog)
 	if err != nil {
 		return err
 	}
-	defer log.Close()
+	defer file.Close()
+	log := s.tee(file)
 	fmt.Fprintf(log, "\n=== runda %d, iteracja %d/%d, %s ===\n",
 		s.st.Round, s.st.LoopCount+1, s.st.MaxLoops, time.Now().Format(time.RFC3339))
 

@@ -1,0 +1,385 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"github.com/prajpold/flow/internal/auth"
+	"github.com/prajpold/flow/internal/engine"
+	"github.com/prajpold/flow/internal/state"
+)
+
+func (a *app) addCommands(root *cobra.Command) {
+	var asJSON, forceDone, forceReset bool
+
+	status := command("status [--json]", "pokazuje stan zadania i następny krok", 0, 0,
+		func(ctx context.Context, _ []string) error { return a.status(ctx, asJSON) })
+	status.Flags().BoolVar(&asJSON, "json", false, "wypisuje stan jako JSON")
+
+	done := command("done [--force]", "zapisuje Twoją zgodę na kod, bez merge", 0, 0,
+		func(ctx context.Context, _ []string) error { return a.done(ctx, forceDone) })
+	done.Flags().BoolVar(&forceDone, "force", false, "przyjmuje kod inny niż ten, który przeszedł testy i review")
+
+	reset := command("reset [--force]", "archiwizuje zadanie i wraca do IDLE, kodu nie zmienia", 0, 0,
+		func(ctx context.Context, _ []string) error { return a.reset(ctx, forceReset) })
+	reset.Flags().BoolVar(&forceReset, "force", false, "porzuca commity agenta, których nie udało się przenieść")
+
+	root.AddCommand(
+		command("login", "zapisuje token subskrypcji z claude setup-token", 0, 0, a.login),
+		command("trust", "zatwierdza konfigurację projektu i kontenera", 0, 0, a.notBuilt("trust")),
+		command("up", "podnosi kontener i sprawdza wymagania", 0, 0, a.notBuilt("up")),
+		command("down", "zatrzymuje kontener", 0, 0, a.notBuilt("down")),
+		command(`plan "<opis>"`, "zaczyna zadanie: agent przygotowuje plan", 1, 1,
+			func(ctx context.Context, args []string) error {
+				return a.work(ctx, "plan", func(e *engine.Engine) error { return e.Plan(ctx, args[0]) })
+			}),
+		command("edit-plan", "otwiera plan w edytorze", 0, 0, a.editPlan),
+		command("approve", "przyjmuje plan: implementacja, testy, review i poprawki", 0, 0,
+			func(ctx context.Context, _ []string) error {
+				return a.work(ctx, "approve", func(e *engine.Engine) error { return e.Approve(ctx) })
+			}),
+		command("verify", "ponawia testy i review, na przykład po ręcznej poprawce", 0, 0,
+			func(ctx context.Context, _ []string) error {
+				return a.work(ctx, "verify", func(e *engine.Engine) error { return e.Verify(ctx) })
+			}),
+		command("review", "otwiera zmiany do Twojego review i zapisuje uwagi", 0, 0, a.review),
+		command(`rework ["<uwagi>"]`, "zleca agentowi poprawki według Twoich uwag", 0, 1,
+			func(ctx context.Context, args []string) error {
+				return a.work(ctx, "rework", func(e *engine.Engine) error { return e.Rework(ctx, strings.Join(args, "")) })
+			}),
+		done,
+		command("merge", "łączy zaakceptowany kod z głównym branchem", 0, 0, a.merge),
+		command("resume", "wznawia zatrzymaną pracę", 0, 0,
+			func(ctx context.Context, _ []string) error {
+				return a.work(ctx, "resume", func(e *engine.Engine) error { return e.Resume(ctx) })
+			}),
+		command("cancel", "przerywa trwającą pracę, także z innego terminala", 0, 0, a.cancel),
+		command("reset-loops", "daje zadaniu nowy limit poprawek", 0, 0, a.resetLoops),
+		reset,
+		status,
+		command("tui", "otwiera interfejs pełnoekranowy", 0, 0, a.notBuilt("tui")),
+	)
+}
+
+func (a *app) notBuilt(name string) func(context.Context, []string) error {
+	return func(context.Context, []string) error {
+		return fmt.Errorf("flow %s jeszcze nie działa, dojdzie w następnym etapie", name)
+	}
+}
+
+// ready odmawia przed jakąkolwiek zmianą stanu, gdy brakuje modułów.
+func (a *app) ready(name string) error {
+	if a.Missing != nil {
+		return fmt.Errorf("%s: %w", name, a.Missing)
+	}
+	return nil
+}
+
+// work prowadzi komendę, w której pracuje agent, i pokazuje wynik.
+func (a *app) work(ctx context.Context, name string, fn func(*engine.Engine) error) error {
+	if err := a.ready(name); err != nil {
+		return err
+	}
+	e, err := a.Engine(ctx)
+	if err != nil {
+		return err
+	}
+	e.Output = a.logs
+	a.working.Store(true)
+	err = fn(e)
+	a.working.Store(false)
+	var blocked *engine.BlockedError
+	if err == nil || errors.As(err, &blocked) {
+		// Po Ctrl+C context jest już anulowany, a stan i tak chcemy pokazać.
+		err = errors.Join(err, a.finish(context.WithoutCancel(ctx), e))
+	}
+	return err
+}
+
+// finish wypisuje artefakt, o którym teraz decyduje człowiek, i stan.
+func (a *app) finish(ctx context.Context, e *engine.Engine) error {
+	st, running, err := e.Status(ctx)
+	if err != nil {
+		return err
+	}
+	file := map[state.Phase]string{
+		state.PlanReview: state.PlanFile, state.HumanReview: state.ReviewFile,
+	}[st.Phase]
+	if file != "" {
+		text, err := e.Store.Task(st.Slug).Read(file)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(a.out, "\n%s\n", strings.TrimSpace(text))
+	}
+	fmt.Fprint(a.out, "\n"+describe(st, running))
+	return nil
+}
+
+func (a *app) login(ctx context.Context, _ []string) error {
+	// Zły auth_mode ma wyjść na jaw przed wklejeniem tokenu.
+	if _, err := a.Config(); err != nil {
+		return err
+	}
+	if a.Interactive {
+		fmt.Fprint(a.err, "Token subskrypcji tworzy komenda claude setup-token. Uruchom ją tam, gdzie masz Claude Code, może być na innym komputerze.\nWklej token (nie będzie widoczny): ")
+	}
+	text, err := a.ReadToken(ctx)
+	if a.Interactive {
+		fmt.Fprintln(a.err)
+	}
+	if err != nil {
+		return err
+	}
+	token, err := auth.CleanToken(text)
+	if err != nil {
+		return &engine.UsageError{Message: err.Error()}
+	}
+	if err := a.Tokens.Save(ctx, token); err != nil {
+		return err
+	}
+	fmt.Fprintln(a.out, "Token zapisany.")
+	if name, set := auth.EnvOverride(); set {
+		fmt.Fprintf(a.out, "Uwaga: zmienna %s jest ustawiona i ma pierwszeństwo przed zapisanym tokenem.\n", name)
+	}
+	return nil
+}
+
+func (a *app) editPlan(ctx context.Context, _ []string) error {
+	cfg, err := a.Config()
+	if err != nil {
+		return err
+	}
+	e, err := a.Engine(ctx)
+	if err != nil {
+		return err
+	}
+	path, err := e.PlanPath(ctx)
+	if err != nil {
+		return err
+	}
+	err = a.runChild(ctx, filepath.Dir(path), append(slices.Clone(cfg.EditorCmd), path), a.Stdout)
+	if errors.Is(err, exec.ErrNotFound) {
+		return fmt.Errorf("nie ma programu %q, zmień editor_cmd w ~/.config/flow/config.json", cfg.EditorCmd[0])
+	}
+	if err != nil {
+		return err
+	}
+	// Edytor mógł utworzyć plik od nowa z szerszymi prawami.
+	if err := os.Chmod(path, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return a.showState(ctx, e)
+}
+
+func (a *app) review(ctx context.Context, _ []string) error {
+	if err := a.ready("review"); err != nil {
+		return err
+	}
+	cfg, err := a.Config()
+	if err != nil {
+		return err
+	}
+	e, err := a.Engine(ctx)
+	if err != nil {
+		return err
+	}
+	info, err := e.ReviewPreview(ctx)
+	if err != nil {
+		return err
+	}
+	a.critical(info.CriticalFiles)
+
+	var notes strings.Builder
+	argv := expandReview(cfg.ReviewCmd, info)
+	err = a.runChild(ctx, e.Workspace, argv, &notes)
+	if errors.Is(err, exec.ErrNotFound) {
+		fmt.Fprintf(a.out, "Nie ma programu %q, pokazuję git diff.\n", argv[0])
+		if err := a.gitDiff(ctx, e, info.Base); err != nil {
+			return err
+		}
+		fmt.Fprintln(a.out, "Uwagi podasz przez: flow rework \"<uwagi>\"")
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("%w; uwagi nie zostały zapisane", err)
+	}
+	if err := e.SaveHumanReview(ctx, notes.String()); err != nil {
+		return err
+	}
+	if strings.TrimSpace(notes.String()) == "" {
+		fmt.Fprintln(a.out, "Bez uwag. Zgodę zapisze: flow done")
+		return nil
+	}
+	fmt.Fprintf(a.out, "%s\n\nUwagi zapisane. Agent poprawi kod po: flow rework\n", strings.TrimSpace(notes.String()))
+	return nil
+}
+
+// expandReview rozwija {scope} i {base}. Komenda startuje bez powłoki, więc
+// {scope} musi zamienić się w osobne argumenty.
+func expandReview(cmd []string, info engine.ReviewInfo) []string {
+	var out []string
+	for _, arg := range cmd {
+		if arg == "{scope}" {
+			if info.Head != info.Base {
+				out = append(out, "-r", info.Base+"..HEAD")
+			}
+			out = append(out, "-w")
+			continue
+		}
+		out = append(out, strings.ReplaceAll(arg, "{base}", info.Base))
+	}
+	return out
+}
+
+func (a *app) critical(files []string) {
+	if len(files) == 0 {
+		return
+	}
+	fmt.Fprintln(a.out, "Zmienione pliki krytyczne:")
+	for _, f := range files {
+		// %q pokazuje końce linii w nazwie, które udawałyby kolejny plik.
+		fmt.Fprintln(a.out, "  "+strings.Trim(fmt.Sprintf("%q", f), `"`))
+	}
+}
+
+func (a *app) done(ctx context.Context, force bool) error {
+	if err := a.ready("done"); err != nil {
+		return err
+	}
+	if err := a.needTerminal("done"); err != nil {
+		return err
+	}
+	e, err := a.Engine(ctx)
+	if err != nil {
+		return err
+	}
+	if err := e.Check(ctx, state.ActDone); err != nil {
+		return err
+	}
+	st, _, err := e.Status(ctx)
+	if err != nil {
+		return err
+	}
+	if force {
+		fmt.Fprintln(a.out, "Uwaga: --force przyjmuje kod także wtedy, gdy zmienił się po ostatnich testach i review.")
+	}
+	if err := a.confirm(ctx, fmt.Sprintf("Zaakceptować kod na branchu %s? To jeszcze nie jest merge.", st.Branch)); err != nil {
+		return err
+	}
+	if err := e.Done(ctx, force); err != nil {
+		return err
+	}
+	fmt.Fprintf(a.out, "Zgoda zapisana. Dalej możesz:\n  połączyć kod lokalnie:   flow merge\n  albo wysłać branch i otworzyć pull request:   git push -u origin %s\n", quote(st.Branch))
+	return nil
+}
+
+func (a *app) merge(ctx context.Context, _ []string) error {
+	if err := a.ready("merge"); err != nil {
+		return err
+	}
+	if err := a.needTerminal("merge"); err != nil {
+		return err
+	}
+	e, err := a.Engine(ctx)
+	if err != nil {
+		return err
+	}
+	info, err := e.MergePreview(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(a.out, "Merge: %s -> %s\nCommity: %d\n", info.Branch, info.Base, info.Commits)
+	a.critical(info.CriticalFiles)
+	question := fmt.Sprintf("Połączyć %s z %s?", info.Branch, info.Base)
+	if info.AlreadyMerged {
+		question = fmt.Sprintf("Kod jest już w %s. Zapisać zadanie jako połączone?", info.Base)
+	} else {
+		if info.BehindOrigin {
+			fmt.Fprintf(a.out, "Uwaga: lokalny %s jest za origin według ostatniego git fetch.\n", info.Base)
+		}
+		if info.BaseMoved {
+			fmt.Fprintf(a.out, "Uwaga: %s zmienił się od początku zadania, a połączonego kodu nikt nie testował.\n", info.Base)
+		}
+	}
+	if err := a.confirm(ctx, question); err != nil {
+		return err
+	}
+	commit, err := e.Merge(ctx, info)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(a.out, "Gotowe, %s wskazuje na %s. Niczego nie wysłałem, zrobi to komenda:\n  git push origin %s\n",
+		info.Base, short(commit), quote(info.Base))
+	return nil
+}
+
+func (a *app) cancel(ctx context.Context, _ []string) error {
+	e, err := a.Engine(ctx)
+	if err != nil {
+		return err
+	}
+	if err := e.Cancel(); err != nil {
+		return err
+	}
+	fmt.Fprintln(a.out, "Wysłałem przerwanie. Wynik pokaże: flow status")
+	return nil
+}
+
+func (a *app) resetLoops(ctx context.Context, _ []string) error {
+	e, err := a.Engine(ctx)
+	if err != nil {
+		return err
+	}
+	if err := e.ResetLoops(ctx); err != nil {
+		return err
+	}
+	return a.showState(ctx, e)
+}
+
+func (a *app) reset(ctx context.Context, force bool) error {
+	if force {
+		if err := a.needTerminal("reset --force"); err != nil {
+			return err
+		}
+	}
+	e, err := a.Engine(ctx)
+	if err != nil {
+		return err
+	}
+	if force {
+		if err := e.Check(ctx, state.ActReset); err != nil {
+			return err
+		}
+		if err := a.confirm(ctx, "Porzucić zadanie razem z commitami agenta, które nie trafiły na hosta?"); err != nil {
+			return err
+		}
+	}
+	if err := e.Reset(ctx, force); err != nil {
+		return err
+	}
+	fmt.Fprintln(a.out, "Zadanie zarchiwizowane. Kod na branchu się nie zmienił.")
+	return nil
+}
+
+func short(commit string) string { return commit[:min(len(commit), 12)] }
+
+// quote przygotowuje nazwę brancha do wklejenia w powłoce. Git pozwala w niej
+// na znaki takie jak $ i ;.
+func quote(s string) string {
+	safe := func(r rune) bool {
+		return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("/._-", r)
+	}
+	if strings.IndexFunc(s, func(r rune) bool { return !safe(r) }) < 0 {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
