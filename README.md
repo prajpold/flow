@@ -153,4 +153,4 @@ The agent works without asking for permission to run commands, so the boundary i
 go test ./...
 ```
 
-The tests use fake programs and temporary repositories only. `scripts/sandbox-trials.sh` checks the assumptions about the real Docker Sandboxes. It needs `sbx` that is installed and logged in, does not use Claude, and removes only the sandboxes it created.
+The tests use fake programs and temporary repositories only. `scripts/sandbox-trials.sh` checks the assumptions about the real Docker Sandboxes. It needs `sbx` that is installed and logged in, does not use Claude, and removes only the sandboxes it created. Give it the names of single trials, for example `t1`, to run only those.

@@ -3,13 +3,15 @@ usage() {
 	cat <<'END'
 Checks how the real Docker Sandboxes behave. Claude is never started.
 
-  scripts/sandbox-trials.sh [t1] [t3] [t4]
+  scripts/sandbox-trials.sh [t1] [t3] [t4] [t5]
 
   t1  isolation: files and services of this computer, other sandboxes, SSH, GitHub
   t3  sbx exec: binary data, exit codes, signals, stop and start
   t4  cost: time to create, memory, disk, installing a tool with mise
+  t5  Docker in the sandbox: ports, Compose, Testcontainers, a restart; downloads
+      images and npm packages inside the sandbox, so it takes a few minutes
 
-Without arguments it runs all of them, each in its own two sandboxes. It needs
+Without arguments it runs all of them, each in its own one or two sandboxes. It needs
 sbx that is installed, logged in and has a network policy. It creates and
 removes only sandboxes named flow-trial-<number>-*. Results stay in a new
 temporary directory.
@@ -21,11 +23,11 @@ umask 077
 trials=()
 for a in "$@"; do
 	case $a in
-	t1 | t3 | t4) trials+=("$a") ;;
+	t1 | t3 | t4 | t5) trials+=("$a") ;;
 	*) usage; exit 2 ;;
 	esac
 done
-[ ${#trials[@]} -gt 0 ] || trials=(t1 t3 t4)
+[ ${#trials[@]} -gt 0 ] || trials=(t1 t3 t4 t5)
 for p in sbx python3 perl curl; do
 	command -v "$p" >/dev/null || { echo "missing program: $p" >&2; exit 2; }
 done
@@ -59,6 +61,7 @@ check() {
 	fi
 }
 not() { ! "$@"; }
+quiet() { "$@" >/dev/null 2>&1; }
 
 create() {
 	local start
@@ -291,6 +294,112 @@ t4() {
 	box policy log --json >"$out/t4-policy-log" 2>&1
 	note "blocked and allowed addresses are in $out/t4-policy-log"
 }
+
+t5() {
+	local a=$prefix-t5a b=$prefix-t5b start code
+	create "$a"
+	create "$b"
+
+	run "$a" sh -c 'docker version; docker compose version; docker info; free -m' </dev/null >"$out/t5-inside" 2>&1
+	check "Docker works without sudo" quiet run "$a" docker info </dev/null
+	check "Docker Compose is available" quiet run "$a" docker compose version </dev/null
+	check "Docker in the sandbox starts without containers" [ "$(run "$a" docker ps -aq </dev/null 2>&1)" = "" ]
+
+	start=$(now)
+	wait=180 run "$a" sh -c 'docker pull -q "$1" && docker pull -q "$2"' sh "$SMALL_IMAGE" "$DB_IMAGE" </dev/null >"$out/t5-pull" 2>&1
+	code=$?
+	note "two images pulled in $(since "$start")"
+	check "images come from Docker Hub under the policy" [ $code = 0 ]
+	if [ $code != 0 ]; then
+		box policy log --json >"$out/t5-policy-log" 2>&1
+		note "see $out/t5-pull and $out/t5-policy-log, the rest of t5 is skipped"
+		return
+	fi
+
+	check "a container sees a directory of the sandbox" \
+		run "$a" sh -c 'mkdir -p "$HOME/data" && echo shared >"$HOME/data/f" && [ "$(docker run --rm -v "$HOME/data:/data" "$1" cat /data/f)" = shared ]' sh "$SMALL_IMAGE" </dev/null
+	wait=90 run "$a" bash -c "$database" bash "$DB_IMAGE" </dev/null >"$out/t5-database" 2>&1
+	code=$?
+	check "a database answers on a port of the sandbox" [ $code = 0 ]
+	check "the second sandbox does not see these containers" [ "$(run "$b" docker ps -aq </dev/null 2>&1)" = "" ]
+
+	start=$(now)
+	wait=120 run "$a" sh -c "$compose" sh "$DB_IMAGE" </dev/null >"$out/t5-compose" 2>&1
+	code=$?
+	note "Compose finished in $(since "$start")"
+	check "a Compose client reaches a healthy database by its name" [ $code = 0 ]
+
+	if run "$a" sh -c 'command -v node >/dev/null && command -v npm >/dev/null' </dev/null; then
+		start=$(now)
+		wait=240 run "$a" sh -c "$testcontainers" sh "$DB_IMAGE" </dev/null >"$out/t5-testcontainers" 2>&1
+		code=$?
+		note "Testcontainers finished in $(since "$start"), with the npm packages"
+		check "a Testcontainers test reaches its database" [ $code = 0 ]
+	else
+		check "node and npm are there, Testcontainers was not checked" false
+	fi
+	run "$a" sh -c 'free -m; docker stats --no-stream; docker system df' </dev/null >"$out/t5-usage" 2>&1
+
+	box stop "$a" >/dev/null 2>&1
+	start=$(now)
+	run "$a" sh -c 'for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do docker info >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1' </dev/null
+	code=$?
+	note "after a stop Docker was ready again in $(since "$start")"
+	check "Docker works after the sandbox was stopped" [ $code = 0 ]
+	check "images stay after a stop" quiet run "$a" docker image inspect "$DB_IMAGE" </dev/null
+}
+
+SMALL_IMAGE=alpine:3.22
+DB_IMAGE=postgres:17-alpine
+database='
+docker run -d --name flow-trial-db -e POSTGRES_PASSWORD=trial -p 127.0.0.1:0:5432 "$1" >/dev/null || exit 1
+port=$(docker port flow-trial-db 5432/tcp | head -1 | sed "s/.*://")
+ok=1
+for i in $(seq 60); do
+	if docker exec flow-trial-db pg_isready -q -h 127.0.0.1 && (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then ok=0; break; fi
+	sleep 1
+done
+docker rm -fv flow-trial-db >/dev/null
+exit $ok'
+compose='
+mkdir -p "$HOME/flow-trial" && cd "$HOME/flow-trial" || exit 1
+cat >compose.yaml <<END
+services:
+  db:
+    image: $1
+    environment: {POSTGRES_PASSWORD: trial}
+    healthcheck: {test: ["CMD", "pg_isready", "-h", "127.0.0.1"], interval: 1s, retries: 60}
+  client:
+    image: $1
+    environment: {PGPASSWORD: trial}
+    depends_on: {db: {condition: service_healthy}}
+    command: ["psql", "-h", "db", "-U", "postgres", "-c", "select 1"]
+END
+docker compose up --quiet-pull --abort-on-container-exit --exit-code-from client
+code=$?
+docker compose down -v
+exit $code'
+testcontainers='
+mkdir -p "$HOME/testcontainers" && cd "$HOME/testcontainers" || exit 1
+npm init -y >/dev/null && npm install --no-audit --no-fund testcontainers@11 || exit 2
+cat >check.js <<"END"
+const net = require("net");
+const { GenericContainer, Wait } = require("testcontainers");
+(async () => {
+  const db = await new GenericContainer(process.argv[2])
+    .withEnvironment({ POSTGRES_PASSWORD: "trial" })
+    .withExposedPorts(5432)
+    .withWaitStrategy(Wait.forLogMessage(/ready to accept connections/, 2))
+    .start();
+  await new Promise((done, fail) => {
+    const s = net.connect(db.getMappedPort(5432), db.getHost(), () => { s.end(); done(); });
+    s.on("error", fail);
+  });
+  await db.stop();
+  console.log("connected");
+})().catch((e) => { console.error(e); process.exit(1); });
+END
+node check.js "$1"'
 
 MISE_VERSION=2026.12.17
 HOSTS=github.com:443,api.github.com:443,objects.githubusercontent.com:443,release-assets.githubusercontent.com:443,mise-versions.jdx.dev:443,nodejs.org:443
