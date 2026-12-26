@@ -185,7 +185,9 @@ func TestLateDaemonDoesNotRunAfterAStop(t *testing.T) {
 	l := daemontest.New(t)
 	c := l.Client()
 	start := func(at time.Time) error {
-		cmd := exec.CommandContext(t.Context(), c.Program, "daemon", "run")
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, c.Program, "daemon", "run")
 		cmd.Env = append(append(os.Environ(), c.Env...), fmt.Sprintf("%s=%d", api.SpawnedEnv, at.UnixNano()))
 		return cmd.Run()
 	}
