@@ -160,7 +160,10 @@ func killedInTheMiddle(t *testing.T, l *daemontest.Lab) {
 	}
 }
 
-func TestKilledWindowAndDaemon(t *testing.T) { killedInTheMiddle(t, daemontest.New(t, "api")) }
+func TestKilledWindowAndDaemon(t *testing.T) {
+	t.Parallel()
+	killedInTheMiddle(t, daemontest.New(t, "api"))
+}
 
 func deletedWhileWorking(t *testing.T, l *daemontest.Lab, c *client.Client) {
 	t.Helper()
@@ -195,6 +198,7 @@ func deletedWhileWorking(t *testing.T, l *daemontest.Lab, c *client.Client) {
 }
 
 func TestKilledTaskIsDeletedNextToAnother(t *testing.T) {
+	t.Parallel()
 	l := daemontest.New(t, "api")
 	deletedWhileWorking(t, l, l.Client())
 }

@@ -139,3 +139,18 @@ func readPID(f *os.File) int {
 func (s Store) LockDaemon(ctx context.Context) (*Lock, error) {
 	return WaitLock(ctx, filepath.Join(s.Root, "daemon.lock"))
 }
+
+func (s Store) stopMark() string { return filepath.Join(s.Root, "daemon.stopped") }
+
+func (s Store) MarkDaemonStopped() error {
+	return os.WriteFile(s.stopMark(), []byte(strconv.FormatInt(time.Now().UnixNano(), 10)), 0o600)
+}
+
+func (s Store) DaemonStopped() time.Time {
+	data, _ := os.ReadFile(s.stopMark())
+	at, err := strconv.ParseInt(string(data), 10, 64)
+	if err != nil {
+		return time.Time{}
+	}
+	return time.Unix(0, at)
+}

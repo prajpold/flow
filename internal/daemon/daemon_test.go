@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -80,9 +81,9 @@ func planRef(t *testing.T, c *client.Client, slug string) api.PlanRef {
 }
 
 func TestWorkOutlivesClientsAndWindowsShowTheSame(t *testing.T) {
-	t.Setenv("SSH_AUTH_SOCK", "/somewhere/agent")
+	t.Parallel()
 	l := daemontest.New(t, "api")
-	c := l.Client()
+	c := l.Client("SSH_AUTH_SOCK=/somewhere/agent")
 	first, stopFirst := watch(t, c)
 	second, _ := watch(t, l.Client())
 	l.Until("both windows are connected", func() bool { return first().Known && second().Known })
@@ -130,6 +131,7 @@ func TestWorkOutlivesClientsAndWindowsShowTheSame(t *testing.T) {
 }
 
 func TestTwoClientsStartOneDaemon(t *testing.T) {
+	t.Parallel()
 	l := daemontest.New(t)
 	var wg sync.WaitGroup
 	pids := make([]int, 6)
@@ -168,17 +170,43 @@ func TestTwoClientsStartOneDaemon(t *testing.T) {
 	}
 	daemontest.Must(t, l.Client().Stop(t.Context(), false))
 	l.Until("the daemon is gone", func() bool { return syscall.Kill(pids[0], 0) != nil })
-	l.Until("no daemon and no socket is left", func() bool {
-		if l.PID() != 0 {
-			l.Client().Stop(t.Context(), false)
-			return false
-		}
-		_, err := os.Stat(filepath.Join(dir, sock.Name))
-		return errors.Is(err, os.ErrNotExist)
-	})
+	if _, err := os.Stat(filepath.Join(dir, sock.Name)); !errors.Is(err, os.ErrNotExist) {
+		log, _ := os.ReadFile(filepath.Join(dir, client.LogFile))
+		t.Fatalf("the socket is left: %v\n%s", err, log)
+	}
+	time.Sleep(time.Second)
+	if pid := l.PID(); pid != 0 {
+		t.Fatal("a late daemon runs after the stop:", pid)
+	}
+}
+
+func TestLateDaemonDoesNotRunAfterAStop(t *testing.T) {
+	t.Parallel()
+	l := daemontest.New(t)
+	c := l.Client()
+	start := func(at time.Time) error {
+		cmd := exec.CommandContext(t.Context(), c.Program, "daemon", "run")
+		cmd.Env = append(append(os.Environ(), c.Env...), fmt.Sprintf("%s=%d", api.SpawnedEnv, at.UnixNano()))
+		return cmd.Run()
+	}
+	_, err := c.Connect(t.Context())
+	daemontest.Must(t, err)
+	before := time.Now()
+	daemontest.Must(t, c.Stop(t.Context(), false))
+	l.Until("the daemon is gone", func() bool { return l.PID() == 0 })
+	daemontest.Must(t, start(before))
+	if l.PID() != 0 {
+		t.Fatal("a daemon asked for before the stop runs")
+	}
+	_, err = c.Connect(t.Context())
+	daemontest.Must(t, err)
+	if l.PID() == 0 {
+		t.Fatal("no daemon after a new command")
+	}
 }
 
 func TestStoppedByAHumanIsNotInterrupted(t *testing.T) {
+	t.Parallel()
 	l := daemontest.New(t, "api")
 	c := l.Client()
 	l.Hold("plan")
@@ -217,6 +245,7 @@ func TestStoppedByAHumanIsNotInterrupted(t *testing.T) {
 }
 
 func TestKilledDaemonRecovers(t *testing.T) {
+	t.Parallel()
 	l := daemontest.New(t, "api")
 	c := l.Client()
 	latest, _ := watch(t, c)
@@ -242,6 +271,7 @@ func TestKilledDaemonRecovers(t *testing.T) {
 }
 
 func TestRecoveredTaskWaitsForTheEndOfItsWork(t *testing.T) {
+	t.Parallel()
 	l := daemontest.New(t, "api")
 	c := l.Client()
 	latest, _ := watch(t, c)
@@ -278,6 +308,7 @@ func deletion(l *daemontest.Lab, slug string) api.DeleteRequest {
 }
 
 func TestDeleteWorkingTaskKeepsCommits(t *testing.T) {
+	t.Parallel()
 	l := daemontest.New(t, "api")
 	c := l.Client()
 	slug := l.Create(c, "Delete me", "me/api")
@@ -303,6 +334,7 @@ func TestDeleteWorkingTaskKeepsCommits(t *testing.T) {
 }
 
 func TestDeleteRefusesAndResumes(t *testing.T) {
+	t.Parallel()
 	l := daemontest.New(t, "api")
 	c := l.Client()
 	slug := l.Create(c, "Keep me", "me/api")
@@ -330,6 +362,7 @@ func TestDeleteRefusesAndResumes(t *testing.T) {
 }
 
 func TestStartedDaemonFinishesTheDeletion(t *testing.T) {
+	t.Parallel()
 	l := daemontest.New(t, "api")
 	c := l.Client()
 	slug := l.Create(c, "Half deleted", "me/api")
@@ -346,6 +379,7 @@ func TestStartedDaemonFinishesTheDeletion(t *testing.T) {
 }
 
 func TestVersions(t *testing.T) {
+	t.Parallel()
 	l := daemontest.New(t, "api")
 	old := l.Client(daemontest.Other("old-build", api.Protocol)...)
 	old.Build = "old-build"
@@ -387,6 +421,7 @@ func TestVersions(t *testing.T) {
 }
 
 func TestCrashingDaemonIsNotStartedForever(t *testing.T) {
+	t.Parallel()
 	l := daemontest.New(t)
 	c := l.Client(daemontest.Crash())
 	latest, _ := watch(t, c)
@@ -406,6 +441,7 @@ func TestCrashingDaemonIsNotStartedForever(t *testing.T) {
 }
 
 func TestIdleDaemonEndsAndOtherWorkKeepsIt(t *testing.T) {
+	t.Parallel()
 	l := daemontest.New(t)
 	s := &daemon.Server{Host: l.Host, Engine: l.Engine, New: l.NewTask, IdleFor: 1500 * time.Millisecond}
 	lock, err := l.Store().Lock("login")
@@ -428,6 +464,7 @@ func TestIdleDaemonEndsAndOtherWorkKeepsIt(t *testing.T) {
 }
 
 func TestLimitsMayBeMissing(t *testing.T) {
+	t.Parallel()
 	l := daemontest.New(t)
 	now := time.Now()
 	answers := make(chan func() (*api.Limits, error), 1)
@@ -452,6 +489,7 @@ func TestLimitsMayBeMissing(t *testing.T) {
 }
 
 func TestNextOperationWaitsForTheEndOfTheLastOne(t *testing.T) {
+	t.Parallel()
 	l := daemontest.New(t, "api")
 	l.Sbx.Program("docker", `while [ -e "$FAKE_BOX/../../hold-end" ]; do : >"$FAKE_BOX/../../at-end"; sleep 0.05; done`)
 	c := l.Client()
@@ -497,6 +535,7 @@ func TestNextOperationWaitsForTheEndOfTheLastOne(t *testing.T) {
 }
 
 func TestTaskStoppedInTheQueueIsKept(t *testing.T) {
+	t.Parallel()
 	l := daemontest.New(t, "api")
 	c := l.Client()
 	var slots []func()
@@ -544,8 +583,10 @@ func accepted(t *testing.T, l *daemontest.Lab, c *client.Client) (slug string, i
 }
 
 func TestMergeIsNotDeletedNorRepeated(t *testing.T) {
+	t.Parallel()
 	for _, moment := range []string{"pre-receive", "post-receive"} {
 		t.Run(moment, func(t *testing.T) {
+			t.Parallel()
 			l := daemontest.New(t, "api")
 			killedMerge(t, l, l.Client(), moment, 1)
 		})

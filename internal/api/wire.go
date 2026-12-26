@@ -241,6 +241,8 @@ const (
 	KindRepoRemove    Kind = "repo-remove"
 )
 
+const SpawnedEnv = "FLOW_DAEMON_SPAWNED"
+
 const ActRetry Action = "retry"
 
 type Start struct {

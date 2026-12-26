@@ -101,6 +101,7 @@ loop:
 		case <-s.shut:
 			break loop
 		case <-ctx.Done():
+			s.markStopped()
 			s.stop()
 			break loop
 		case <-s.kicks:
@@ -201,6 +202,12 @@ func (s *Server) resumeRemoving(slug string) {
 	})
 	if err != nil {
 		s.log("the deletion of task %s was not resumed: %v", slug, err)
+	}
+}
+
+func (s *Server) markStopped() {
+	if err := s.Host.Store().MarkDaemonStopped(); err != nil {
+		s.log("the stop could not be saved: %v", err)
 	}
 }
 
@@ -422,6 +429,9 @@ func (s *Server) stopRequest(w http.ResponseWriter, r *http.Request) {
 		s.closing = true
 	}
 	s.stopping = true
+	if first {
+		s.markStopped()
+	}
 	s.mu.Unlock()
 	answer(w, h)
 	if first {

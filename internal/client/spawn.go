@@ -2,6 +2,7 @@ package client
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -96,6 +97,7 @@ func (c *Client) spawn() (<-chan error, error) {
 	cmd := exec.Command(c.Program, args...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = c.Home, log, log
 	cmd.Env = slices.DeleteFunc(append(os.Environ(), c.Env...), func(v string) bool { return strings.HasPrefix(v, "SSH_AUTH_SOCK=") })
+	cmd.Env = append(cmd.Env, fmt.Sprintf("%s=%d", api.SpawnedEnv, time.Now().UnixNano()))
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		return nil, err

@@ -5,9 +5,11 @@ import (
 	"errors"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
+	"github.com/prajpold/flow/internal/api"
 	"github.com/prajpold/flow/internal/host"
 	"github.com/prajpold/flow/internal/sock"
 	"github.com/prajpold/flow/internal/state"
@@ -44,6 +46,12 @@ func (s *Server) Run(ctx context.Context) error {
 		return err
 	}
 	defer lock.Release()
+	asked, err := strconv.ParseInt(os.Getenv(api.SpawnedEnv), 10, 64)
+	stopped := s.Host.Store().DaemonStopped()
+	if err == nil && stopped.After(time.Unix(0, asked)) && stopped.Before(time.Now()) {
+		s.log("the daemon was stopped after this one was asked for")
+		return nil
+	}
 	l, err := sock.Listen(dir)
 	if err != nil {
 		return err
@@ -56,7 +64,7 @@ func (s *Server) Run(ctx context.Context) error {
 
 func (s *Server) alone(ctx context.Context, dir string) (*state.Lock, error) {
 	for until := time.Now().Add(lockFor); ; {
-		limited, stop := context.WithTimeout(ctx, lockTry)
+		limited, stop := context.WithDeadline(ctx, time.Now())
 		lock, err := s.Host.Store().LockDaemon(limited)
 		stop()
 		if err == nil || ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
@@ -70,6 +78,11 @@ func (s *Server) alone(ctx context.Context, dir string) (*state.Lock, error) {
 		}
 		if time.Now().After(until) {
 			return nil, errors.New("another flow daemon holds its lock but does not answer")
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(lockTry):
 		}
 	}
 }

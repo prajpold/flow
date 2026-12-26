@@ -1,9 +1,14 @@
 package daemon
 
 import (
+	"io"
+	"net"
+	"os"
 	"testing"
+	"time"
 
 	"github.com/prajpold/flow/internal/host"
+	"github.com/prajpold/flow/internal/sock"
 	"github.com/prajpold/flow/internal/state"
 )
 
@@ -29,4 +34,46 @@ func TestNameOfATask(t *testing.T) {
 	check("zrob wyszukiwanie")
 	st.Title = "Add search by name"
 	check("Add search by name")
+}
+
+func TestOnlyOneDaemonWaitsForTheLock(t *testing.T) {
+	t.Parallel()
+	dir, err := os.MkdirTemp("/tmp", "flow-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	s := &Server{Host: host.Host{Home: dir}, Log: io.Discard}
+	data := host.DataDir(dir)
+	hold := func(l net.Listener, after time.Duration) {
+		t.Helper()
+		lock, err := s.Host.Store().LockDaemon(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.AfterFunc(after, func() {
+			if l != nil {
+				l.Close()
+			}
+			lock.Release()
+		})
+	}
+	if err := sock.Dir(data); err != nil {
+		t.Fatal(err)
+	}
+	l, err := sock.Listen(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hold(l, 50*time.Millisecond)
+	if lock, err := s.alone(t.Context(), data); lock != nil || err != nil {
+		t.Fatal("the second daemon waited for the first one to stop:", lock, err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	hold(nil, 300*time.Millisecond)
+	lock, err := s.alone(t.Context(), data)
+	if lock == nil || err != nil {
+		t.Fatal("a new daemon did not wait for a closing one:", err)
+	}
+	lock.Release()
 }

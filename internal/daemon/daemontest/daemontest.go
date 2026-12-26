@@ -151,11 +151,8 @@ func create(t testing.TB, real bool, names []string) *Lab {
 	t.Cleanup(func() { os.RemoveAll(root) })
 	home := filepath.Join(root, "home")
 	Must(t, os.Mkdir(home, 0o700))
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", home)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	Must(t, os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[user]\nname = Test\nemail = test@example.com\n[commit]\ngpgsign = false\n"), 0o600))
-	l, s := &Lab{T: t, Root: root, wait: 90 * time.Second}, settings{Root: root}
+	l, s := &Lab{T: t, Root: root, wait: 20 * time.Second}, settings{Root: root}
 	if real {
 		l.wait = 2 * time.Minute
 		s.Sbx, s.Real = sbxtest.Real(t, root, claude)
@@ -190,12 +187,16 @@ func Must(t testing.TB, err error) {
 	}
 }
 
+func (l *Lab) env() []string {
+	return []string{"HOME=" + filepath.Join(l.Root, "home"), "XDG_CONFIG_HOME=" + filepath.Join(l.Root, "home"), "GIT_CONFIG_NOSYSTEM=1", "GORACE=atexit_sleep_ms=0"}
+}
+
 func (l *Lab) Remote(name string) string { return filepath.Join(l.Root, "hub", name+".git") }
 
 func (l *Lab) Git(dir string, args ...string) string {
 	l.T.Helper()
 	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
+	cmd.Dir, cmd.Env = dir, append(os.Environ(), l.env()...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		l.T.Fatalf("git %v: %v\n%s", args, err, out)
@@ -209,7 +210,7 @@ func (l *Lab) Client(env ...string) *client.Client {
 	Must(l.T, err)
 	return &client.Client{
 		Home: l.Home, Build: Build, Program: program,
-		Env: append([]string{labEnv + "=" + l.Root, buildEnv + "=" + Build}, env...),
+		Env: append(append(l.env(), labEnv+"="+l.Root, buildEnv+"="+Build), env...),
 	}
 }
 
