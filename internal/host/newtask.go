@@ -13,13 +13,12 @@ import (
 	"github.com/prajpold/flow/internal/github"
 	"github.com/prajpold/flow/internal/gitx"
 	"github.com/prajpold/flow/internal/repos"
-	"github.com/prajpold/flow/internal/sandbox"
 	"github.com/prajpold/flow/internal/state"
 )
 
 const (
-	lowDisk = 15 << 30
-	noDisk  = 5 << 30
+	lowDisk = 10 << 30
+	noDisk  = 3 << 30
 )
 
 type NewTask struct {
@@ -59,7 +58,7 @@ func (h Host) NewTask(ctx context.Context, n NewTask) (*Created, error) {
 		return nil, err
 	}
 	if free < noDisk {
-		return nil, fmt.Errorf("only %d GB of disk space is free, a new sandbox needs at least %d GB", free>>30, uint64(noDisk)>>30)
+		return nil, fmt.Errorf("only %d GB of disk space is free, flow needs at least %d GB", free>>30, uint64(noDisk)>>30)
 	}
 	if free < lowDisk {
 		c.Warnings = append(c.Warnings, fmt.Sprintf("only %d GB of disk space is free", free>>30))
@@ -68,7 +67,7 @@ func (h Host) NewTask(ctx context.Context, n NewTask) (*Created, error) {
 	if err != nil {
 		return nil, err
 	}
-	n.Progress("Checking the isolation of the sandboxes")
+	n.Progress("Checking the isolation of the sandbox")
 	if err := h.Sbx.Check(ctx); err != nil {
 		return nil, fmt.Errorf("%w; for details run: flow doctor", err)
 	}
@@ -94,7 +93,7 @@ func (h Host) NewTask(ctx context.Context, n NewTask) (*Created, error) {
 	if c.Engine, err = h.Task(slug); err != nil {
 		return nil, err
 	}
-	c.New = state.State{Branch: branch, Sandbox: sandbox.Name(slug)}
+	c.New = state.State{Branch: branch}
 	for i := range c.sources {
 		s := &c.sources[i]
 		if err := h.locked(ctx, s.state.ID, func() error {
@@ -278,7 +277,7 @@ func (h Host) taken(ctx context.Context, list []source, branch string) (bool, er
 func (c *Created) Discard(ctx context.Context) error {
 	ctx = context.WithoutCancel(ctx)
 	st, err := c.Store.Task(c.Slug).Load()
-	if err != nil || st.Sandbox != "" {
+	if err != nil || st.PortBase != 0 {
 		return err
 	}
 	var errs []error
@@ -322,7 +321,7 @@ func (h Host) RemovableRepo(ctx context.Context, name string) (e repos.Entry, er
 	}
 	for _, st := range states {
 		for _, r := range st.Repos {
-			if r.ID == e.ID && (st.Unfinished() || st.Sandbox != "") {
+			if r.ID == e.ID && (st.Unfinished() || st.PortBase != 0) {
 				return e, usage("task %s uses %s, finish it with flow merge or flow reset, then run flow clean --task %s", st.Slug, e.Repository.FullName(), st.Slug)
 			}
 		}
@@ -338,7 +337,7 @@ func (h Host) RemoveRepo(ctx context.Context, name string) error {
 	if err := h.Catalog().Remove(ctx, e); err != nil {
 		return err
 	}
-	return os.RemoveAll(h.filesDir(e.ID))
+	return errors.Join(os.RemoveAll(h.filesDir(e.ID)), h.forget(ctx, e.ID))
 }
 
 var _ repos.GitHub = github.Client{}

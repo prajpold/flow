@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/prajpold/flow/internal/engine"
+	"github.com/prajpold/flow/internal/termtext"
 )
 
 type Source interface {
@@ -20,10 +21,12 @@ type Source interface {
 }
 
 type Clone struct {
-	Box Box
-	Dir string
-	Git Source
-	Tmp string
+	Box    Box
+	Dir    string
+	Repo   string
+	Branch string
+	Git    Source
+	Tmp    string
 }
 
 const (
@@ -33,15 +36,19 @@ const (
 
 const inClone = `
 g() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.excludesFile=/dev/null -c commit.gpgsign=false "$@"; }
-dir=$1; shift
+dir=$1 repo=$2 b=refs/heads/$3 branch=$3; shift 3
 `
 
 const enterClone = inClone + `
-cd "$dir" 2>/dev/null || fail "the project directory $dir is missing"
-gd=$dir/.git
-[ -d "$gd" ] && [ ! -L "$gd" ] || fail "the agent replaced the repository in $dir"
+cd "$dir" 2>/dev/null || fail "the project directory $dir is missing, run: flow sandbox reset"
+replaced() { fail "the agent replaced the repository in $dir"; }
+[ -f .git ] && [ ! -L .git ] || replaced
+gd=$(sed -n 's/^gitdir: //p' .git)
+case $gd in "$repo"/worktrees/*) ;; *) replaced ;; esac
+case ${gd#"$repo"/worktrees/} in ''|.|..|*/*) replaced ;; esac
+[ -d "$gd" ] && [ ! -L "$gd" ] && [ "$(cat "$gd/gitdir")" = "$dir/.git" ] && [ "$(cat "$gd/commondir")" = ../.. ] || replaced
 export GIT_DIR="$gd" GIT_WORK_TREE="$dir" GIT_NO_REPLACE_OBJECTS=1
-rm -f "$gd/index.lock" "$gd/HEAD.lock" "$gd/info/exclude" "$gd/info/attributes" "$gd/info/grafts" "$gd/info/sparse-checkout"
+rm -f "$gd/index.lock" "$gd/HEAD.lock" "$gd/info/sparse-checkout" "$repo/info/exclude" "$repo/info/attributes" "$repo/info/grafts"
 if g ls-files -v | grep -q '^[a-zS]'; then
 	rm -f "$gd/index"
 	g read-tree HEAD || fail "git read-tree failed in $dir"
@@ -55,52 +62,76 @@ cat >"$in"
 `
 
 const createScript = inClone + receive + `
-set -e
-branch=$1 head=$2 base=$3
-mkdir "$dir" || fail "$dir already exists"
-cd "$dir"
-g init -q --template= -b flow-empty
-g config user.name "$4"
-g config user.email "$5"
-g config commit.gpgsign false
-g config tag.gpgsign false
-g config gc.auto 0
-g fetch -q --no-tags --no-write-fetch-head "$in" "refs/heads/$branch:refs/heads/$branch" "refs/remotes/origin/$base:refs/remotes/origin/$base" || fail "git fetch failed in $dir"
-[ "$(g rev-parse "refs/heads/$branch")" = "$head" ] || fail "branch $branch changed during preparation"
-g symbolic-ref HEAD "refs/heads/$branch"
-g reset -q --hard || fail "git checkout failed in $dir"
+head=$1 base=$2
+[ ! -e "$dir" ] || fail "$dir already exists"
+mkdir -p "$(dirname "$dir")" || fail "cannot create $dir"
+if [ ! -d "$repo" ]; then
+	rm -rf "$repo.part"
+	g init -q --bare --template= "$repo.part" && mv "$repo.part" "$repo" || fail "cannot create $repo"
+fi
+export GIT_DIR="$repo"
+g config user.name "$3" && g config user.email "$4" && g config commit.gpgsign false && g config tag.gpgsign false &&
+	g config gc.auto 0 || fail "cannot configure $repo"
+g worktree prune
+g fetch -q --no-tags --no-write-fetch-head "$in" "+$b:$b" "+refs/remotes/origin/$base:refs/remotes/origin/$base" || fail "git fetch failed in $repo"
+[ "$(g rev-parse "$b")" = "$head" ] || fail "branch $branch changed during preparation"
+g worktree add -q "$dir" "$branch" || fail "git worktree add failed in $repo"
 `
 
-func (c Clone) Create(ctx context.Context, branch, head, base string) error {
+func (c Clone) args(more ...string) []string {
+	return append([]string{c.Dir, c.Repo, c.Branch}, more...)
+}
+
+func (c Clone) Create(ctx context.Context, head, base string) error {
 	name, email, err := c.Git.Identity(ctx)
 	if err != nil {
 		return err
 	}
-	return c.send(ctx, []string{"refs/heads/" + branch, "refs/remotes/origin/" + base},
-		createScript, c.Dir, branch, head, base, name, email)
+	return c.send(ctx, base, []string{"refs/heads/" + c.Branch}, createScript, head, base, name, email)
 }
 
 const updateBaseScript = enterClone + receive + `
-g fetch -q --no-tags --no-write-fetch-head "$in" "+refs/remotes/origin/$1:refs/remotes/origin/$1" || fail "git fetch failed in $dir"
+g fetch -q --no-tags --no-write-fetch-head "$in" "+refs/remotes/origin/$1:refs/remotes/origin/$1" || fail "git fetch failed in $repo"
 `
 
 func (c Clone) UpdateBase(ctx context.Context, base string) error {
-	return c.send(ctx, []string{"refs/remotes/origin/" + base}, updateBaseScript, c.Dir, base)
+	return c.send(ctx, base, nil, updateBaseScript, base)
 }
 
-func (c Clone) send(ctx context.Context, revs []string, script string, args ...string) error {
+func (c Clone) send(ctx context.Context, base string, revs []string, script string, args ...string) error {
+	ref := "refs/remotes/origin/" + base
+	var have bytes.Buffer
+	err := c.Box.Script(ctx, nil, &capped{w: &have, left: 4 << 10}, inClone+`g --git-dir="$repo" rev-parse -q --verify "$1^{commit}" 2>/dev/null || true`, c.args(ref)...)
+	if err != nil {
+		return err
+	}
 	f, err := c.temp()
 	if err != nil {
 		return err
 	}
 	defer drop(f)
-	if err := c.Git.Bundle(ctx, f, revs...); err != nil {
+	revs = append(revs, ref)
+	err = errors.New("the sandbox does not have the repository")
+	if known := strings.TrimSpace(have.String()); validCommit(known) {
+		err = c.Git.Bundle(ctx, f, append(revs, "^"+known+"~1")...)
+	}
+	if err != nil {
+		if err := errors.Join(f.Truncate(0), rewind(f)); err != nil {
+			return err
+		}
+		if err := c.Git.Bundle(ctx, f, revs...); err != nil {
+			return err
+		}
+	}
+	if err := rewind(f); err != nil {
 		return err
 	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return err
-	}
-	return c.Box.Script(ctx, f, io.Discard, script, args...)
+	return c.Box.Script(ctx, f, io.Discard, script, c.args(args...)...)
+}
+
+func rewind(f *os.File) error {
+	_, err := f.Seek(0, io.SeekStart)
+	return err
 }
 
 func (c Clone) temp() (*os.File, error) {
@@ -128,29 +159,41 @@ cat >"$1"
 `
 
 func (c Clone) WriteFile(ctx context.Context, name string, content io.Reader) error {
-	return c.Box.Script(ctx, content, io.Discard, writeFileScript, c.Dir, name)
+	return c.Box.Script(ctx, content, io.Discard, writeFileScript, c.args(name)...)
 }
 
 const stateScript = enterClone + `
-g rev-parse -q --verify 'HEAD^{commit}' || fail "the project in $dir has no commit"
+tip=$(g rev-parse -q --verify "$b^{commit}") || { echo none; exit 0; }
+echo "$tip"
+g symbolic-ref -q HEAD || echo detached
+g log -10 --format='%h %s' "$1..$tip" -- || fail "the repository in $dir does not have commit $1"
+printf '\0'
 g -c core.fileMode=true status --porcelain --untracked-files=all --ignore-submodules=none --no-renames
 `
 
-func (c Clone) State(ctx context.Context) (head string, changes []string, err error) {
+func (c Clone) State(ctx context.Context, since string) (w engine.Work, err error) {
 	var out bytes.Buffer
-	if err := c.Box.Script(ctx, nil, &capped{w: &out, left: maxChanges}, stateScript, c.Dir); err != nil {
-		return "", nil, err
+	if err := c.Box.Script(ctx, nil, &capped{w: &out, left: maxChanges}, stateScript, c.args(since)...); err != nil {
+		return w, err
 	}
-	head, rest, _ := strings.Cut(out.String(), "\n")
-	if !validCommit(head) {
-		return "", nil, fmt.Errorf("%w: unexpected response %.80q", engine.ErrSandbox, head)
+	if out.String() == "none\n" {
+		return w, nil
 	}
-	for _, line := range strings.Split(rest, "\n") {
+	branch, status, _ := strings.Cut(out.String(), "\x00")
+	lines := strings.Split(strings.TrimSuffix(branch, "\n"), "\n")
+	if len(lines) < 2 || !validCommit(lines[0]) {
+		return w, fmt.Errorf("%w: unexpected response %.80q", engine.ErrSandbox, lines[0])
+	}
+	w = engine.Work{Head: lines[0], OnBranch: lines[1] == "refs/heads/"+c.Branch}
+	for _, line := range lines[2:] {
+		w.Commits = append(w.Commits, termtext.Strip(line))
+	}
+	for _, line := range strings.Split(status, "\n") {
 		if len(line) > 3 {
-			changes = append(changes, line[3:])
+			w.Changes = append(w.Changes, line[3:])
 		}
 	}
-	return head, changes, nil
+	return w, nil
 }
 
 func validCommit(s string) bool {
@@ -169,40 +212,56 @@ g commit -q --no-verify -m "$1" || fail "git commit failed in $dir"
 `
 
 func (c Clone) CommitLeftovers(ctx context.Context, message string) error {
-	return c.Box.Script(ctx, nil, io.Discard, leftoversScript, c.Dir, message)
+	return c.Box.Script(ctx, nil, io.Discard, leftoversScript, c.args(message)...)
 }
 
 const bundleScript = enterClone + `
-b=refs/heads/$1
-tip=$(g rev-parse -q --verify "$b^{commit}") || tip=$2
-if [ "$(g symbolic-ref -q HEAD)" != "$b" ] && h=$(g rev-parse -q --verify "HEAD^{commit}") && ! g merge-base --is-ancestor "$h" "$tip"; then
-	g merge-base --is-ancestor "$tip" "$h" || fail "the agent left commits on another branch that do not descend from the task branch"
-	g update-ref "$b" "$h" && g symbolic-ref HEAD "$b" || fail "could not move the commits to the task branch"
-	tip=$h
+tip=$(g rev-parse -q --verify "$b^{commit}") || tip=$1
+if [ "$(g symbolic-ref -q HEAD)" != "$b" ] && h=$(g rev-parse -q --verify "HEAD^{commit}"); then
+	if ! g merge-base --is-ancestor "$h" "$tip"; then
+		g merge-base --is-ancestor "$tip" "$h" || fail "the agent left commits on another branch that do not descend from the task branch"
+		g update-ref "$b" "$h" || fail "could not move the commits to the task branch"
+		tip=$h
+	fi
+	[ "$h" != "$tip" ] || g symbolic-ref HEAD "$b" || fail "could not return to the task branch"
 fi
-n=$(g rev-list --count "$2..$tip" --) || fail "the agent repository does not have commit $2"
+n=$(g rev-list --count "$1..$tip" --) || fail "the agent repository does not have commit $1"
 if [ "$n" = 0 ]; then echo flow:empty; exit 0; fi
 echo flow:bundle
-exec git bundle create --quiet - "$b" "^$2"
+exec git bundle create --quiet - "$b" "^$1"
 `
 
-func (c Clone) Import(ctx context.Context, branch, since string) (string, error) {
+func (c Clone) Import(ctx context.Context, since string) (string, error) {
 	f, err := c.temp()
 	if err != nil {
 		return "", err
 	}
 	defer drop(f)
 	out := &split{rest: &capped{w: f, left: maxBundle}}
-	if err := c.Box.Script(ctx, nil, out, bundleScript, c.Dir, branch, since); err != nil {
+	if err := c.Box.Script(ctx, nil, out, bundleScript, c.args(since)...); err != nil {
 		return "", err
 	}
 	switch string(out.line) {
 	case "flow:empty":
 		return since, nil
 	case "flow:bundle":
-		return c.Git.ImportBundle(ctx, branch, f.Name())
+		return c.Git.ImportBundle(ctx, c.Branch, f.Name())
 	}
 	return "", fmt.Errorf("%w: unexpected response instead of a bundle: %.80q", engine.ErrSandbox, out.line)
+}
+
+const forgetScript = inClone + `
+sudo -n rm -rf "$dir" || fail "cannot remove $dir"
+[ -d "$repo" ] || exit 0
+g --git-dir="$repo" worktree prune && g --git-dir="$repo" update-ref -d "$b" || fail "cannot remove branch $branch in the sandbox"
+`
+
+func (c Clone) Remove(ctx context.Context) error {
+	return c.Box.Script(ctx, nil, io.Discard, forgetScript, c.args()...)
+}
+
+func (b Box) RemoveRepo(ctx context.Context, id string) error {
+	return b.Script(ctx, nil, io.Discard, `sudo -n rm -rf "$1"`, b.Repo(id))
 }
 
 type split struct {

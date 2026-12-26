@@ -100,7 +100,7 @@ func TestStatusAll(t *testing.T) {
 	h.want(0, "", "status", "--all")
 	h.contains(&h.stdout, "[PLAN_REVIEW] "+slug, "Repositories: project", "Next: flow approve")
 	h.want(2, "", "status", "--all", "--task", slug)
-	st := state.State{Phase: state.Idle, Sandbox: "x"}
+	st := state.State{Phase: state.Idle, PortBase: 20000}
 	if got := progress(st, true); !strings.HasPrefix(got, "Preparing the sandbox") {
 		t.Fatal(got)
 	}

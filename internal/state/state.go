@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-const SchemaVersion = 3
+const SchemaVersion = 4
 
 type Phase string
 
@@ -76,7 +76,7 @@ type State struct {
 	SchemaVersion int     `json:"schema_version"`
 	Branch        string  `json:"branch"`
 	Slug          string  `json:"slug"`
-	Sandbox       string  `json:"sandbox"`
+	PortBase      int     `json:"port_base"`
 	Abandoned     bool    `json:"abandoned,omitempty"`
 	ClaudeVersion string  `json:"claude_version,omitempty"`
 	Phase         Phase   `json:"phase"`
@@ -174,6 +174,8 @@ func (s State) Merged() bool {
 	return s.Phase == Done && !slices.ContainsFunc(s.Repos, Repo.ToMerge)
 }
 
+func (s State) Exists() bool { return s.Phase != Idle || s.PortBase != 0 }
+
 func (s State) Unfinished() bool { return s.Phase != Idle && !s.Merged() }
 
 func (s State) sent() bool {
@@ -231,7 +233,7 @@ const (
 func (s State) Allowed() []Action {
 	switch s.Phase {
 	case Idle:
-		if s.Sandbox == "" {
+		if s.PortBase == 0 {
 			return nil
 		}
 		return []Action{ActClean, ActShell, ActReset}

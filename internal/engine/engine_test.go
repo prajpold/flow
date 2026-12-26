@@ -55,7 +55,7 @@ func TestHappyPathToMerge(t *testing.T) {
 	_, err = e.Merge(ctx, info)
 	wantCode(t, err, 2)
 	must(t, e.Clean(ctx))
-	if w.removed != 1 || w.state(e).Sandbox != "" {
+	if w.removed != 1 || w.state(e).PortBase != 0 {
 		t.Fatal("the sandbox was not removed")
 	}
 }
@@ -87,7 +87,7 @@ func TestFailedPreparationLeavesNothing(t *testing.T) {
 			w, e := newWorld(t)
 			ctx, cancel := context.WithCancel(t.Context())
 			w.onPrepare = func(inner context.Context) error {
-				if st, _, err := e.Status(inner); err != nil || st.Phase != state.Idle || st.Sandbox == "" || !st.Run.Active {
+				if st, _, err := e.Status(inner); err != nil || st.Phase != state.Idle || st.PortBase == 0 || !st.Run.Active {
 					t.Errorf("state during preparation: %+v %v", st, err)
 				}
 				return c.fail(inner, cancel)
@@ -107,7 +107,7 @@ func TestFailedPreparationLeavesNothing(t *testing.T) {
 	}
 	w.prepareErr, w.removeErr = nil, nil
 	must(t, e.Clean(t.Context()))
-	if w.removed != 1 || w.state(e).Sandbox != "" {
+	if w.removed != 1 || w.state(e).PortBase != 0 {
 		t.Fatal("the leftover sandbox stayed")
 	}
 }

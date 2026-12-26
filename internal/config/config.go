@@ -46,8 +46,10 @@ type Timeouts struct {
 }
 
 type Sandbox struct {
-	Memory string `json:"memory"`
-	CPUs   int    `json:"cpus"`
+	Memory     string `json:"memory"`
+	CPUs       int    `json:"cpus"`
+	Disk       string `json:"disk"`
+	DockerDisk string `json:"docker_disk"`
 }
 
 type User struct {
@@ -65,7 +67,7 @@ func DefaultUser() User {
 		EditorCmd:        []string{"nvim"},
 		AuthMode:         Subscription,
 		MaxParallelTasks: 2,
-		Sandbox:          Sandbox{Memory: "4g", CPUs: 4},
+		Sandbox:          Sandbox{Memory: "8g", CPUs: 6, Disk: "30g", DockerDisk: "15g"},
 		Timeouts: Timeouts{
 			Setup: min(15), Plan: min(15), Implement: min(60),
 			Tests: min(20), Review: min(20), Fix: min(30),
@@ -73,7 +75,10 @@ func DefaultUser() User {
 	}
 }
 
-var memory = regexp.MustCompile(`^[1-9][0-9]*[mg]$`)
+var (
+	memory = regexp.MustCompile(`^[1-9][0-9]*[mg]$`)
+	disk   = regexp.MustCompile(`^[1-9][0-9]*g$`)
+)
 
 func LoadUser(path string) (User, error) {
 	data, err := os.ReadFile(path)
@@ -110,7 +115,10 @@ func ParseUser(data []byte) (User, error) {
 		return User{}, fmt.Errorf("max_parallel_tasks must be at least 1, got %d", u.MaxParallelTasks)
 	}
 	if !memory.MatchString(u.Sandbox.Memory) {
-		return User{}, fmt.Errorf("sandbox.memory must be a size, for example \"4g\", got %q", u.Sandbox.Memory)
+		return User{}, fmt.Errorf("sandbox.memory must be a size, for example \"8g\", got %q", u.Sandbox.Memory)
+	}
+	if !disk.MatchString(u.Sandbox.Disk) || !disk.MatchString(u.Sandbox.DockerDisk) {
+		return User{}, errors.New("sandbox.disk and sandbox.docker_disk must be sizes, for example \"30g\"")
 	}
 	if u.Sandbox.CPUs < 1 {
 		return User{}, fmt.Errorf("sandbox.cpus must be at least 1, got %d", u.Sandbox.CPUs)
@@ -134,6 +142,7 @@ var reservedArgs = map[string]bool{
 	"--dangerously-skip-permissions": true, "--allow-dangerously-skip-permissions": true,
 	"--tools": true, "--allowedTools": true, "--allowed-tools": true,
 	"--disallowedTools": true, "--disallowed-tools": true, "--add-dir": true,
+	"--mcp-config": true, "--strict-mcp-config": true, "--setting-sources": true, "--plugin-dir": true,
 }
 
 type Repo struct {
@@ -143,6 +152,7 @@ type Repo struct {
 	Tools                map[string]string `json:"tools,omitempty"`
 	SetupCmd             string            `json:"setup_cmd,omitempty"`
 	AllowHosts           []string          `json:"allow_hosts,omitempty"`
+	FixedPorts           []int             `json:"fixed_ports,omitempty"`
 	CopyFiles            []string          `json:"copy_files,omitempty"`
 	CriticalPathPatterns []string          `json:"critical_path_patterns"`
 }
@@ -180,6 +190,13 @@ func ParseRepo(data []byte) (Repo, error) {
 		if err := checkHost(h); err != nil {
 			return Repo{}, fmt.Errorf("allow_hosts: %w", err)
 		}
+	}
+	seen := map[int]bool{}
+	for _, port := range r.FixedPorts {
+		if port < 1 || port > 65535 || seen[port] {
+			return Repo{}, fmt.Errorf("fixed_ports: bad or repeated port %d", port)
+		}
+		seen[port] = true
 	}
 	if err := tools.Validate(r.Tools); err != nil {
 		return Repo{}, fmt.Errorf("tools: %w", err)

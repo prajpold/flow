@@ -27,4 +27,4 @@
    ← →  move    space  select    a-z  filter
    tab  prompt    enter  order plan    esc  back
 
-  New sandbox with me/aml-service, me/aml-…  ! 3  ~ 1  ✓ 1
+  New task in me/aml-service, me/aml-panel   ! 3  ~ 1  ✓ 1

@@ -26,7 +26,6 @@ const (
 	PlanNotesFile   = "plan-notes.md"
 	HintFile        = "hint.md"
 	ToolsFile       = "tools.json"
-	ClaudeHomeFile  = "claude-home.tar"
 )
 
 var artifacts = []string{
@@ -98,7 +97,7 @@ func (t Task) Load() (State, error) {
 	if err := json.Unmarshal(data, &st); err != nil {
 		return State{}, fmt.Errorf("corrupted file %s: %w", t.Path(StateFile), err)
 	}
-	if st.SchemaVersion == 1 || st.SchemaVersion == 2 {
+	if st.SchemaVersion > 0 && st.SchemaVersion < SchemaVersion {
 		return State{}, fmt.Errorf("task %s was made by an older flow and cannot be continued, its files are in %s", filepath.Base(t.Dir), t.Dir)
 	}
 	if st.SchemaVersion != SchemaVersion {

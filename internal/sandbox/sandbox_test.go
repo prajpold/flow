@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -21,7 +20,12 @@ import (
 
 func TestMain(m *testing.M) { sbxtest.Main(m) }
 
-const name = "flow-test"
+const (
+	name = "flow-test"
+	run  = ".flow/task-a1b2c3"
+)
+
+var small = sandbox.Limits{Memory: "8g", CPUs: 6, Disk: "30g", DockerDisk: "15g", Timeout: time.Minute}
 
 func must(t *testing.T, err error) {
 	t.Helper()
@@ -34,7 +38,8 @@ func create(t *testing.T) (*sbxtest.Fake, sandbox.Box) {
 	t.Helper()
 	f := sbxtest.New(t)
 	b := f.Box(name)
-	must(t, b.Create(t.Context(), sandbox.Limits{Memory: "4g", CPUs: 4, Timeout: time.Minute}, []string{"repo.example.com:443"}, nil))
+	must(t, b.Create(t.Context(), small, nil))
+	must(t, b.Allow(t.Context(), []string{"repo.example.com:443"}))
 	return f, b
 }
 
@@ -47,35 +52,20 @@ func output(t *testing.T, b sandbox.Box, script string, args ...string) string {
 	return strings.TrimSpace(out.String())
 }
 
-func TestName(t *testing.T) {
-	valid := regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$`)
-	for slug, want := range map[string]string{
-		"add-login-a1b2c3":                   "flow-add-login-a1b2c3",
-		"feat-v1.2_x-a1b2c3":                 "flow-feat-v1.2-x-a1b2c3",
-		"-..a_.-b-.-a1b2c3":                  "flow-a.b-a1b2c3",
-		"___-a1b2c3":                         "flow-a1b2c3",
-		strings.Repeat("x", 200) + "-a1b2c3": "flow-" + strings.Repeat("x", 51) + "-a1b2c3",
-	} {
-		if got := sandbox.Name(slug); got != want || !valid.MatchString(got) || len(got) > 63 {
-			t.Errorf("%s: %s, want %s", slug, got, want)
-		}
-	}
-}
-
 func TestLifecycle(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", "/x")
 	t.Setenv("GH_TOKEN", "x")
 	t.Setenv("ANTHROPIC_API_KEY", "x")
 	f, b := create(t)
 	ctx := t.Context()
-	want := `["--no-input","create","--name","flow-test","--memory","4g","--cpus","4","--skills","off","--static-mcp","none","--deny-network","mcp-proxy.anthropic.com","--deny-network","bridge.claudeusercontent.com","claude"]`
+	want := `["--no-input","create","--name","flow-test","--memory","8g","--cpus","6","--skills","off","--static-mcp","none","--deny-network","mcp-proxy.anthropic.com","--deny-network","bridge.claudeusercontent.com","claude"]`
 	if !slices.Contains(f.Calls(), want) {
 		t.Fatal(f.Calls())
 	}
 	if !slices.Contains(f.Calls(), `["--no-input","policy","allow","network","--sandbox","flow-test","repo.example.com:443"]`) {
 		t.Fatal(f.Calls())
 	}
-	if err := b.Create(ctx, sandbox.Limits{Timeout: time.Minute}, nil, nil); err == nil {
+	if err := b.Create(ctx, small, nil); err == nil {
 		t.Fatal("created twice")
 	}
 	must(t, b.Stop(ctx))
@@ -83,11 +73,16 @@ func TestLifecycle(t *testing.T) {
 	if f.Status(name) != "stopped" {
 		t.Fatal(f.Status(name))
 	}
-	if got := output(t, b, `echo "$FLOW_TASK $DISABLE_AUTOUPDATER$GH_TOKEN$GITHUB_TOKEN"`); got != "task 1" || f.Status(name) != "running" {
+	if got := output(t, b, `echo "$FLOW_TASK $FLOW_PORT $COMPOSE_PROJECT_NAME ${TMPDIR#"$HOME/"} ${CLAUDE_CONFIG_DIR#"$HOME/"} $GRADLE_OPTS $DISABLE_AUTOUPDATER$GH_TOKEN$GITHUB_TOKEN"`); got !=
+		"task-a1b2c3 20100 flow-a1b2c3 "+run+"/tmp "+run+"/claude -Dorg.gradle.daemon=false 1" || f.Status(name) != "running" {
 		t.Fatal(got, f.Status(name))
 	}
-	must(t, b.Remove(ctx))
-	must(t, b.Remove(ctx))
+	if free, err := b.Free(ctx); err != nil || free>>30 != 27 {
+		t.Fatal(free, err)
+	}
+	must(t, b.Disallow(ctx, "repo.example.com:443"))
+	must(t, b.Delete(ctx))
+	must(t, b.Delete(ctx))
 	must(t, b.Stop(ctx))
 	if err := b.Script(ctx, nil, &bytes.Buffer{}, "true"); !errors.Is(err, engine.ErrSandbox) {
 		t.Fatal(err)
@@ -96,8 +91,8 @@ func TestLifecycle(t *testing.T) {
 
 func TestFailedCreateLeavesNothing(t *testing.T) {
 	f := sbxtest.New(t)
-	f.Set("fail-policy", "refused")
-	err := f.Box(name).Create(t.Context(), sandbox.Limits{Memory: "4g", CPUs: 1, Timeout: time.Minute}, []string{"a.example.com"}, nil)
+	f.Set("fail-exec", "refused")
+	err := f.Box(name).Create(t.Context(), small, nil)
 	if !errors.Is(err, engine.ErrSandbox) || !strings.Contains(err.Error(), "refused") || f.Status(name) != "" {
 		t.Fatal(err, f.Status(name))
 	}
@@ -110,7 +105,7 @@ func TestStopAndRemoveAreVerified(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.Set("fail-rm", "busy")
-	if err := b.Remove(t.Context()); err == nil || !strings.Contains(err.Error(), "was not removed") {
+	if err := b.Delete(t.Context()); err == nil || !strings.Contains(err.Error(), "was not removed") {
 		t.Fatal(err)
 	}
 }
@@ -134,6 +129,7 @@ func TestChecks(t *testing.T) {
 		"empty rule":       {"policy", `{"rules":[{"id":"x"}]}`, "unexpected answer"},
 		"probe allowed":    {"probe", `{"allowed":true}`, "sbx policy init balanced"},
 		"probe unreadable": {"probe", `{}`, "unexpected answer"},
+		"connectors open":  {"probe-mcp-proxy.anthropic.com:443", `{"allowed":true}`, "connectors of your Claude account"},
 		"GitHub secret":    {"secret-github", "github", "GitHub account"},
 		"API key":          {"secret-anthropic", `{"secrets":[{"scope":"global","type":"service","name":"anthropic","secret":"sk-ant-api"}]}`, "paid API key"},
 		"Claude login":     {"secret-anthropic", `{"secrets":[{"scope":"global","type":"service","name":"anthropic","secret":"(oauth configured)"}]}`, ""},
@@ -196,9 +192,47 @@ func TestExec(t *testing.T) {
 	if _, err := b.RunCommand(t.Context(), "../x", ".", "true", &out); err == nil {
 		t.Fatal("bad identifier")
 	}
-	output(t, b, "rm -f .flow/run/RUN1.pid")
-	if left := output(t, b, "ls .flow/run"); left != "" {
+	output(t, b, "rm -f "+run+"/run/RUN1.pid")
+	if left := output(t, b, "ls "+run+"/run"); left != "" {
 		t.Fatal(left)
+	}
+}
+
+func TestProcessGroupIsRequired(t *testing.T) {
+	f, b := create(t)
+	f.Set("fail-join", "")
+	var log bytes.Buffer
+	if _, err := b.RunCommand(t.Context(), "RUN1", ".", "touch started", &log); !errors.Is(err, engine.ErrSandbox) || !strings.Contains(err.Error(), "process group") {
+		t.Fatal(err)
+	}
+	if output(t, b, "ls") != "repos\ntasks" {
+		t.Fatal("the command started without its process group")
+	}
+	f.Set("fail-end", "")
+	if err := b.End(t.Context()); err == nil || !strings.Contains(err.Error(), "flow sandbox stop") {
+		t.Fatal(err)
+	}
+}
+
+func TestEndLeavesOtherTasks(t *testing.T) {
+	f, a := create(t)
+	b := a
+	b.Task = "other-d4e5f6"
+	const leave = `setsid sh -c 'echo $$ >"$FLOW_TASK.pid"; exec sleep 60' >/dev/null 2>&1; while [ ! -s "$FLOW_TASK.pid" ]; do sleep 0.05; done`
+	for _, x := range []sandbox.Box{a, b} {
+		if code, err := x.RunCommand(t.Context(), "RUN1", f.Home(name), leave, &bytes.Buffer{}); code != 0 || err != nil {
+			t.Fatal(code, err)
+		}
+	}
+	f.Program("docker", `echo "$*" >>"$FAKE_BOX/docker"; [ "$1" != ps ] || echo c1`)
+	must(t, a.End(t.Context()))
+	alive := `kill -0 "$(cat "$FLOW_TASK.pid")" 2>/dev/null && echo yes || echo no`
+	if output(t, a, alive) != "no" || output(t, b, alive) != "yes" {
+		t.Fatal("wrong processes ended")
+	}
+	calls, _ := os.ReadFile(filepath.Join(f.Dir, "boxes", name, "docker"))
+	if string(calls) != "ps -aq --filter label=com.docker.compose.project=flow-a1b2c3\nrm -f c1\n" {
+		t.Fatalf("%s", calls)
 	}
 }
 
@@ -255,9 +289,9 @@ func TestInterruptedCommandCanFinish(t *testing.T) {
 	}
 }
 
-func TestStubbornCommandStopsTheSandbox(t *testing.T) {
+func TestStubbornCommandIsKilled(t *testing.T) {
 	_, f, took := interrupt(t, "trap '' INT TERM; touch started; while :; do sleep 0.1; done")
-	if took < 20*time.Second || f.Status(name) != "stopped" {
+	if took < 20*time.Second || f.Status(name) != "running" {
 		t.Fatal(took, f.Status(name))
 	}
 }
@@ -273,13 +307,22 @@ func TestClaudeHome(t *testing.T) {
 	if _, err := b.ClaudeVersion(ctx); err == nil || !strings.Contains(err.Error(), "2.1.259") {
 		t.Fatal(err)
 	}
-	output(t, b, `mkdir -p .claude workspace/app; echo '{"a":1}' >.claude/settings.json`)
+	output(t, b, `mkdir -p .claude/x; echo '{"a":1}' >.claude/settings.json; echo old >.claude/.credentials.json
+echo '{"userID":"u","oauthAccount":{"emailAddress":"private"},"mcpServers":{"gateway":{}}}' >.claude.json`)
 	saved, err := b.SaveClaudeHome(ctx)
 	must(t, err)
-	output(t, b, `echo bad >.claude/settings.json; mkdir -p .claude/hooks workspace/.claude; echo bad >.claude.json; touch CLAUDE.md workspace/CLAUDE.md workspace/.mcp.json workspace/app/CLAUDE.md`)
+	if bytes.Contains(saved, []byte("private")) {
+		t.Fatal("the account data is saved")
+	}
+	output(t, b, `echo bad >.claude/settings.json; echo '"new"' >.claude/.credentials.json; echo rules >.claude/CLAUDE.md
+mkdir -p "$CLAUDE_CONFIG_DIR/hooks" "tasks/$FLOW_TASK/app/.claude" tasks/.claude; echo bad >"$CLAUDE_CONFIG_DIR/.claude.json"
+touch CLAUDE.md tasks/CLAUDE.md "tasks/$FLOW_TASK/.mcp.json" "tasks/$FLOW_TASK/app/CLAUDE.md"`)
+	saved, err = b.UpdateLogin(ctx, saved)
+	must(t, err)
 	must(t, b.RestoreClaudeHome(ctx, saved))
-	if got := output(t, b, `cat .claude/settings.json .claude.json; find .claude workspace CLAUDE.md 2>/dev/null | LC_ALL=C sort | tr '\n' ' '`); got !=
-		`{"a":1}`+"\n{}\n.claude .claude/settings.json workspace workspace/app workspace/app/CLAUDE.md" {
+	if got := output(t, b, `cd "$CLAUDE_CONFIG_DIR"; cat settings.json .claude.json .credentials.json; echo; find . -mindepth 1 | LC_ALL=C sort | tr '\n' ' '
+cd; find .claude CLAUDE.md tasks -name '*.md' -o -name .claude -o -name .mcp.json 2>/dev/null | LC_ALL=C sort | tr '\n' ' '`); got !=
+		`{"a":1}`+"\n"+`{"userID":"u"}"new"`+"\n\n./.claude.json ./.credentials.json ./settings.json ./x .claude tasks/task-a1b2c3/app/.claude tasks/task-a1b2c3/app/CLAUDE.md" {
 		t.Fatal(got)
 	}
 	if err := b.RestoreClaudeHome(ctx, nil); err == nil {
@@ -322,19 +365,22 @@ func clone(t *testing.T) (c sandbox.Clone, bare, start string) {
 	git(t, dir, "init", "-q", "--bare", bare)
 	git(t, bare, "fetch", "-q", work, "main:refs/remotes/origin/main", "main:refs/heads/"+branch)
 	start = git(t, bare, "rev-parse", "refs/heads/"+branch)
-	c = sandbox.Clone{Box: b, Dir: b.Dir("project"), Git: source{gitx.Bare(bare, gitx.Remote{})}, Tmp: filepath.Join(dir, "tmp")}
-	must(t, c.Create(t.Context(), branch, start, "main"))
+	c = sandbox.Clone{Box: b, Dir: b.Dir("project"), Repo: b.Repo("project-1"), Branch: branch, Git: source{gitx.Bare(bare, gitx.Remote{})}, Tmp: filepath.Join(dir, "tmp")}
+	must(t, c.Create(t.Context(), start, "main"))
 	return c, bare, start
 }
 
 func TestCloneAndImport(t *testing.T) {
 	c, bare, start := clone(t)
 	ctx := t.Context()
-	in := func(script string) string { t.Helper(); return output(t, c.Box, "cd workspace/project && "+script) }
+	in := func(script string) string {
+		t.Helper()
+		return output(t, c.Box, "cd tasks/task-a1b2c3/project && "+script)
+	}
 	if refs := in("git for-each-ref --format='%(refname)'; git remote; git status --porcelain"); refs != "refs/heads/"+branch+"\nrefs/remotes/origin/main" {
 		t.Fatal(refs)
 	}
-	if got, err := c.Import(ctx, branch, start); got != start || err != nil {
+	if got, err := c.Import(ctx, start); got != start || err != nil {
 		t.Fatal(got, err)
 	}
 	must(t, c.WriteFile(ctx, ".env", strings.NewReader("A=1\n")))
@@ -343,18 +389,19 @@ func TestCloneAndImport(t *testing.T) {
 			t.Error("written over or not ignored:", name)
 		}
 	}
-	in(`mkdir -p .git/hooks && printf '#!/bin/sh\ntouch "$HOME/hook"\nexit 1\n' >.git/hooks/pre-commit && chmod +x .git/hooks/pre-commit`)
+	in(`h=$(git rev-parse --git-path hooks) && mkdir -p "$h" && printf '#!/bin/sh\ntouch "$HOME/hook"\nexit 1\n' >"$h/pre-commit" && chmod +x "$h/pre-commit"`)
 	in(`echo a >>file && git commit -q --no-verify -am one && echo b >>file && git commit -q --no-verify -am two && git branch main && echo rest >"rest file"`)
-	if _, changes, err := c.State(ctx); err != nil || len(changes) != 1 || !strings.Contains(changes[0], "rest file") {
-		t.Fatal(changes, err)
+	if w, err := c.State(ctx, start); err != nil || len(w.Changes) != 1 || !strings.Contains(w.Changes[0], "rest file") || len(w.Commits) != 2 || !strings.HasSuffix(w.Commits[0], " two") {
+		t.Fatal(w, err)
 	}
 	must(t, c.CommitLeftovers(ctx, "flow: remaining"))
 	must(t, c.CommitLeftovers(ctx, "nothing new"))
-	head, changes, err := c.State(ctx)
-	if err != nil || len(changes) != 0 {
-		t.Fatal(changes, err)
+	w, err := c.State(ctx, start)
+	head := w.Head
+	if err != nil || len(w.Changes) != 0 || !w.OnBranch {
+		t.Fatal(w, err)
 	}
-	got, err := c.Import(ctx, branch, start)
+	got, err := c.Import(ctx, start)
 	if err != nil || got != head {
 		t.Fatal(got, head, err)
 	}
@@ -371,24 +418,75 @@ func TestCloneAndImport(t *testing.T) {
 		t.Fatal(left)
 	}
 
-	in(`git update-index --assume-unchanged file && echo hidden >>file && mkdir -p .git/info && echo '*' >.git/info/exclude && echo x >unseen`)
-	if _, changes, err := c.State(ctx); err != nil || len(changes) != 2 {
-		t.Fatal("hidden changes:", changes, err)
+	in(`git update-index --assume-unchanged file && echo hidden >>file && e=$(git rev-parse --git-path info/exclude) && mkdir -p "${e%/*}" && echo '*' >"$e" && echo x >unseen`)
+	if w, err := c.State(ctx, head); err != nil || len(w.Changes) != 2 {
+		t.Fatal("hidden changes:", w, err)
 	}
 	in(`git checkout -q -f HEAD && rm -f unseen && mkdir nested && cd nested && git init -q && git -c user.name=x -c user.email=x@example.com commit -q --allow-empty -m x`)
 	if err := c.CommitLeftovers(ctx, "x"); err == nil || !strings.Contains(err.Error(), "nested") {
 		t.Fatal(err)
 	}
 	in(`rm -rf nested && git switch -q --orphan foreign && git commit -q --no-verify --allow-empty -m foreign`)
-	if _, err := c.Import(ctx, branch, head); err == nil || errors.Is(err, engine.ErrSandbox) {
+	if _, err := c.Import(ctx, head); err == nil || errors.Is(err, engine.ErrSandbox) {
 		t.Fatal(err)
 	}
 	if git(t, bare, "rev-parse", "refs/heads/"+branch) != head {
 		t.Fatal("a rejected import moved the branch")
 	}
 	in(`mv .git ../elsewhere && ln -s ../elsewhere .git`)
-	if _, _, err := c.State(ctx); err == nil || !strings.Contains(err.Error(), "replaced") {
+	if _, err := c.State(ctx, head); err == nil || !strings.Contains(err.Error(), "replaced") {
 		t.Fatal(err)
+	}
+}
+
+func TestTwoTasksShareTheRepository(t *testing.T) {
+	a, bare, start := clone(t)
+	ctx := t.Context()
+	git(t, bare, "update-ref", "refs/heads/other", start)
+	b := a
+	b.Box.Task, b.Branch = "other-d4e5f6", "other"
+	b.Dir = b.Box.Dir("project")
+	must(t, b.Create(ctx, start, "main"))
+	commit := func(c sandbox.Clone, text string) {
+		t.Helper()
+		output(t, c.Box, `cd "$1" && echo "$2" >>file && git commit -q -am "$2"`, c.Dir, text)
+	}
+	commit(a, "from a")
+	commit(b, "from b")
+	for _, c := range []sandbox.Clone{a, b} {
+		_, err := c.Import(ctx, start)
+		must(t, err)
+	}
+	if got := git(t, bare, "log", "--format=%s", start+".."+branch) + "|" + git(t, bare, "log", "--format=%s", start+"..other"); got != "from a|from b" {
+		t.Fatal(got)
+	}
+	head := git(t, bare, "rev-parse", "other")
+	output(t, a.Box, `cd "$1" && git update-ref refs/heads/other HEAD`, a.Dir)
+	if w, err := b.State(ctx, head); err != nil || w.Head == head || len(w.Commits) != 1 || !strings.HasSuffix(w.Commits[0], "from a") {
+		t.Fatal(w, err)
+	}
+	output(t, a.Box, `cd "$1" && git update-ref refs/heads/other "$2" && git switch -q --detach`, a.Dir, head)
+	if w, err := a.State(ctx, start); err != nil || w.OnBranch {
+		t.Fatal(w, err)
+	}
+	if _, err := a.Import(ctx, git(t, bare, "rev-parse", branch)); err != nil {
+		t.Fatal(err)
+	}
+	if w, err := a.State(ctx, start); err != nil || !w.OnBranch {
+		t.Fatal("the task did not return to its branch:", w, err)
+	}
+	must(t, a.Remove(ctx))
+	must(t, a.Box.Remove(ctx))
+	if got := output(t, b.Box, `cd "$1" && git for-each-ref --format='%(refname)' refs/heads && ls "$HOME/tasks" "$HOME/.flow"`, b.Dir); got !=
+		"refs/heads/other\n"+b.Box.HomeDir()+"/.flow:\nother-d4e5f6\n\n"+b.Box.HomeDir()+"/tasks:\nother-d4e5f6" {
+		t.Fatal(got)
+	}
+	if w, err := a.State(ctx, start); err == nil {
+		t.Fatal("the removed task still has a project", w)
+	}
+	output(t, b.Box, `cd "$1" && git switch -q --detach && git branch -q -D other`, b.Dir)
+	if w, err := b.State(ctx, head); err != nil || w.Head != "" {
+		t.Fatal(w, err)
 	}
 }
 
@@ -397,7 +495,7 @@ func TestUpdateBase(t *testing.T) {
 	next := git(t, bare, "commit-tree", "-p", start, "-m", "upstream", start+"^{tree}")
 	git(t, bare, "update-ref", "refs/remotes/origin/main", next)
 	must(t, c.UpdateBase(t.Context(), "main"))
-	if got := output(t, c.Box, "cd workspace/project && git rev-parse origin/main HEAD"); got != next+"\n"+start {
+	if got := output(t, c.Box, "cd tasks/task-a1b2c3/project && git rev-parse origin/main HEAD"); got != next+"\n"+start {
 		t.Fatal(got)
 	}
 }

@@ -35,6 +35,11 @@ func (b *box) Check(ctx context.Context) error {
 	if b.envErr != nil {
 		return b.envErr
 	}
+	if info, found, err := b.host.known(ctx); err != nil {
+		return err
+	} else if !found || !info.Ready {
+		return fmt.Errorf("%w: the sandbox %s is gone, build it again with its tasks: flow sandbox reset", engine.ErrSandbox, b.Name)
+	}
 	return b.Box.Check(ctx)
 }
 
@@ -54,39 +59,40 @@ func (b *box) Shell(ctx context.Context, ports []int, in, out, errOut *os.File) 
 }
 
 func (b *box) Prepare(ctx context.Context, cfg []config.Repo, log io.Writer) (version string, err error) {
-	step := func(format string, args ...any) { fmt.Fprintf(log, format+"\n", args...) }
-	var hosts []string
-	for _, c := range cfg {
-		hosts = append(append(hosts, c.AllowHosts...), tools.Hosts(c.Tools)...)
-	}
-	slices.Sort(hosts)
-	step("Creating sandbox %s", b.Name)
-	if err := b.Create(ctx, b.host.limits(b.host.user), slices.Compact(hosts), log); err != nil {
+	info, err := b.host.ensure(ctx, b.host.user, b.st.Slug, log)
+	if err != nil {
 		return "", err
 	}
 	if err := b.Check(ctx); err != nil {
 		return "", err
 	}
-	if version, err = b.ClaudeVersion(ctx); err != nil {
-		return "", err
-	}
-	step("Claude Code %s", version)
-	home, err := b.SaveClaudeHome(ctx)
+	free, err := b.Free(ctx)
 	if err != nil {
 		return "", err
 	}
-	if err := b.task.Write(state.ClaudeHomeFile, home); err != nil {
-		return "", err
+	if free < noDisk {
+		return "", usage("only %d GB of disk space is free in the sandbox, remove finished tasks with flow clean or build it again with flow sandbox reset", free>>30)
+	}
+	if free < lowDisk {
+		fmt.Fprintf(log, "Note: only %d GB of disk space is free in the sandbox\n", free>>30)
+	}
+	return info.ClaudeVersion, b.fill(ctx, info, cfg, log)
+}
+
+func (b *box) fill(ctx context.Context, info state.Sandbox, cfg []config.Repo, log io.Writer) error {
+	step := func(format string, args ...any) { fmt.Fprintf(log, format+"\n", args...) }
+	if err := b.host.allow(ctx, info, b.st.Repos, cfg); err != nil {
+		return err
 	}
 	for i, r := range b.st.Repos {
 		step("Sending the code of %s", r.Name)
-		if err := b.clones[i].Create(ctx, b.st.Branch, r.ImportedCommit, r.BaseBranch); err != nil {
-			return "", err
+		if err := b.clones[i].Create(ctx, r.ImportedCommit, r.BaseBranch); err != nil {
+			return err
 		}
 		for _, name := range cfg[i].CopyFiles {
 			warning, err := b.host.copyFile(ctx, b.clones[i], r.ID, filepath.Clean(name))
 			if err != nil {
-				return "", usage("%s: copy_files: %v", r.Name, err)
+				return usage("%s: copy_files: %v", r.Name, err)
 			}
 			if warning != "" {
 				step("Note: %s: copy_files: %s", r.Name, warning)
@@ -94,24 +100,39 @@ func (b *box) Prepare(ctx context.Context, cfg []config.Repo, log io.Writer) (ve
 		}
 	}
 	if err := b.installTools(ctx, cfg, log); err != nil {
-		return "", err
+		return err
 	}
 	for i, r := range b.st.Repos {
 		if cmd := cfg[i].SetupCmd; cmd != "" {
 			step("Running setup_cmd of %s", r.Name)
 			if err := b.setup(ctx, i, cmd, log); err != nil {
-				return "", fmt.Errorf("%s: %w", r.Name, err)
+				return fmt.Errorf("%s: %w", r.Name, err)
 			}
 		}
-		head, changes, err := b.clones[i].State(ctx)
+		w, err := b.clones[i].State(ctx, r.ImportedCommit)
 		if err != nil {
-			return "", err
+			return err
 		}
-		if head != r.ImportedCommit || len(changes) > 0 {
-			return "", usage("%s: setup_cmd changed files that Git tracks or does not ignore: %s; add them to .gitignore or change setup_cmd", r.Name, strings.Join(changes, ", "))
+		if w.Head != r.ImportedCommit || !w.OnBranch || len(w.Changes) > 0 {
+			return usage("%s: setup_cmd changed files that Git tracks or does not ignore: %s; add them to .gitignore or change setup_cmd", r.Name, strings.Join(append(w.Commits, w.Changes...), ", "))
 		}
 	}
-	return version, nil
+	return nil
+}
+
+func (b *box) Remove(ctx context.Context) error {
+	if _, found, err := b.host.known(ctx); err != nil || !found {
+		return err
+	}
+	if err := b.End(ctx); err != nil {
+		return err
+	}
+	for _, clone := range b.clones {
+		if err := clone.Remove(ctx); err != nil {
+			return err
+		}
+	}
+	return b.Box.Remove(ctx)
 }
 
 func (b *box) setup(ctx context.Context, i int, cmd string, log io.Writer) error {

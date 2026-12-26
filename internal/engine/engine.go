@@ -30,6 +30,7 @@ type session struct {
 	*Engine
 	*Tools
 	unlock    func()
+	leave     func() error
 	task      state.Task
 	st        state.State
 	cfg       []config.Repo
@@ -64,6 +65,11 @@ func (e *Engine) open(ctx context.Context) (_ context.Context, _ *session, err e
 		lock.Release()
 	}
 	s := &session{Engine: e, unlock: unlock, task: task, st: st, Tools: e.Host.Tools(st)}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, s.leaveSandbox())
+		}
+	}()
 	if err := s.recover(ctx); err != nil {
 		return ctx, nil, err
 	}
@@ -98,14 +104,40 @@ func (e *Engine) current() (state.State, error) {
 
 func (s *session) close(ctx context.Context) error {
 	defer s.unlock()
-	return s.rest(ctx)
+	return errors.Join(s.rest(ctx), s.leaveSandbox())
+}
+
+func (s *session) wake(ctx context.Context) error {
+	if s.leave == nil {
+		leave, err := s.Host.Use(ctx)
+		if err != nil {
+			return envErr(ctx, err)
+		}
+		s.leave = leave
+	}
+	s.awake = true
+	return nil
+}
+
+func (s *session) leaveSandbox() error {
+	leave := s.leave
+	if leave == nil {
+		return nil
+	}
+	s.leave = nil
+	if err := leave(); err != nil {
+		return fmt.Errorf("could not stop the sandbox: %w", err)
+	}
+	return nil
 }
 
 func (s *session) recover(ctx context.Context) error {
 	if !s.st.Run.Active && !s.st.Phase.Working() {
 		return nil
 	}
-	s.awake = true
+	if err := s.wake(ctx); err != nil {
+		return err
+	}
 	if err := s.rest(ctx); err != nil {
 		return fmt.Errorf("work was interrupted earlier: %w", err)
 	}
@@ -175,7 +207,7 @@ func (e *Engine) Plan(ctx context.Context, description string) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, s.close(ctx)) }()
-	if s.st.Phase != state.Idle || s.st.Sandbox != "" {
+	if s.st.Exists() {
 		return usage("task %s already exists", s.st.Slug)
 	}
 	release, err := s.create(ctx, description)
@@ -190,7 +222,9 @@ func (e *Engine) Plan(ctx context.Context, description string) (err error) {
 }
 
 func (s *session) create(ctx context.Context, description string) (release func(), err error) {
+	setup := func() {}
 	defer func() {
+		defer setup()
 		if err == nil {
 			return
 		}
@@ -201,7 +235,7 @@ func (s *session) create(ctx context.Context, description string) (release func(
 		defer cancel()
 		if s.awake {
 			if rmErr := s.Sandbox.Remove(c); rmErr != nil {
-				err = errors.Join(err, fmt.Errorf("sandbox %s was left behind, run: flow clean --task %s: %w", s.st.Sandbox, s.Slug, rmErr))
+				err = errors.Join(err, fmt.Errorf("files of the task were left in the sandbox, run: flow clean --task %s: %w", s.Slug, rmErr))
 				s.preparing = false
 				err = errors.Join(err, s.update(func(*state.State) {}))
 				return
@@ -223,16 +257,25 @@ func (s *session) create(ctx context.Context, description string) (release func(
 		}
 	}
 	s.preparing, s.cfg = true, s.NewConfigs
-	err = s.update(func(st *state.State) {
-		slug := st.Slug
-		*st = s.New.Clone()
-		st.Slug, st.Phase, st.Round, st.MaxLoops, st.Run = slug, state.Idle, 1, s.cfg[0].MaxLoops, active()
+	err = s.Store.ReservePorts(ctx, func(base int) error {
+		return s.update(func(st *state.State) {
+			slug := st.Slug
+			*st = s.New.Clone()
+			st.Slug, st.PortBase, st.Phase, st.Round, st.MaxLoops, st.Run = slug, base, state.Idle, 1, s.cfg[0].MaxLoops, active()
+		})
 	})
 	if err != nil {
 		return release, err
 	}
 	s.Tools = s.Host.Tools(s.st)
 	if release, err = s.slot(ctx); err != nil {
+		return release, err
+	}
+	if err := s.wake(ctx); err != nil {
+		return release, err
+	}
+	if setup, err = s.Host.Setup(ctx); err != nil {
+		setup = func() {}
 		return release, err
 	}
 	version, err := s.prepare(ctx)
@@ -256,7 +299,6 @@ func (s *session) prepare(ctx context.Context) (version string, err error) {
 	limit := time.Duration(s.Timeouts.Setup)
 	c, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	s.awake = true
 	version, err = s.Sandbox.Prepare(c, s.cfg, s.tee(file))
 	switch {
 	case err == nil:
@@ -487,7 +529,7 @@ func (e *Engine) Reset(ctx context.Context, force bool) error {
 		}
 		return s.update(func(st *state.State) {
 			old := *st
-			*st = state.State{Phase: state.Idle, Branch: old.Branch, Slug: old.Slug, Sandbox: old.Sandbox, Abandoned: force || old.Abandoned}
+			*st = state.State{Phase: state.Idle, Branch: old.Branch, Slug: old.Slug, PortBase: old.PortBase, Abandoned: force || old.Abandoned}
 			for _, r := range old.Repos {
 				st.Repos = append(st.Repos, state.Repo{
 					ID: r.ID, Name: r.Name, Main: r.Main, Dir: r.Dir, URL: r.URL, BaseBranch: r.BaseBranch, BaseCommit: r.BaseCommit, ImportedCommit: r.ImportedCommit,
@@ -547,7 +589,7 @@ func (e *Engine) withTask(ctx context.Context, a state.Action, fn func(context.C
 			err = errors.Join(err, closeErr)
 		}
 	}()
-	if s.st.Phase == state.Idle && s.st.Sandbox == "" {
+	if !s.st.Exists() {
 		return usage("there is no task %s, for a list run: flow status --all", e.Slug)
 	}
 	if !s.st.Allows(a) {

@@ -40,8 +40,26 @@ func (c CLI) checks(ctx context.Context, name string) []Result {
 	)
 }
 
-func (b Box) Check(ctx context.Context) error {
-	return firstError(ctx, append(b.CLI.checks(ctx, b.Name), Result{"no host directories in the sandbox", b.checkMounts(ctx)}))
+func (b Box) Checks(ctx context.Context) []Result {
+	return append(b.CLI.checks(ctx, b.Name),
+		Result{"no host directories in the sandbox", b.checkMounts(ctx)},
+		Result{"connectors of the Claude account are blocked", b.checkConnectors(ctx)},
+	)
+}
+
+func (b Box) Check(ctx context.Context) error { return firstError(ctx, b.Checks(ctx)) }
+
+func (b Box) checkConnectors(ctx context.Context) error {
+	for _, host := range connectors {
+		allowed, err := b.CLI.probe(ctx, b.Name, host+":443")
+		if err != nil {
+			return err
+		}
+		if allowed {
+			return fmt.Errorf("the agent could use the connectors of your Claude account, run: sbx policy deny network --sandbox %s %s", b.Name, host)
+		}
+	}
+	return nil
 }
 
 func (c CLI) Check(ctx context.Context) error { return firstError(ctx, c.Checks(ctx)) }
@@ -97,7 +115,7 @@ func (c CLI) checkPolicy(ctx context.Context, name string) error {
 	if slices.ContainsFunc(hosts, everything) {
 		return errors.New(fix)
 	}
-	allowed, err := c.probe(ctx, name)
+	allowed, err := c.probe(ctx, name, probeHost)
 	if err == nil && allowed {
 		err = errors.New(fix)
 	}
@@ -179,14 +197,14 @@ func (b Box) checkMounts(ctx context.Context) error {
 		}
 	})
 	if found != "" {
-		return fmt.Errorf("sandbox %s can reach %s on this computer, remove it with: sbx rm %s", b.Name, found, b.Name)
+		return fmt.Errorf("sandbox %s can reach %s on this computer, make it again with: flow sandbox reset", b.Name, found)
 	}
 	fields, _ := info.(map[string]any)
 	for _, key := range []string{"host_mounts", "runtime_mounts"} {
 		if list, ok := fields[key].([]any); !ok {
 			return fmt.Errorf("sbx inspect did not tell %s of sandbox %s", key, b.Name)
 		} else if len(list) != 0 {
-			return fmt.Errorf("sandbox %s has %s, remove it with: sbx rm %s", b.Name, key, b.Name)
+			return fmt.Errorf("sandbox %s has %s, make it again with: flow sandbox reset", b.Name, key)
 		}
 	}
 	return nil
@@ -220,7 +238,7 @@ func hostPath(value string) string {
 }
 
 func (b Box) inside(dir string) bool {
-	return dir == b.home() || strings.HasPrefix(dir, b.home()+"/")
+	return dir == b.HomeDir() || strings.HasPrefix(dir, b.HomeDir()+"/")
 }
 
 func walk(v any, visit func(key, value string)) { walkKey("", v, visit) }

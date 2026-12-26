@@ -602,7 +602,7 @@ func (m *Model) stuck(it Item) []line {
 	}
 	text, command := reason(b, it.State.MaxLoops, m.now())
 	if it.State.Phase == state.Idle {
-		text, command = "This task was reset or its setup was interrupted. Only its sandbox is left.", "flow clean --task "+it.State.Slug
+		text, command = "This task was reset or its setup was interrupted. Only its files in the sandbox are left.", "flow clean --task "+it.State.Slug
 	}
 	if m.dead(it) {
 		text = "The flow process that did this work was killed."
@@ -753,7 +753,7 @@ func (m *Model) barLeft() line {
 	switch on := m.screen(); on {
 	case screenNew:
 		if names := m.names(); len(names) > 0 {
-			text = "New sandbox with " + strings.Join(names, ", ")
+			text = "New task in " + strings.Join(names, ", ")
 		}
 	case screenList:
 		text = m.sel
@@ -792,7 +792,7 @@ func (m *Model) bottomBar() string {
 			add(span{text: fmt.Sprintf("%d:%d", m.body.cur+1, len(m.body.list)), fg: m.p.grey})
 		}
 	}
-	if it, ok := m.item(m.open); ok && m.w >= 84 && it.State.Sandbox != "" {
+	if it, ok := m.item(m.open); ok && m.w >= 84 && it.State.PortBase != 0 {
 		c := m.p.off
 		if m.running(it) && !it.State.Run.Queued {
 			c = m.p.green

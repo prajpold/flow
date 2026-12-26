@@ -25,12 +25,14 @@ type Sandbox interface {
 	Check(ctx context.Context) error
 	RunTests(ctx context.Context, runID string, repo int, cmd string, out io.Writer) (exitCode int, err error)
 	Shell(ctx context.Context, ports []int, in, out, errOut *os.File) error
-	Stop(ctx context.Context) error
+	End(ctx context.Context) error
 	Remove(ctx context.Context) error
 }
 
 type Host interface {
 	Tools(st state.State) *Tools
+	Use(ctx context.Context) (leave func() error, err error)
+	Setup(ctx context.Context) (release func(), err error)
 }
 
 type Tools struct {
@@ -44,10 +46,17 @@ type RepoTools struct {
 	Agent AgentRepo
 }
 
+type Work struct {
+	Head     string
+	OnBranch bool
+	Commits  []string
+	Changes  []string
+}
+
 type AgentRepo interface {
-	State(ctx context.Context) (head string, changes []string, err error)
+	State(ctx context.Context, since string) (Work, error)
 	CommitLeftovers(ctx context.Context, message string) error
-	Import(ctx context.Context, branch, since string) (head string, err error)
+	Import(ctx context.Context, since string) (head string, err error)
 	UpdateBase(ctx context.Context, base string) error
 }
 

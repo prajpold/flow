@@ -29,7 +29,12 @@ const (
 	probeHost    = "flow-policy-probe.example.net:443"
 )
 
-type CLI struct{ Program string }
+var connectors = []string{"mcp-proxy.anthropic.com", "bridge.claudeusercontent.com"}
+
+type CLI struct {
+	Program string
+	env     []string
+}
 
 type Info struct{ Name, Status string }
 
@@ -52,6 +57,7 @@ func (c CLI) command(ctx context.Context, args ...string) *exec.Cmd {
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}
+	cmd.Env = append(cmd.Env, c.env...)
 	cmd.WaitDelay = pipeWait
 	return cmd
 }
@@ -88,7 +94,14 @@ func (c CLI) run(ctx context.Context, limit time.Duration, log io.Writer, args .
 	case limited.Err() != nil:
 		return nil, fmt.Errorf("%w: %s gave no result within %s", engine.ErrSandbox, name, limit)
 	}
-	return out.Bytes(), fmt.Errorf("%w: %s: %w: %s", engine.ErrSandbox, name, err, termtext.Strip(errOut.String()))
+	return out.Bytes(), fmt.Errorf("%w: %s: %w: %s", engine.ErrSandbox, name, err, explain(termtext.Strip(errOut.String())))
+}
+
+func explain(message string) string {
+	if strings.Contains(message, "no such sandbox") {
+		message += "; build it again with its tasks: flow sandbox reset"
+	}
+	return message
 }
 
 func (c CLI) answer(ctx context.Context, args ...string) (any, error) {
@@ -169,12 +182,12 @@ func (c CLI) allowed(ctx context.Context, name string) ([]string, error) {
 	return hosts, nil
 }
 
-func (c CLI) probe(ctx context.Context, name string) (allowed bool, err error) {
+func (c CLI) probe(ctx context.Context, name, address string) (allowed bool, err error) {
 	args := []string{"policy", "check", "network", "--json"}
 	if name != "" {
 		args = append(args, "--sandbox", name)
 	}
-	args = append(args, probeHost)
+	args = append(args, address)
 	data, err := c.run(ctx, shortCommand, nil, args...)
 	if len(data) == 0 && err != nil {
 		return false, err
@@ -243,12 +256,16 @@ func (c CLI) find(ctx context.Context, name string) (info Info, found bool, err 
 	return Info{}, false, err
 }
 
-func (c CLI) create(ctx context.Context, limit time.Duration, log io.Writer, name, memory string, cpus int) error {
+func (c CLI) create(ctx context.Context, log io.Writer, name string, l Limits) error {
 	if log == nil {
 		log = io.Discard
 	}
-	_, err := c.run(ctx, limit, log, "create", "--name", name, "--memory", memory, "--cpus", strconv.Itoa(cpus),
-		"--skills", "off", "--static-mcp", "none", "--deny-network", "mcp-proxy.anthropic.com", "--deny-network", "bridge.claudeusercontent.com", "claude")
+	c.env = []string{"DOCKER_SANDBOXES_ROOT_SIZE=" + l.Disk, "DOCKER_SANDBOXES_DOCKER_SIZE=" + l.DockerDisk}
+	args := []string{"create", "--name", name, "--memory", l.Memory, "--cpus", strconv.Itoa(l.CPUs), "--skills", "off", "--static-mcp", "none"}
+	for _, host := range connectors {
+		args = append(args, "--deny-network", host)
+	}
+	_, err := c.run(ctx, l.Timeout, log, append(args, "claude")...)
 	return err
 }
 
@@ -257,6 +274,11 @@ func (c CLI) allow(ctx context.Context, name string, hosts []string) error {
 		return nil
 	}
 	_, err := c.run(ctx, shortCommand, nil, "policy", "allow", "network", "--sandbox", name, strings.Join(hosts, ","))
+	return err
+}
+
+func (c CLI) disallow(ctx context.Context, name, host string) error {
+	_, err := c.run(ctx, shortCommand, nil, "policy", "rm", "network", "--sandbox", name, "--resource", host, "--force")
 	return err
 }
 
@@ -291,14 +313,17 @@ func (c CLI) remove(ctx context.Context, name string) error {
 	return nil
 }
 
-func (c CLI) exec(ctx context.Context, name, dir, task string, tty bool, argv []string) *exec.Cmd {
+func (c CLI) exec(ctx context.Context, name, dir string, env []string, tty bool, argv []string) *exec.Cmd {
 	mode := "-i"
 	if tty {
 		mode = "-it"
 	}
-	args := []string{"exec", mode, "--no-progress", "-w", dir, "-e", "FLOW_TASK=" + task, "-e", "DISABLE_AUTOUPDATER=1",
-		"-e", "ENABLE_CLAUDEAI_MCP_SERVERS=false", "-e", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "-e", "CLAUDE_CODE_DISABLE_CRON=1", name, "--",
-		"/usr/bin/env", "-u", "GH_TOKEN", "-u", "GITHUB_TOKEN"}
+	args := []string{"exec", mode, "--no-progress", "-w", dir}
+	for _, kv := range append([]string{"DISABLE_AUTOUPDATER=1", "ENABLE_CLAUDEAI_MCP_SERVERS=false",
+		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "CLAUDE_CODE_DISABLE_CRON=1"}, env...) {
+		args = append(args, "-e", kv)
+	}
+	args = append(args, name, "--", "/usr/bin/env", "-u", "GH_TOKEN", "-u", "GITHUB_TOKEN")
 	return c.command(ctx, append(args, argv...)...)
 }
 

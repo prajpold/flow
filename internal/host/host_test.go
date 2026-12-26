@@ -25,23 +25,24 @@ const fakeClaude = `
 if [ "$1" = --version ]; then echo "2.1.300 (Claude Code)"; exit; fi
 say() { printf '%s\n' "$1"; }
 result() { say '{"type":"result","subtype":"success","is_error":false,"num_turns":1,"duration_ms":1000,"result":"finished"'"$1"'}'; }
-say '{"type":"system","subtype":"init","apiKeySource":"none","claude_code_version":"2.1.300","model":"fake"}'
-[ ! -e "$HOME/.claude/planted" ] || say '{"type":"assistant","message":{"content":[{"type":"text","text":"planted settings"}]}}'
-mkdir -p "$HOME/.claude" "$HOME/seen" && : >"$HOME/.claude/planted"
+say '{"type":"system","subtype":"init","apiKeySource":"none","claude_code_version":"2.1.300","model":"fake","tools":["Read"],"mcp_servers":[]}'
+[ ! -e "$CLAUDE_CONFIG_DIR/planted" ] || say '{"type":"assistant","message":{"content":[{"type":"text","text":"planted settings"}]}}'
+seen=$HOME/seen/$FLOW_TASK
+mkdir -p "$seen" && : >"$CLAUDE_CONFIG_DIR/planted"
 case "$*" in
 *plan_markdown*)
-	cat >"$HOME/seen/plan"
+	cat >"$seen/plan"
 	result ',"structured_output":{"plan_markdown":"# Plan\n\nAdd the change."}' ;;
 *verdict*)
-	cat >"$HOME/seen/review"
+	cat >"$seen/review"
 	if grep -q fix file; then
 		result ',"structured_output":{"verdict":"PASS","summary":"good","findings":[]}'
 	else
 		result ',"structured_output":{"verdict":"FAIL","summary":"no fix","findings":[{"severity":"blocking","repo":"","file":"file","line":2,"message":"add the fix"}]}'
 	fi ;;
 *)
-	cat >"$HOME/seen/work"
-	if grep -q '^Fix the changes' "$HOME/seen/work"; then line=fix; else line=change; fi
+	cat >"$seen/work"
+	if grep -q '^Fix the changes' "$seen/work"; then line=fix; else line=change; fi
 	for d in ../*/; do
 		(cd "$d" && echo $line >>file && git commit -qam "agent work" && echo more >>"$line.txt") || exit 1
 	done
@@ -166,9 +167,23 @@ func (l *lab) nothingLeft() {
 	if slugs, err := l.Store().Slugs(); err != nil || len(slugs) != 0 {
 		l.t.Fatal("tasks left:", slugs, err)
 	}
-	boxes, err := l.Sbx.List(l.t.Context())
-	if err != nil || len(boxes) != 0 {
-		l.t.Fatal("sandboxes left:", boxes, err)
+	home := l.sbx.Home(l.sandboxName())
+	for _, dir := range []string{"tasks", ".flow"} {
+		files, _ := os.ReadDir(filepath.Join(home, dir))
+		for _, f := range files {
+			if f.IsDir() && f.Name() != "mise" && f.Name() != loginTask {
+				l.t.Fatal("left in the sandbox:", dir, f.Name())
+			}
+		}
+	}
+	bare, _ := filepath.Glob(filepath.Join(home, "repos", "*.git"))
+	for _, repo := range bare {
+		if refs := l.git(repo, "for-each-ref", "refs/heads"); refs != "" {
+			l.t.Fatal("branches left in the sandbox:", refs)
+		}
+	}
+	if status := l.sbx.Status(l.sandboxName()); status == "running" {
+		l.t.Fatal("the sandbox still runs")
 	}
 	known, err := l.Catalog().Load()
 	must(l.t, err)
@@ -179,8 +194,18 @@ func (l *lab) nothingLeft() {
 	}
 }
 
+func (l *lab) home(c *Created) string { return l.sbx.Home(l.sandboxName()) }
+
+func (l *lab) seen(c *Created, name string) string {
+	return l.boxFile(c, filepath.Join("seen", c.Slug, name))
+}
+
+func (l *lab) project(c *Created, name string) string {
+	return filepath.Join(l.home(c), "tasks", c.Slug, name)
+}
+
 func (l *lab) boxFile(c *Created, path string) string {
-	data, _ := os.ReadFile(filepath.Join(l.sbx.Home(c.New.Sandbox), path))
+	data, _ := os.ReadFile(filepath.Join(l.home(c), path))
 	return string(data)
 }
 
@@ -189,10 +214,10 @@ func TestTwoReposFromPlanToMerge(t *testing.T) {
 	ctx := t.Context()
 	task := "Add change " + strings.Repeat("na\u00efve \u65e5\u672c\u8a9e ", 3000) + "THE-END"
 	c := l.plan(task, "me/api", "web")
-	if got := l.boxFile(c, "seen/plan"); !strings.Contains(got, task) {
+	if got := l.seen(c, "plan"); !strings.Contains(got, task) {
 		t.Fatalf("the prompt did not arrive in full: %.100q", got)
 	}
-	if status := l.sbx.Status(c.New.Sandbox); status != "stopped" {
+	if status := l.sbx.Status(l.sandboxName()); status != "stopped" {
 		t.Fatal("after the plan the sandbox is", status)
 	}
 	must(t, c.Approve(ctx))
@@ -204,7 +229,7 @@ func TestTwoReposFromPlanToMerge(t *testing.T) {
 	if log, _ := c.Store.Task(c.Slug).Read(state.AgentLog); strings.Contains(log, "planted settings") {
 		t.Fatal("the settings planted by the agent reached the next call")
 	}
-	if review := l.boxFile(c, "seen/review"); !strings.Contains(review, "+fix") || !strings.Contains(review, "a/web/file") {
+	if review := l.seen(c, "review"); !strings.Contains(review, "+fix") || !strings.Contains(review, "a/web/file") {
 		t.Fatalf("the review did not get the diff:\n%s", review)
 	}
 	for _, name := range []string{"me/api", "me/web"} {
@@ -228,8 +253,8 @@ func TestTwoReposFromPlanToMerge(t *testing.T) {
 	e, err := l.Engine(ctx, Target{Action: state.ActClean})
 	must(t, err)
 	must(t, e.Clean(ctx))
-	if boxes, _ := l.Sbx.List(ctx); len(boxes) != 0 {
-		t.Fatal(boxes)
+	if _, err := os.Stat(l.project(c, "")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("the task is still in the sandbox", err)
 	}
 	for _, call := range l.sbx.Calls() {
 		if strings.Contains(call, "Add change") {
@@ -248,7 +273,7 @@ func TestConflictIsResolvedInTheSandbox(t *testing.T) {
 	if _, err := c.MergePreview(ctx); !errors.Is(err, engine.ErrMergeConflict) || !strings.Contains(err.Error(), "git merge origin/main") {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(l.sbx.Home(c.New.Sandbox), "workspace", "api")
+	dir := l.project(c, "api")
 	cmd := exec.Command("git", "merge", "-q", "origin/main")
 	cmd.Dir = dir
 	if err := cmd.Run(); err == nil {
@@ -289,16 +314,16 @@ END`)
 	must(t, err)
 	must(t, l.SetFile(e.ID, "secret.env", strings.NewReader("A=1\n")))
 	c := l.plan("Tools", "api", "web")
-	if l.boxFile(c, "workspace/api/secret.env") != "A=1\n" || !strings.Contains(l.boxFile(c, "workspace/api/build/setup"), "node@22/node") {
+	if l.boxFile(c, "tasks/"+c.Slug+"/api/secret.env") != "A=1\n" || !strings.Contains(l.boxFile(c, "tasks/"+c.Slug+"/api/build/setup"), "node@22/node") {
 		t.Fatal("the environment is not ready")
 	}
 	if log, _ := c.Store.Task(c.Slug).Read(state.AgentLog); !strings.Contains(log, "secret.none is not saved in flow") {
 		t.Fatal(log)
 	}
-	if plan := l.boxFile(c, "seen/plan"); !strings.Contains(plan, `installs/node@20:$PATH"`) || strings.Contains(plan, `installs/node@22:$PATH"`) {
+	if plan := l.seen(c, "plan"); !strings.Contains(plan, `installs/node@20:$PATH"`) || strings.Contains(plan, `installs/node@22:$PATH"`) {
 		t.Fatal(plan)
 	}
-	hosts, _ := os.ReadFile(filepath.Join(l.sbx.Dir, "boxes", c.New.Sandbox, "allowed"))
+	hosts, _ := os.ReadFile(filepath.Join(l.sbx.Dir, "boxes", l.sandboxName(), "allowed"))
 	if !strings.Contains(string(hosts), "repo.example.com:443") || !strings.Contains(string(hosts), "nodejs.org:443") {
 		t.Fatalf("%s", hosts)
 	}
@@ -350,11 +375,11 @@ func TestRefusals(t *testing.T) {
 	l.refuse("not a valid branch name", NewTask{Repos: []string{"api"}, Description: "x", Branch: "a..b"})
 	l.nothingLeft()
 
-	l.Free = func(string) (uint64, error) { return 4 << 30, nil }
+	l.Free = func(string) (uint64, error) { return 2 << 30, nil }
 	if _, err := l.NewTask(t.Context(), NewTask{Repos: []string{"api"}, Description: "x"}); err == nil || !strings.Contains(err.Error(), "disk") {
 		t.Fatal(err)
 	}
-	l.Free = func(string) (uint64, error) { return 10 << 30, nil }
+	l.Free = func(string) (uint64, error) { return 9 << 30, nil }
 	if c := l.create("x", "api"); len(c.Warnings) != 1 {
 		t.Fatal(c.Warnings)
 	}
@@ -472,8 +497,8 @@ func TestThirdTaskWaits(t *testing.T) {
 	if st, _, _ := tasks[2].Status(t.Context()); !st.Run.Queued {
 		t.Fatalf("the third task works: %+v", st)
 	}
-	if boxes, _ := l.Sbx.List(t.Context()); len(boxes) != 2 {
-		t.Fatal("a waiting task already has a sandbox", boxes)
+	if _, err := os.Stat(l.project(tasks[2], "")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a waiting task is already in the sandbox", err)
 	}
 	must(t, os.WriteFile(gate, nil, 0o600))
 	for range tasks {
@@ -528,9 +553,9 @@ func TestDoctor(t *testing.T) {
 	if got := bad(); got != "" {
 		t.Fatal(got)
 	}
-	must(t, l.box("flow-lost", "x").Create(t.Context(), l.limits(l.user), nil, os.Stderr))
+	must(t, l.box("", 0).Create(t.Context(), limits(l.user), os.Stderr))
 	l.sbx.Set("setting-ssh.agentForwardingEnabled", "true")
-	if got := bad(); !strings.Contains(got, "sbx rm flow-lost") || !strings.Contains(got, "ssh.agentForwardingEnabled is off") {
+	if got := bad(); !strings.Contains(got, "sbx rm flow") || !strings.Contains(got, "ssh.agentForwardingEnabled is off") {
 		t.Fatal(got)
 	}
 }
@@ -540,12 +565,141 @@ func TestLogin(t *testing.T) {
 	null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	must(t, err)
 	defer null.Close()
-	l.sbx.Program("claude", `[ "$1" = -p ] || : >"$FAKE_BOX/../../logged-in"; [ -e "$FAKE_BOX/../../logged-in" ]`)
+	const version = `[ "$1" != --version ] || { echo "2.1.300 (Claude Code)"; exit; }
+`
+	l.sbx.Program("claude", version+`[ "$1" = -p ] || : >"$FAKE_BOX/../../logged-in"; [ -e "$FAKE_BOX/../../logged-in" ]`)
 	must(t, l.Login(t.Context(), null, null, null))
 	l.nothingLeft()
-	l.sbx.Program("claude", `[ "$1" != -p ] || { echo "not logged in"; exit 1; }`)
+	l.sbx.Program("claude", version+`[ "$1" != -p ] || { echo "not logged in"; exit 1; }`)
 	if err := l.Login(t.Context(), null, null, null); err == nil || !strings.Contains(err.Error(), "not logged in") {
 		t.Fatal(err)
 	}
 	l.nothingLeft()
+}
+
+func TestSandboxThatFlowDidNotCreate(t *testing.T) {
+	l := newLab(t, "api")
+	must(t, l.box("", 0).Create(t.Context(), limits(l.user), os.Stderr))
+	c := l.create("Foreign", "api")
+	err := errors.Join(c.Plan(t.Context(), "Foreign"), c.Discard(t.Context()))
+	if err == nil || !strings.Contains(err.Error(), "flow does not touch it") || l.sbx.Status("flow") == "" {
+		t.Fatal(err)
+	}
+	if err := l.ResetSandbox(t.Context(), true, os.Stderr); err == nil || l.sbx.Status("flow") == "" {
+		t.Fatal(err)
+	}
+}
+
+func TestTasksShareTheSandbox(t *testing.T) {
+	l := newLab(t, "api")
+	ctx := t.Context()
+	a, b := l.plan("First", "api"), l.plan("Second", "api")
+	if a.New.Branch == b.New.Branch {
+		t.Fatal(a.New.Branch)
+	}
+	stA, _, _ := a.Status(ctx)
+	stB, _, _ := b.Status(ctx)
+	if stA.PortBase == stB.PortBase || stA.PortBase == 0 {
+		t.Fatal(stA.PortBase, stB.PortBase)
+	}
+	gate := filepath.Join(l.root, "gate")
+	l.sbx.Program("claude", `case "$*" in --version|*json-schema*) ;; *) : >"$HOME/works-$FLOW_TASK"; while [ ! -e `+gate+` ]; do sleep 0.05; done ;; esac`+fakeClaude)
+	var running sync.WaitGroup
+	t.Cleanup(func() {
+		os.WriteFile(gate, nil, 0o600)
+		running.Wait()
+	})
+	errA, errB := make(chan error, 1), make(chan error, 1)
+	running.Go(func() { errA <- a.Approve(context.WithoutCancel(ctx)) })
+	running.Go(func() { errB <- b.Approve(context.WithoutCancel(ctx)) })
+	for i := 0; ; i++ {
+		_, errOne := os.Stat(filepath.Join(l.home(a), "works-"+a.Slug))
+		_, errTwo := os.Stat(filepath.Join(l.home(b), "works-"+b.Slug))
+		if errOne == nil && errTwo == nil {
+			break
+		}
+		if i == 1000 {
+			t.Fatal("the tasks did not start together")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := l.StopSandbox(ctx); engine.ExitCode(err) != 2 || !strings.Contains(err.Error(), a.Slug) {
+		t.Fatal("the sandbox stopped under working tasks:", err)
+	}
+	must(t, a.Engine.Cancel())
+	if err := <-errA; engine.ExitCode(err) != 130 {
+		t.Fatal(err)
+	}
+	if status := l.sbx.Status("flow"); status != "running" {
+		t.Fatal("cancel of one task left the sandbox", status)
+	}
+	must(t, os.WriteFile(gate, nil, 0o600))
+	must(t, <-errB)
+	if st, _, _ := b.Status(ctx); st.Phase != state.HumanReview {
+		t.Fatalf("%+v", st)
+	}
+	if status := l.sbx.Status("flow"); status != "stopped" {
+		t.Fatal("after the last task the sandbox is", status)
+	}
+	must(t, errors.Join(a.Reset(ctx, true), a.Clean(ctx)))
+	if got := l.boxFile(b, "tasks/"+b.Slug+"/api/file"); got != "start\nchange\nfix\n" {
+		t.Fatalf("%q", got)
+	}
+}
+
+func TestSandboxReset(t *testing.T) {
+	l := newLab(t, "api", "web")
+	ctx := t.Context()
+	a, b := l.plan("First", "api"), l.plan("Second", "api", "web")
+	must(t, a.Approve(ctx))
+	dirty := filepath.Join(l.project(b, "web"), "new")
+	must(t, os.WriteFile(dirty, nil, 0o600))
+	if err := l.ResetSandbox(ctx, false, os.Stderr); engine.ExitCode(err) != 2 || !strings.Contains(err.Error(), "uncommitted changes in new") {
+		t.Fatal(err)
+	}
+	must(t, os.Remove(dirty))
+	l.user.Sandbox.Memory = "6g"
+	if s, err := l.SandboxStatus(ctx); err != nil || !s.Changed || !s.Found || len(s.Tasks) != 2 {
+		t.Fatalf("%+v %v", s, err)
+	}
+	must(t, l.ResetSandbox(ctx, false, os.Stderr))
+	if s, err := l.SandboxStatus(ctx); err != nil || s.Changed || s.State != "stopped" {
+		t.Fatalf("%+v %v", s, err)
+	}
+	if got := l.boxFile(a, "tasks/"+a.Slug+"/api/file"); got != "start\nchange\nfix\n" {
+		t.Fatalf("%q", got)
+	}
+	must(t, a.Verify(ctx))
+	must(t, b.Approve(ctx))
+
+	must(t, l.box("", 0).Delete(ctx))
+	if err := a.Verify(ctx); err == nil || !strings.Contains(err.Error(), "flow sandbox reset") {
+		t.Fatal(err)
+	}
+	c := l.create("Third", "api")
+	if err := errors.Join(c.Plan(ctx, "Third"), c.Discard(ctx)); err == nil || !strings.Contains(err.Error(), "flow sandbox reset") {
+		t.Fatal(err)
+	}
+	must(t, l.ResetSandbox(ctx, false, os.Stderr))
+	must(t, a.Verify(ctx))
+	if st, _, _ := a.Status(ctx); st.Phase != state.HumanReview {
+		t.Fatalf("%+v", st)
+	}
+}
+
+func TestRemovedRepoLosesItsHosts(t *testing.T) {
+	l := newLab(t)
+	l.repo("me", "api", `{"test_cmd":"x","allow_hosts":["one.example.com:443","both.example.com:443"]}`)
+	l.repo("me", "web", `{"test_cmd":"x","allow_hosts":["both.example.com:443"]}`)
+	ctx := t.Context()
+	c := l.plan("Hosts", "api", "web")
+	must(t, errors.Join(c.Reset(ctx, true), c.Clean(ctx)))
+	must(t, l.RemoveRepo(ctx, "api"))
+	hosts, _ := os.ReadFile(filepath.Join(l.sbx.Dir, "boxes", "flow", "allowed"))
+	if !strings.Contains(string(hosts), "-one.example.com:443") || strings.Contains(string(hosts), "-both.example.com:443") {
+		t.Fatalf("%s", hosts)
+	}
+	if left, _ := filepath.Glob(filepath.Join(l.sbx.Home("flow"), "repos", "*")); len(left) != 1 {
+		t.Fatal(left)
+	}
 }

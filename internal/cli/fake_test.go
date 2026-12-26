@@ -60,7 +60,7 @@ func (h *world) store() state.Store { return h.env.Host.Store() }
 func (h *world) engine() *engine.Engine {
 	return &engine.Engine{
 		Store: state.Store{Root: host.DataDir(h.home)}, Slug: slug, Timeouts: h.user.Timeouts, Host: h,
-		New: state.State{Branch: "feat/x", Sandbox: "flow-" + slug, Repos: []state.Repo{{
+		New: state.State{Branch: "feat/x", Repos: []state.Repo{{
 			ID: "project-1", Name: "project", Main: true, Dir: "project", BaseBranch: "main", BaseCommit: "c0", ImportedCommit: "c0",
 		}}},
 		NewConfigs: []config.Repo{{TestCmd: "make test", MaxLoops: 2, BaseBranch: "main"}},
@@ -123,15 +123,20 @@ func (b box) RunTests(_ context.Context, _ string, _ int, _ string, out io.Write
 	return 0, nil
 }
 func (b box) Shell(context.Context, []int, *os.File, *os.File, *os.File) error { return nil }
-func (b box) Stop(context.Context) error                                       { return nil }
+func (b box) End(context.Context) error                                        { return nil }
 func (b box) Remove(context.Context) error                                     { b.h.removed = true; return nil }
+
+func (h *world) Use(context.Context) (func() error, error) { return func() error { return nil }, nil }
+func (h *world) Setup(context.Context) (func(), error)     { return func() {}, nil }
 
 type agent struct{ h *world }
 
-func (a agent) State(context.Context) (string, []string, error)        { return a.h.head, nil, nil }
-func (a agent) CommitLeftovers(context.Context, string) error          { return nil }
-func (a agent) Import(context.Context, string, string) (string, error) { return a.h.head, nil }
-func (a agent) UpdateBase(context.Context, string) error               { return nil }
+func (a agent) State(context.Context, string) (engine.Work, error) {
+	return engine.Work{Head: a.h.head, OnBranch: true}, nil
+}
+func (a agent) CommitLeftovers(context.Context, string) error  { return nil }
+func (a agent) Import(context.Context, string) (string, error) { return a.h.head, nil }
+func (a agent) UpdateBase(context.Context, string) error       { return nil }
 
 type repo struct{ h *world }
 

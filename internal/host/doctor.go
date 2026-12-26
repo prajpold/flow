@@ -1,14 +1,11 @@
 package host
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/prajpold/flow/internal/auth"
@@ -31,46 +28,29 @@ func (h Host) Doctor(ctx context.Context) (list []sandbox.Result) {
 	}
 	add("disk space", err)
 	checks := h.Sbx.Checks(ctx)
-	list = append(list, checks...)
-	if checks[0].Err == nil {
-		add("Claude login", h.Sbx.ClaudeLogin(ctx))
-		add("no sandboxes without a task", h.orphans(ctx))
+	if checks[0].Err != nil {
+		return append(list, checks...)
 	}
+	info, found, err := h.known(ctx)
+	if found {
+		checks = h.box("", 0).Checks(ctx)
+	}
+	list = append(list, checks...)
+	add("Claude login", h.Sbx.ClaudeLogin(ctx))
+	if err == nil && info.Ready && !found {
+		if open, openErr := h.open(); openErr != nil {
+			err = openErr
+		} else if len(open) > 0 {
+			err = fmt.Errorf("the sandbox %s is gone, build it again with its tasks: flow sandbox reset", info.Name)
+		}
+	}
+	add("sandbox "+h.sandboxName(), err)
 	return list
 }
 
-func (h Host) orphans(ctx context.Context) error {
-	boxes, err := h.Sbx.List(ctx)
-	if err != nil {
-		return err
-	}
-	states, err := h.Store().States()
-	if err != nil {
-		return err
-	}
-	var names []string
-	for _, st := range states {
-		names = append(names, st.Sandbox)
-	}
-	var lost []string
-	for _, b := range boxes {
-		if strings.HasPrefix(b.Name, sandbox.Prefix) && !slices.Contains(names, b.Name) {
-			lost = append(lost, "sbx rm "+b.Name)
-		}
-	}
-	if len(lost) > 0 {
-		return fmt.Errorf("flow does not need them any more, check and remove: %s", strings.Join(lost, "; "))
-	}
-	return nil
-}
+const loginTimeout = 5 * time.Minute
 
-const (
-	loginBox      = sandbox.Prefix + "login"
-	loginCheckBox = sandbox.Prefix + "login-check"
-	loginTimeout  = 5 * time.Minute
-)
-
-func (h Host) Login(ctx context.Context, in, out, errOut *os.File) error {
+func (h Host) Login(ctx context.Context, in, out, errOut *os.File) (err error) {
 	user, err := h.Config()
 	if err != nil {
 		return err
@@ -82,52 +62,71 @@ func (h Host) Login(ctx context.Context, in, out, errOut *os.File) error {
 	if err := h.Sbx.Check(ctx); err != nil {
 		return fmt.Errorf("%w; for details run: flow doctor", err)
 	}
-	program, instruction := provider.LoginProgram()
-	fmt.Fprintf(errOut, "Opening Claude Code in a temporary sandbox. %s\n", instruction)
-	err = h.temporary(ctx, loginBox, errOut, func(b sandbox.Box) error {
-		return b.Terminal(ctx, b.Dir(""), in, out, errOut, program...)
-	})
-	if err != nil {
-		return err
-	}
-	fmt.Fprintln(errOut, "Checking the login in a new sandbox with one short question.")
-	return h.temporary(ctx, loginCheckBox, errOut, func(b sandbox.Box) error {
-		ctx, cancel := context.WithTimeout(ctx, loginTimeout)
-		defer cancel()
-		var answer bytes.Buffer
-		if err := b.Script(ctx, nil, &answer, loginCheck); err != nil {
-			return fmt.Errorf("Claude is not logged in, run flow login again: %w", err)
-		}
-		return nil
-	})
-}
-
-const loginCheck = `
-claude -p --no-session-persistence --tools '' "Answer with one word: ok" </dev/null >answer 2>&1 && exit 0
-tail -c 1000 answer >&2
-exit 1
-`
-
-func (h Host) temporary(ctx context.Context, name string, log io.Writer, use func(sandbox.Box) error) (err error) {
-	user, err := h.Config()
-	if err != nil {
-		return err
-	}
-	lock, err := h.Store().Lock(name)
+	lock, err := h.Store().Lock(loginTask)
 	if err != nil {
 		return err
 	}
 	defer lock.Release()
-	b := h.box(name, name)
-	if err := b.Remove(ctx); err != nil {
+	leave, err := h.Use(ctx)
+	if err != nil {
 		return err
 	}
-	if err := b.Create(ctx, h.limits(user), nil, log); err != nil {
+	defer func() { err = errors.Join(err, leave()) }()
+	if err := h.setUp(ctx, func() error { _, err := h.ensure(ctx, user, "", errOut); return err }); err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, b.Remove(context.WithoutCancel(ctx))) }()
+	b := h.box(loginTask, 0)
 	if err := b.Check(ctx); err != nil {
 		return err
 	}
-	return use(b)
+	defer func() { err = errors.Join(err, b.End(ctx)) }()
+	program, instruction := provider.LoginProgram()
+	fmt.Fprintf(errOut, "Opening Claude Code in the sandbox. %s\n", instruction)
+	if err := b.Terminal(ctx, b.HomeDir()+"/tasks", in, out, errOut, append([]string{"/usr/bin/env", "-u", "CLAUDE_CONFIG_DIR"}, program...)...); err != nil {
+		return err
+	}
+	if err := h.setUp(ctx, func() error { return h.saveLogin(ctx, b) }); err != nil {
+		return err
+	}
+	fmt.Fprintln(errOut, "Checking the login with one short question.")
+	home, err := h.Store().ClaudeHome()
+	if err != nil {
+		return err
+	}
+	if err := b.RestoreClaudeHome(ctx, home); err != nil {
+		return err
+	}
+	limited, cancel := context.WithTimeout(ctx, loginTimeout)
+	defer cancel()
+	if err := b.Script(limited, nil, io.Discard, loginCheck); err != nil {
+		return fmt.Errorf("Claude is not logged in, run flow login again: %w", err)
+	}
+	return nil
 }
+
+func (h Host) setUp(ctx context.Context, do func() error) error {
+	release, err := h.Setup(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return do()
+}
+
+func (h Host) saveLogin(ctx context.Context, b sandbox.Box) error {
+	home, err := h.Store().ClaudeHome()
+	if err != nil {
+		return err
+	}
+	if home, err = b.UpdateLogin(ctx, home); err != nil {
+		return err
+	}
+	return h.Store().SaveClaudeHome(home)
+}
+
+const loginCheck = `
+cd "$TMPDIR" || exit 1
+claude -p --no-session-persistence --strict-mcp-config --tools '' "Answer with one word: ok" </dev/null >answer 2>&1 && exit 0
+tail -c 1000 answer >&2
+exit 1
+`

@@ -59,6 +59,10 @@ func (s Store) Lock(name string) (*Lock, error) {
 }
 
 func WaitLock(ctx context.Context, path string) (*Lock, error) {
+	return waitLock(ctx, path, syscall.LOCK_EX)
+}
+
+func waitLock(ctx context.Context, path string, how int) (*Lock, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
@@ -67,7 +71,7 @@ func WaitLock(ctx context.Context, path string) (*Lock, error) {
 		return nil, err
 	}
 	for {
-		err := flock(f, syscall.LOCK_EX|syscall.LOCK_NB)
+		err := flock(f, how|syscall.LOCK_NB)
 		if err == nil {
 			return &Lock{f: f}, nil
 		}

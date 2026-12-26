@@ -176,13 +176,13 @@ func TestNewTask(t *testing.T) {
 	u.keys("o")
 	u.shows("New task", "◆ aml-service", "○ aml-panel")
 	u.send(tea.PasteMsg{Content: "Fix it \x1b[31mnow\x1b[0m\r\nsecond line"})
-	u.shows("Fix it now", "second line", "New sandbox with me/aml-service", "2 more on GitHub")
+	u.shows("Fix it now", "second line", "New task in me/aml-service", "2 more on GitHub")
 	u.keys("esc")
 	u.shows("Waiting for you")
 	u.keys("o")
 	u.shows("Fix it now")
 	u.keys("tab", "right", "space", "left", "space")
-	u.shows("○ aml-service", "◆ aml-panel", "New sandbox with me/aml-panel")
+	u.shows("○ aml-service", "◆ aml-panel", "New task in me/aml-panel")
 	u.keys("space")
 	u.shows("● aml-service", "◆ aml-panel")
 	u.b.err = errBusy
@@ -253,9 +253,9 @@ func TestSetupAndReset(t *testing.T) {
 	u.open("fresh")
 	u.shows("setup", "○ code")
 	u.open("dropped")
-	u.shows("Only its sandbox is left", "flow clean --task dropped")
+	u.shows("Only its files in the sandbox", "flow clean --task dropped")
 	u.keys("l")
-	u.shows("Only its sandbox is left")
+	u.shows("Only its files in the sandbox")
 }
 
 func TestNewTaskNeedsRepository(t *testing.T) {

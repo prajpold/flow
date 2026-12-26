@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -32,8 +33,11 @@ type Claude struct {
 	Auth      auth.Provider
 	ExtraArgs []string
 	Repos     []Repo
+	Port      int
 	Home      func() ([]byte, error)
 }
+
+func (c *Claude) context() place { return place{c.Repos, c.Port} }
 
 const settingsScript = `
 cd "$1" || exit 1
@@ -86,7 +90,7 @@ func (b *bounded) Write(p []byte) (int, error) {
 
 var commonArgs = []string{
 	"-p", "--output-format", "stream-json", "--verbose",
-	"--no-session-persistence", "--permission-prompts", "none",
+	"--no-session-persistence", "--permission-prompts", "none", "--strict-mcp-config",
 }
 
 const (
@@ -108,7 +112,7 @@ const (
 )
 
 func (c *Claude) Plan(ctx context.Context, req engine.PlanRequest) (string, error) {
-	out, err := c.run(ctx, req.Call, planPrompt(req, c.Repos), "--permission-mode", "plan", "--tools", workTools, "--json-schema", planSchema)
+	out, err := c.run(ctx, req.Call, planPrompt(req, c.context()), workTools+",StructuredOutput", "--permission-mode", "plan", "--tools", workTools, "--json-schema", planSchema)
 	if err != nil {
 		return "", err
 	}
@@ -122,17 +126,17 @@ func (c *Claude) Plan(ctx context.Context, req engine.PlanRequest) (string, erro
 }
 
 func (c *Claude) Implement(ctx context.Context, req engine.ImplementRequest) error {
-	_, err := c.run(ctx, req.Call, implementPrompt(req, c.Repos), "--dangerously-skip-permissions", "--tools", workTools)
+	_, err := c.run(ctx, req.Call, implementPrompt(req, c.context()), workTools, "--dangerously-skip-permissions", "--tools", workTools)
 	return err
 }
 
 func (c *Claude) Fix(ctx context.Context, req engine.FixRequest) error {
-	_, err := c.run(ctx, req.Call, fixPrompt(req, c.Repos), "--dangerously-skip-permissions", "--tools", workTools)
+	_, err := c.run(ctx, req.Call, fixPrompt(req, c.context()), workTools, "--dangerously-skip-permissions", "--tools", workTools)
 	return err
 }
 
 func (c *Claude) Review(ctx context.Context, req engine.ReviewRequest) (engine.Review, error) {
-	out, err := c.run(ctx, req.Call, reviewPrompt(req, c.Repos),
+	out, err := c.run(ctx, req.Call, reviewPrompt(req, c.context()), reviewTools+",StructuredOutput",
 		"--permission-mode", "dontAsk", "--tools", reviewTools, "--allowedTools", reviewTools,
 		"--json-schema", reviewSchema)
 	if err != nil {
@@ -163,7 +167,7 @@ shift
 exec claude "$@"
 `
 
-func (c *Claude) run(ctx context.Context, call engine.Call, prompt string, args ...string) (json.RawMessage, error) {
+func (c *Claude) run(ctx context.Context, call engine.Call, prompt, tools string, args ...string) (json.RawMessage, error) {
 	home, err := c.Home()
 	if err != nil {
 		return nil, err
@@ -184,9 +188,11 @@ func (c *Claude) run(ctx context.Context, call engine.Call, prompt string, args 
 	defer abort(nil)
 	events := &stream{
 		log: call.Log,
-		checkSource: func(source string) {
-			if err := c.Auth.CheckAPIKeySource(source); err != nil {
+		check: func(e event) {
+			if err := c.Auth.CheckAPIKeySource(e.APIKeySource); err != nil {
 				abort(authFailure(err))
+			} else if err := checkTools(e, strings.Split(tools, ",")); err != nil {
+				abort(&engine.ClaudeFailure{Reason: state.EnvError, Message: err.Error()})
 			}
 		},
 	}
@@ -208,6 +214,21 @@ func (c *Claude) run(ctx context.Context, call engine.Call, prompt string, args 
 		return nil, err
 	}
 	return events.result(code, stderr.String())
+}
+
+func checkTools(e event, allowed []string) error {
+	if e.Tools == nil || e.Servers == nil {
+		return errors.New("Claude did not list its tools, so flow cannot tell what the agent could do")
+	}
+	for _, name := range *e.Tools {
+		if !slices.Contains(allowed, name) {
+			return fmt.Errorf("Claude started with the tool %.80q, which flow does not allow", name)
+		}
+	}
+	for _, server := range *e.Servers {
+		return fmt.Errorf("Claude started with the MCP server %.80q, which flow does not allow", server.Name)
+	}
+	return nil
 }
 
 func authFailure(err error) *engine.ClaudeFailure {

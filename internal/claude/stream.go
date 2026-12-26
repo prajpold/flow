@@ -19,9 +19,11 @@ type event struct {
 	Type    string `json:"type"`
 	Subtype string `json:"subtype"`
 
-	APIKeySource string `json:"apiKeySource"`
-	Version      string `json:"claude_code_version"`
-	Model        string `json:"model"`
+	APIKeySource string                   `json:"apiKeySource"`
+	Version      string                   `json:"claude_code_version"`
+	Model        string                   `json:"model"`
+	Tools        *[]string                `json:"tools"`
+	Servers      *[]struct{ Name string } `json:"mcp_servers"`
 
 	Error   json.RawMessage `json:"error"`
 	Attempt int             `json:"attempt"`
@@ -52,9 +54,9 @@ type block struct {
 }
 
 type stream struct {
-	log         io.Writer
-	checkSource func(string)
-	logErr      error
+	log    io.Writer
+	check  func(event)
+	logErr error
 
 	line    []byte
 	tooLong bool
@@ -114,7 +116,7 @@ func (s *stream) handle(line []byte) {
 		case "init":
 			s.init = true
 			s.printf("[Claude Code %s, model %s, apiKeySource %s]", e.Version, e.Model, e.APIKeySource)
-			s.checkSource(e.APIKeySource)
+			s.check(e)
 		case "api_retry":
 			s.category = text(e.Error)
 			s.printf("[API error: %s, retry %d]", s.category, e.Attempt)

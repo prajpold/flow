@@ -21,10 +21,12 @@ func (e *Engine) PlanPath(ctx context.Context) (path string, err error) {
 
 func (e *Engine) Shell(ctx context.Context, ports []int, in, out, errOut *os.File) error {
 	return e.withTask(ctx, state.ActShell, func(ctx context.Context, s *session) error {
+		if err := s.wake(ctx); err != nil {
+			return err
+		}
 		if err := s.Sandbox.Check(ctx); err != nil {
 			return err
 		}
-		s.awake = true
 		return s.Sandbox.Shell(ctx, ports, in, out, errOut)
 	})
 }

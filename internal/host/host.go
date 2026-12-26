@@ -27,6 +27,7 @@ type Host struct {
 	Home    string
 	Config  func() (config.User, error)
 	Sbx     sandbox.CLI
+	Sandbox string
 	GitHub  repos.GitHub
 	Helper  string
 	BoxHome func(name string) string
@@ -51,18 +52,6 @@ func (h Host) free() (uint64, error) {
 	return uint64(s.Bavail) * uint64(s.Bsize), err
 }
 
-func (h Host) box(name, task string) sandbox.Box {
-	b := sandbox.Box{CLI: h.Sbx, Name: name, Task: task}
-	if h.BoxHome != nil {
-		b.Home = h.BoxHome(name)
-	}
-	return b
-}
-
-func (Host) limits(u config.User) sandbox.Limits {
-	return sandbox.Limits{Memory: u.Sandbox.Memory, CPUs: u.Sandbox.CPUs, Timeout: time.Duration(u.Timeouts.Setup)}
-}
-
 func (h Host) Task(slug string) (*engine.Engine, error) {
 	user, err := h.Config()
 	if err != nil {
@@ -85,22 +74,15 @@ type tasks struct {
 }
 
 func (h tasks) Tools(st state.State) *engine.Tools {
-	task := h.Store().Task(st.Slug)
-	b := &box{Box: h.box(st.Sandbox, st.Slug), host: h, st: st, task: task}
-	b.env, b.envErr = readEnv(task)
+	b := h.task(st)
 	agent := &claude.Claude{
-		Box: b.With(b.env.Claude...), Auth: h.provider, ExtraArgs: h.user.ClaudeExtraArgs,
-		Home: func() ([]byte, error) {
-			data, err := task.Read(state.ClaudeHomeFile)
-			return []byte(data), err
-		},
+		Box: b.With(b.env.Claude...), Auth: h.provider, ExtraArgs: h.user.ClaudeExtraArgs, Port: st.PortBase,
+		Home: h.Store().ClaudeHome,
 	}
 	t := &engine.Tools{Sandbox: b, Claude: agent}
 	for i, r := range st.Repos {
-		git := gitx.Bare(h.Store().RepoGit(r.ID), gitx.Remote{URL: r.URL, Helper: h.Helper})
-		clone := sandbox.Clone{Box: b.Box, Dir: b.Dir(r.Dir), Git: git, Tmp: filepath.Join(task.Dir, "tmp")}
-		b.clones = append(b.clones, clone)
-		t.Repos = append(t.Repos, engine.RepoTools{Git: git, Agent: clone})
+		clone := b.clones[i]
+		t.Repos = append(t.Repos, engine.RepoTools{Git: clone.Git.(gitx.Repo), Agent: clone})
 		repo := claude.Repo{Name: r.Name, Dir: clone.Dir}
 		if i < len(b.env.Repos) {
 			repo.Tools = b.env.Repos[i].Hint
@@ -108,6 +90,19 @@ func (h tasks) Tools(st state.State) *engine.Tools {
 		agent.Repos = append(agent.Repos, repo)
 	}
 	return t
+}
+
+func (h tasks) task(st state.State) *box {
+	task := h.Store().Task(st.Slug)
+	b := &box{Box: h.box(st.Slug, st.PortBase), host: h, st: st, task: task}
+	b.env, b.envErr = readEnv(task)
+	for _, r := range st.Repos {
+		git := gitx.Bare(h.Store().RepoGit(r.ID), gitx.Remote{URL: r.URL, Helper: h.Helper})
+		b.clones = append(b.clones, sandbox.Clone{
+			Box: b.Box, Dir: b.Dir(r.Dir), Repo: b.Box.Repo(r.ID), Branch: st.Branch, Git: git, Tmp: filepath.Join(task.Dir, "tmp"),
+		})
+	}
+	return b
 }
 
 type toolEnv struct {

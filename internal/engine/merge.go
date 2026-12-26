@@ -156,10 +156,18 @@ func refusedPush(base string, err error) error {
 }
 
 func (s *session) conflict(ctx context.Context, bases map[int]string) error {
+	release, err := s.Host.Setup(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
 	var steps []string
 	for _, i := range slices.Sorted(maps.Keys(bases)) {
 		c, cancel := context.WithTimeout(ctx, shortTimeout)
-		err := s.agent(i).UpdateBase(c, bases[i])
+		agent, err := s.agent(c, i)
+		if err == nil {
+			err = agent.UpdateBase(c, bases[i])
+		}
 		cancel()
 		if err != nil {
 			return s.named(i, fmt.Errorf("%w; the new %s could not be sent to the sandbox: %v", ErrMergeConflict, bases[i], err))

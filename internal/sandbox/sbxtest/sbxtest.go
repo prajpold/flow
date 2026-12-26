@@ -26,7 +26,7 @@ type Fake struct {
 
 func Main(m *testing.M) {
 	dir, program := os.Getenv(variable), filepath.Base(os.Args[0])
-	if !filepath.IsAbs(dir) && (program == "sbx" || program == "setsid") {
+	if !filepath.IsAbs(dir) && (program == "sbx" || program == "setsid" || program == "sudo") {
 		os.Exit(125)
 	}
 	switch program {
@@ -34,6 +34,8 @@ func Main(m *testing.M) {
 		os.Exit(sbx(dir, os.Args[1:]))
 	case "setsid":
 		os.Exit(setsid(os.Args[1:]))
+	case "sudo":
+		os.Exit(sudo(dir, os.Args[1:]))
 	}
 	os.Exit(m.Run())
 }
@@ -49,7 +51,7 @@ func New(t testing.TB) *Fake {
 		t.Fatal(err)
 	}
 	f := &Fake{t: t, Dir: dir}
-	for _, name := range []string{"sbx", "bin/setsid"} {
+	for _, name := range []string{"sbx", "bin/setsid", "bin/sudo"} {
 		os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o700)
 		if err := os.Symlink(self, filepath.Join(dir, name)); err != nil {
 			t.Fatal(err)
@@ -61,11 +63,13 @@ func New(t testing.TB) *Fake {
 	f.Set("probe", `{"action":"net:connect:tcp","allowed":false,"context":"global","deny_kind":"implicit","governance":{"active":false},"reason":"No matching allow rule (default deny)","type":"network"}`)
 	f.Set("secret-anthropic", `{"secrets":[{"scope":"global","type":"service","name":"anthropic","secret":"(oauth configured)"}]}`)
 	f.Program("claude", `[ "$1" = --version ] && echo "2.1.300 (Claude Code)"`)
+	f.Program("docker", `echo "$FLOW_TASK $*" >>"$FAKE_BOX/docker"`)
+	f.Program("df", `echo "Filesystem 1024-blocks Used Available Capacity Mounted"; echo "overlay 30787492 3284 $(cat "$FAKE_BOX/../../free" 2>/dev/null || echo 29194960) 1% /"`)
 	t.Setenv(variable, dir)
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	t.Cleanup(func() {
 		for _, name := range names(dir) {
-			end(dir, name)
+			end(dir, name, "")
 		}
 	})
 	return f
@@ -76,7 +80,7 @@ func (f *Fake) CLI() sandbox.CLI { return sandbox.CLI{Program: filepath.Join(f.D
 func (f *Fake) Home(name string) string { return filepath.Join(f.Dir, "boxes", name, "home") }
 
 func (f *Fake) Box(name string) sandbox.Box {
-	return sandbox.Box{CLI: f.CLI(), Name: name, Task: "task", Home: f.Home(name)}
+	return sandbox.Box{CLI: f.CLI(), Name: name, Task: "task-a1b2c3", Port: 20100, Home: f.Home(name)}
 }
 
 func (f *Fake) Set(name, content string) {
@@ -114,9 +118,12 @@ func names(dir string) []string {
 	return out
 }
 
-func end(dir, name string) {
+func end(dir, name, task string) {
 	pids, _ := os.ReadDir(filepath.Join(dir, "boxes", name, "pids"))
 	for _, p := range pids {
+		if task != "" && read(dir, "boxes", name, "pids", p.Name()) != task {
+			continue
+		}
 		if pid, err := strconv.Atoi(p.Name()); err == nil && pid > 1 {
 			_ = syscall.Kill(-pid, syscall.SIGKILL)
 		}
@@ -167,10 +174,21 @@ func sbx(dir string, args []string) int {
 		case "ls":
 			fmt.Println(read(dir, "policy"))
 		case "check":
-			fmt.Println(read(dir, "probe"))
-			if !strings.Contains(read(dir, "probe"), `"allowed":true`) {
+			answer := read(dir, "probe")
+			if text := read(dir, "probe-"+args[len(args)-1]); text != "" {
+				answer = text
+			}
+			fmt.Println(answer)
+			if !strings.Contains(answer, `"allowed":true`) {
 				return 1
 			}
+		case "rm":
+			if !slices.Contains(args, "--force") {
+				return fail("prompts are disabled by --no-input")
+			}
+			f, _ := os.OpenFile(filepath.Join(box(value("--sandbox")), "allowed"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+			fmt.Fprintln(f, "-"+value("--resource"))
+			f.Close()
 		case "allow":
 			name := value("--sandbox")
 			if !exists(name) {
@@ -215,14 +233,14 @@ func sbx(dir string, args []string) int {
 		if !exists(args[1]) {
 			return fail("no such sandbox: %s", args[1])
 		}
-		end(dir, args[1])
+		end(dir, args[1], "")
 		status(args[1], "stopped")
 	case "rm":
 		name := args[len(args)-1]
 		if !slices.Contains(args, "--force") || !exists(name) {
 			return fail("cannot remove %s", name)
 		}
-		end(dir, name)
+		end(dir, name, "")
 		os.RemoveAll(box(name))
 	case "port":
 		switch args[1] {
@@ -256,6 +274,7 @@ func execute(dir string, args []string, exists func(string) bool, status func(na
 	}
 	cmd := exec.Command(program, argv[1:]...)
 	cmd.Env = []string{
+		"COPYFILE_DISABLE=1",
 		"HOME=" + filepath.Join(box, "home"), "PATH=" + filepath.Join(dir, "bin") + ":" + os.Getenv("PATH"),
 		"GIT_CONFIG_NOSYSTEM=1", "GH_TOKEN=gho_sbxproxymanaged", "FAKE_BOX=" + box, "TMPDIR=" + os.TempDir(), variable + "=" + dir, "GORACE=atexit_sleep_ms=0",
 	}
@@ -276,6 +295,39 @@ func isFile(path string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
+func register(box string, pid int, task string) string {
+	path := filepath.Join(box, "pids", strconv.Itoa(pid))
+	if f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600); err == nil {
+		f.WriteString(task)
+		f.Close()
+	}
+	return path
+}
+
+func sudo(dir string, args []string) int {
+	args = args[1:]
+	i := slices.Index(args, "flow-cgroup")
+	if i < 0 {
+		cmd := exec.Command(args[0], args[1:]...)
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		if cmd.Run() != nil {
+			return 1
+		}
+		return 0
+	}
+	box, verb, task := os.Getenv("FAKE_BOX"), args[i+1], args[i+2]
+	if _, err := os.Stat(filepath.Join(dir, "fail-"+verb)); err == nil {
+		return 1
+	}
+	switch verb {
+	case "join":
+		os.WriteFile(filepath.Join(box, "pids", args[i+3]), []byte(task), 0o600)
+	case "end":
+		end(dir, filepath.Base(box), task)
+	}
+	return 0
+}
+
 func setsid(args []string) int {
 	waiting := args[0] == "-w"
 	if waiting {
@@ -288,7 +340,7 @@ func setsid(args []string) int {
 		if err := cmd.Start(); err != nil {
 			return 127
 		}
-		os.WriteFile(filepath.Join(os.Getenv("FAKE_BOX"), "pids", strconv.Itoa(cmd.Process.Pid)), nil, 0o600)
+		register(os.Getenv("FAKE_BOX"), cmd.Process.Pid, os.Getenv("FLOW_TASK"))
 		return 0
 	}
 	return wait(cmd)
@@ -309,8 +361,11 @@ func wait(cmd *exec.Cmd) int {
 			box = value
 		}
 	}
-	pid := filepath.Join(box, "pids", strconv.Itoa(cmd.Process.Pid))
-	os.WriteFile(pid, nil, 0o600)
+	task := ""
+	if cmd.Env == nil {
+		task = os.Getenv("FLOW_TASK")
+	}
+	pid := register(box, cmd.Process.Pid, task)
 	err := cmd.Wait()
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) {

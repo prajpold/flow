@@ -149,7 +149,7 @@ func TestAllowedAfterLimit(t *testing.T) {
 	if !done.Allows(ActClean) || !done.Allows(ActMerge) || done.Merged() {
 		t.Fatal(done.Allowed())
 	}
-	if (State{Phase: Idle}).Allowed() != nil || !(State{Phase: Idle, Sandbox: "x"}).Allows(ActClean) {
+	if (State{Phase: Idle}).Allowed() != nil || !(State{Phase: Idle, PortBase: 20000}).Allows(ActClean) {
 		t.Fatal("wrong actions without a task")
 	}
 }

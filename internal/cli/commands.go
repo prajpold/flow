@@ -40,7 +40,7 @@ func (a *app) addCommands(root *cobra.Command) {
 		func(ctx context.Context, _ []string) error { return a.reset(ctx, forceReset) })
 	reset.Flags().BoolVar(&forceReset, "force", false, "drops agent work that did not leave the sandbox")
 
-	plan := command(`plan "<description>" [--repo <name>]... [--branch <name>]`, "starts a task in its own sandbox: the agent prepares a plan", 1, 1,
+	plan := command(`plan "<description>" [--repo <name>]... [--branch <name>]`, "starts a task on its own branch: the agent prepares a plan", 1, 1,
 		func(ctx context.Context, args []string) error {
 			n.Description = args[0]
 			return a.plan(ctx, n)
@@ -57,9 +57,10 @@ func (a *app) addCommands(root *cobra.Command) {
 
 	root.AddCommand(
 		login,
-		command("doctor", "checks the setup and the isolation of the sandboxes", 0, 0, a.doctor),
+		command("doctor", "checks the setup and the isolation of the sandbox", 0, 0, a.doctor),
 		a.repoCommand(),
 		a.filesCommand(),
+		a.sandboxCommand(),
 		plan,
 		command("edit-plan", "opens the plan in an editor", 0, 0, a.editPlan),
 		command(`replan ["<notes>"]`, "sends the plan back with your notes", 0, 1,
@@ -90,7 +91,7 @@ func (a *app) addCommands(root *cobra.Command) {
 		command("cancel", "interrupts running work, also from another terminal", 0, 0, a.cancel),
 		command("reset-loops", "gives the task a new fix limit", 0, 0, a.resetLoops),
 		reset,
-		command("clean", "removes the sandbox of a merged, pushed or reset task", 0, 0, a.clean),
+		command("clean", "removes a merged, pushed or reset task from the sandbox", 0, 0, a.clean),
 		status,
 		command("tui", "opens the full-screen interface", 0, 0, a.tui),
 	)
@@ -135,7 +136,7 @@ func (a *app) clean(ctx context.Context, _ []string) error {
 	if err := e.Clean(ctx); err != nil {
 		return err
 	}
-	fmt.Fprintf(a.out, "The sandbox is removed. Branch %s in flow and the task archive stay.\n", st.Branch)
+	fmt.Fprintf(a.out, "The task is removed from the sandbox. Branch %s in flow and the task archive stay.\n", st.Branch)
 	return nil
 }
 
@@ -313,7 +314,7 @@ func (a *app) merge(ctx context.Context, _ []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintln(a.out, "Remove the sandbox with: flow clean")
+	fmt.Fprintln(a.out, "Remove the task from the sandbox with: flow clean")
 	return nil
 }
 
@@ -406,7 +407,7 @@ func (a *app) reset(ctx context.Context, force bool) error {
 	if err := e.Reset(ctx, force); err != nil {
 		return err
 	}
-	fmt.Fprintln(a.out, "Task archived. The code on the branch did not change. Remove the sandbox with: flow clean")
+	fmt.Fprintln(a.out, "Task archived. The code on the branch did not change. Remove the task from the sandbox with: flow clean")
 	return nil
 }
 

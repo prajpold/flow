@@ -174,7 +174,7 @@ func task(slug, name string, phase state.Phase, change func(*Item)) Item {
 		Slug: slug, Branch: "feat/" + slug, Phase: phase, MaxLoops: 3, UpdatedAt: clock.Add(-3 * time.Minute),
 		Repos: []state.Repo{{ID: "service", Name: "aml-service", Main: true, BaseBranch: "master",
 			BaseCommit: "base", Dir: "aml-service"}},
-		Sandbox: "flow-" + slug,
+		PortBase: 20000,
 	}}
 	if change != nil {
 		change(&it)

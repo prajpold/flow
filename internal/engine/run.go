@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/prajpold/flow/internal/config"
@@ -47,7 +48,7 @@ func (s *session) slot(ctx context.Context) (release func(), err error) {
 	if s.Slots < 1 {
 		return func() {}, nil
 	}
-	slot, err := s.Store.Slot(ctx, s.Slots, func() error {
+	release, err = s.Store.Slot(ctx, s.Slots, s.fixedPorts(), func() error {
 		return s.update(func(st *state.State) { st.Run.Queued = true })
 	})
 	if err != nil {
@@ -55,11 +56,20 @@ func (s *session) slot(ctx context.Context) (release func(), err error) {
 	}
 	if s.st.Run.Queued {
 		if err := s.update(func(st *state.State) { st.Run.Queued = false }); err != nil {
-			slot.Release()
+			release()
 			return nil, err
 		}
 	}
-	return slot.Release, nil
+	return release, nil
+}
+
+func (s *session) fixedPorts() []int {
+	var out []int
+	for _, c := range s.cfg {
+		out = append(out, c.FixedPorts...)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 func (s *session) loop(ctx context.Context) error {
@@ -91,8 +101,8 @@ func (s *session) rest(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shortTimeout)
 	defer cancel()
-	if err := s.Sandbox.Stop(ctx); err != nil {
-		return fmt.Errorf("could not stop the sandbox %s: %w", s.st.Sandbox, err)
+	if err := s.Sandbox.End(ctx); err != nil {
+		return fmt.Errorf("could not end the processes of the task: %w", err)
 	}
 	s.awake = false
 	return nil
@@ -120,13 +130,15 @@ func (s *session) ready(ctx context.Context, needsClaude bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if err := s.wake(ctx); err != nil {
+		return err
+	}
 	if err := s.Sandbox.Check(ctx); err != nil {
 		return envErr(ctx, err)
 	}
 	if !needsClaude {
 		return nil
 	}
-	s.awake = true
 	err := s.Claude.Preflight(ctx)
 	switch {
 	case err == nil:
@@ -158,7 +170,9 @@ func (s *session) exec(ctx context.Context, limit config.Duration, fn func(ctx c
 	if err != nil {
 		return err
 	}
-	s.awake = true
+	if err := s.wake(ctx); err != nil {
+		return err
+	}
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(limit))
 	defer cancel()
 	err = fn(runCtx, runID)
@@ -187,9 +201,8 @@ func claudeErr(err error, limit config.Duration) error {
 	return stop(state.ClaudeError, "%v", err)
 }
 
-func (s *session) agent(i int) AgentRepo {
-	s.awake = true
-	return s.Repos[i].Agent
+func (s *session) agent(ctx context.Context, i int) (AgentRepo, error) {
+	return s.Repos[i].Agent, s.wake(ctx)
 }
 
 func (s *session) settle(ctx context.Context) error {
@@ -225,7 +238,11 @@ func (s *session) importCommits(ctx context.Context) error {
 func (s *session) importRepo(ctx context.Context, i int, r state.Repo) error {
 	c, cancel := context.WithTimeout(ctx, shortTimeout)
 	defer cancel()
-	head, err := s.agent(i).Import(c, s.st.Branch, r.ImportedCommit)
+	agent, err := s.agent(ctx, i)
+	if err != nil {
+		return err
+	}
+	head, err := agent.Import(c, r.ImportedCommit)
 	if errors.Is(err, ErrSandbox) {
 		return err
 	}
@@ -245,7 +262,11 @@ func (s *session) commitAndImport(ctx context.Context, message string) error {
 	err := s.each(func(i int, _ state.Repo, _ Repo) error {
 		c, cancel := context.WithTimeout(ctx, shortTimeout)
 		defer cancel()
-		if err := s.agent(i).CommitLeftovers(c, message); err != nil {
+		agent, err := s.agent(ctx, i)
+		if err != nil {
+			return err
+		}
+		if err := agent.CommitLeftovers(c, message); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -268,6 +289,9 @@ func (s *session) expectCommits() error {
 }
 
 func (s *session) agentWork(ctx context.Context, name string, limit config.Duration, fn func(context.Context, Call) error) error {
+	if err := s.sameBranch(ctx); err != nil {
+		return err
+	}
 	if err := s.expectCommits(); err != nil {
 		return err
 	}

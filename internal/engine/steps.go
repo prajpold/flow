@@ -129,20 +129,61 @@ func (m *modified) Error() string { return m.message }
 func (s *session) trees(ctx context.Context) ([]string, error) {
 	out := make([]string, len(s.st.Repos))
 	err := s.each(func(i int, r state.Repo, git Repo) error {
-		head, changes, err := s.agent(i).State(ctx)
+		w, err := s.work(ctx, i, r)
 		if err != nil {
-			return envErr(ctx, err)
+			return err
 		}
-		if len(changes) > 0 {
-			return &modified{"uncommitted changes in the sandbox: " + listed(changes)}
+		if len(w.Changes) > 0 {
+			return &modified{"uncommitted changes in the sandbox: " + listed(w.Changes)}
 		}
-		if head != r.ImportedCommit {
-			return &modified{"commits in the sandbox that flow did not import"}
+		if err := s.foreign(w, r); err != nil {
+			return err
 		}
-		out[i], err = git.CommitTree(ctx, head)
+		out[i], err = git.CommitTree(ctx, w.Head)
 		return err
 	})
 	return out, err
+}
+
+func (s *session) work(ctx context.Context, i int, r state.Repo) (w Work, err error) {
+	agent, err := s.agent(ctx, i)
+	if err != nil {
+		return w, err
+	}
+	w, err = agent.State(ctx, r.ImportedCommit)
+	return w, envErr(ctx, err)
+}
+
+func (s *session) foreign(w Work, r state.Repo) error {
+	switch {
+	case w.Head == "":
+		return &modified{"branch " + s.st.Branch + " is gone from the sandbox"}
+	case w.Head != r.ImportedCommit && len(w.Commits) == 0:
+		return &modified{"branch " + s.st.Branch + " was moved back in the sandbox"}
+	case w.Head != r.ImportedCommit:
+		return &modified{"commits in the sandbox that flow did not import: " + listed(w.Commits)}
+	case !w.OnBranch:
+		return &modified{"the project in the sandbox is not on branch " + s.st.Branch}
+	}
+	return nil
+}
+
+func (s *session) sameBranch(ctx context.Context) error {
+	err := s.each(func(i int, r state.Repo, _ Repo) error {
+		if r.ImportPending {
+			return nil
+		}
+		w, err := s.work(ctx, i, r)
+		if err != nil {
+			return err
+		}
+		return s.foreign(w, r)
+	})
+	var m *modified
+	if errors.As(err, &m) {
+		return stop(state.WorkspaceModified, "%v; look at them with flow shell, flow resume accepts new commits", err)
+	}
+	return err
 }
 
 func listed(files []string) string {

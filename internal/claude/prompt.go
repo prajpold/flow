@@ -6,7 +6,13 @@ import (
 	"strings"
 
 	"github.com/prajpold/flow/internal/engine"
+	"github.com/prajpold/flow/internal/state"
 )
+
+type place struct {
+	repos []Repo
+	port  int
+}
 
 type prompt struct {
 	b   strings.Builder
@@ -36,7 +42,8 @@ const commitRules = `Git rules:
 - Commit on the current branch, each logical step of the plan separately, with a message saying what changes and why.
 - Write commit messages in English.
 - Do not change commits that are already on the branch: no amend, rebase or reset.
-- Do not create or switch to other branches.
+- Do not create or switch to other branches, and do not touch the branches of other tasks.
+- Do not use git stash and do not change the Git configuration or hooks: other tasks share them.
 - Leave no uncommitted changes at the end.`
 
 const commitRulesMany = `
@@ -62,6 +69,12 @@ func (p *prompt) repos(list []Repo, note string) {
 	p.text(b.String())
 }
 
+func (p *prompt) shared(at place) {
+	last := at.port + state.PortsPerTask - 1
+	p.text(fmt.Sprintf("Other tasks run in this sandbox at the same time. When a program needs a port, use only %d to %d; FLOW_PORT holds the first one. "+
+		"Stop the servers and containers you start. Other repositories are in /home/agent/repos as bare Git repositories: you may read them, but change only the project of this task.", at.port, last))
+}
+
 func (p *prompt) hint(text string) {
 	if strings.TrimSpace(text) != "" {
 		p.text("The previous attempt stopped and the human left a hint. Follow it.")
@@ -78,7 +91,7 @@ func rules(list []Repo) string {
 
 const partialNote = `Note: the previous attempt at this step was interrupted. Part of the work may already be in the code and in commits. First check git log, git status and the code, then finish what is missing instead of starting over.`
 
-func planPrompt(req engine.PlanRequest, list []Repo) string {
+func planPrompt(req engine.PlanRequest, at place) string {
 	p := newPrompt(`Prepare a plan for carrying out the task in this project. Do not change anything.
 
 First read the code the task concerns and the project rules. A human will read and approve the plan, and then another agent that does not know this conversation will carry it out. Include: the goal, the steps in order with the files to change, tests to add or change, risks, and questions the human should answer before the start. Be brief and specific.
@@ -86,10 +99,11 @@ First read the code the task concerns and the project rules. A human will read a
 Always write the plan in English, even when the task description is in another language.
 
 Return the whole plan as Markdown in the plan_markdown field.`)
-	p.repos(list, "Read the rules and code of each repository the task concerns. For every step of the plan, say which repository it changes.")
+	p.repos(at.repos, "Read the rules and code of each repository the task concerns. For every step of the plan, say which repository it changes.")
 	if strings.TrimSpace(req.Notes) != "" {
 		p.text("The human sent the previous plan back with notes. Write the whole plan again and carry out every note. Line numbers in the notes refer to the previous plan.")
 	}
+	p.shared(at)
 	p.hint(req.Hint)
 	p.data("task", req.Task)
 	if strings.TrimSpace(req.Notes) != "" {
@@ -99,10 +113,11 @@ Return the whole plan as Markdown in the plan_markdown field.`)
 	return p.String()
 }
 
-func implementPrompt(req engine.ImplementRequest, list []Repo) string {
+func implementPrompt(req engine.ImplementRequest, at place) string {
 	p := newPrompt(`Carry out the approved plan in this project. Stay within its scope. Add or change the tests the plan calls for and check that they pass. Do not weaken existing tests to make them pass.`)
-	p.repos(list, "The plan says which repository each step concerns.")
-	p.text(rules(list))
+	p.repos(at.repos, "The plan says which repository each step concerns.")
+	p.text(rules(at.repos))
+	p.shared(at)
 	if req.Partial {
 		p.text(partialNote)
 	}
@@ -111,7 +126,7 @@ func implementPrompt(req engine.ImplementRequest, list []Repo) string {
 	return p.String()
 }
 
-func reviewPrompt(req engine.ReviewRequest, list []Repo) string {
+func reviewPrompt(req engine.ReviewRequest, at place) string {
 	p := newPrompt(`Review the changes that another agent made according to the plan. You only have tools for reading.
 
 Check that the changes carry out the plan and have no bugs, security holes or unnecessary side effects. Read the files around the changes too, not only the diff. Check that the tests were not weakened: removed, skipped, given looser assertions or fitted to wrong behaviour.
@@ -121,7 +136,7 @@ Severity of a finding:
 - "minor": everything else.
 
 The verdict is FAIL when there is at least one "blocking" finding, otherwise PASS. In the repo field give the repository name, or an empty text when there is only one. In the file field give the path from the project directory, and in line the line number or null. Always write the summary and findings in English, even when the plan or the task is in another language.`)
-	p.repos(list, "Paths in the diff and in the file field start with the repository name: <repository>/<file>. Also check that the changes in the repositories fit together.")
+	p.repos(at.repos, "Paths in the diff and in the file field start with the repository name: <repository>/<file>. Also check that the changes in the repositories fit together.")
 	p.data("plan", req.Plan)
 	if req.Diff != "" {
 		p.data("diff", req.Diff)
@@ -138,10 +153,11 @@ The verdict is FAIL when there is at least one "blocking" finding, otherwise PAS
 	return p.String()
 }
 
-func fixPrompt(req engine.FixRequest, list []Repo) string {
+func fixPrompt(req engine.FixRequest, at place) string {
 	p := newPrompt(`Fix the changes on the current branch according to the review and the tests. Fix failing tests and all "blocking" findings. Fix "minor" findings if that is simple and within the plan. Do not weaken tests to make them pass.`)
-	p.repos(list, "Paths in the review start with the repository name.")
-	p.text(rules(list))
+	p.repos(at.repos, "Paths in the review start with the repository name.")
+	p.text(rules(at.repos))
+	p.shared(at)
 	if req.Partial {
 		p.text(partialNote)
 	}

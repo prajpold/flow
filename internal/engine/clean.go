@@ -12,14 +12,20 @@ func (e *Engine) Clean(ctx context.Context) error {
 		if err := s.nothingToLose(ctx); err != nil {
 			return err
 		}
+		if err := s.wake(ctx); err != nil {
+			return err
+		}
+		release, err := s.Host.Setup(ctx)
+		if err != nil {
+			return err
+		}
+		defer release()
 		if err := s.Sandbox.Remove(ctx); err != nil {
 			return err
 		}
 		s.awake = false
-		for _, name := range []string{state.ToolsFile, state.ClaudeHomeFile} {
-			if err := s.task.Remove(name); err != nil {
-				return err
-			}
+		if err := s.task.Remove(state.ToolsFile); err != nil {
+			return err
 		}
 		return s.task.Archive(time.Now())
 	})
@@ -33,13 +39,13 @@ func (s *session) nothingToLose(ctx context.Context) error {
 	if s.st.ImportPending() {
 		return usage("the task has agent commits that were not imported; %s", drop)
 	}
-	err := s.each(func(i int, _ state.Repo, _ Repo) error {
-		_, changes, err := s.agent(i).State(ctx)
+	err := s.each(func(i int, r state.Repo, _ Repo) error {
+		w, err := s.work(ctx, i, r)
 		if err != nil {
 			return err
 		}
-		if len(changes) > 0 {
-			return usage("uncommitted changes in the sandbox: %s; %s", listed(changes), drop)
+		if len(w.Changes) > 0 {
+			return usage("uncommitted changes in the sandbox: %s; %s", listed(w.Changes), drop)
 		}
 		return nil
 	})

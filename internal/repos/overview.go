@@ -40,7 +40,7 @@ func Tasks(store state.Store, now time.Time) (Overview, error) {
 			all.Errors = append(all.Errors, err.Error())
 			continue
 		}
-		if t.State.Phase == state.Idle && t.State.Sandbox == "" {
+		if !t.State.Exists() {
 			continue
 		}
 		b := t.State.Blocked

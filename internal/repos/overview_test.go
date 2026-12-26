@@ -24,7 +24,7 @@ func TestTasks(t *testing.T) {
 	save("old", state.State{Phase: state.PlanReview, UpdatedAt: now})
 	save("limited", state.State{Phase: state.Blocked, Blocked: limit(time.Hour), UpdatedAt: now.Add(time.Minute)})
 	save("passed", state.State{Phase: state.Blocked, Blocked: limit(-time.Hour), UpdatedAt: now.Add(-time.Minute)})
-	save("reset", state.State{Phase: state.Idle, Sandbox: "flow-reset", UpdatedAt: now.Add(-time.Hour)})
+	save("reset", state.State{Phase: state.Idle, PortBase: 20000, UpdatedAt: now.Add(-time.Hour)})
 	save("cleaned", state.State{Phase: state.Idle})
 	if err := store.Task("v1").Write(state.StateFile, []byte(`{"schema_version":1}`)); err != nil {
 		t.Fatal(err)

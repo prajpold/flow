@@ -43,6 +43,8 @@ type gitWorld struct {
 	importErr   error
 	leftoverMsg []string
 	config      string
+	foreign     string
+	detached    bool
 }
 
 type world struct {
@@ -54,6 +56,9 @@ type world struct {
 	removed    int
 	checks     int
 	stops      int
+	users      int
+	setup      bool
+	leaveErr   error
 	shells     int
 	prepareErr error
 	onPrepare  func(ctx context.Context) error
@@ -105,7 +110,7 @@ func (w *world) all() []*gitWorld { return append([]*gitWorld{w.gitWorld}, w.oth
 func (w *world) engine() *Engine {
 	e := &Engine{
 		Store: state.Store{Root: filepath.Join(w.dir, "state")}, Slug: slug,
-		New: state.State{Branch: branch, Sandbox: "flow-" + slug}, Timeouts: config.DefaultUser().Timeouts,
+		New: state.State{Branch: branch}, Timeouts: config.DefaultUser().Timeouts,
 		Host: fakeHost{w},
 	}
 	for i, g := range w.all() {
@@ -131,6 +136,19 @@ func (f fakeHost) Tools(st state.State) *Tools {
 		}
 	}
 	return t
+}
+
+func (f fakeHost) Use(context.Context) (func() error, error) {
+	f.w.users++
+	return func() error { f.w.users--; return f.w.leaveErr }, nil
+}
+
+func (f fakeHost) Setup(context.Context) (func(), error) {
+	if f.w.users == 0 || f.w.setup {
+		f.w.t.Error("setup out of turn")
+	}
+	f.w.setup = true
+	return func() { f.w.setup = false }, nil
 }
 
 func (w *gitWorld) commit(on, tree string) string {
@@ -214,7 +232,7 @@ func (f fakeSandbox) RunTests(ctx context.Context, _ string, i int, cmd string, 
 	return pop(&g.testCode), nil
 }
 
-func (f fakeSandbox) Stop(context.Context) error {
+func (f fakeSandbox) End(context.Context) error {
 	f.w.stops++
 	if f.w.stopErr == nil {
 		f.w.up = false
@@ -227,16 +245,23 @@ type fakeAgentRepo struct {
 	g *gitWorld
 }
 
-func (f fakeAgentRepo) State(context.Context) (string, []string, error) {
+func (f fakeAgentRepo) State(_ context.Context, since string) (Work, error) {
 	f.w.up = true
 	head := f.g.head[branch]
 	if n := len(f.g.agent); n > 0 {
 		head = fmt.Sprintf("agent-%d", n)
 	}
-	if f.g.work != f.g.last() {
-		return head, []string{f.g.work}, nil
+	if f.g.foreign != "" {
+		head = f.g.foreign
 	}
-	return head, nil, nil
+	work := Work{Head: head, OnBranch: !f.g.detached}
+	if head != since {
+		work.Commits = []string{"abc1234 foreign"}
+	}
+	if f.g.work != f.g.last() {
+		work.Changes = []string{f.g.work}
+	}
+	return work, nil
 }
 
 func (f fakeAgentRepo) UpdateBase(context.Context, string) error {
@@ -253,7 +278,8 @@ func (f fakeAgentRepo) CommitLeftovers(_ context.Context, msg string) error {
 	return nil
 }
 
-func (f fakeAgentRepo) Import(_ context.Context, b, since string) (string, error) {
+func (f fakeAgentRepo) Import(_ context.Context, since string) (string, error) {
+	b := branch
 	f.w.up = true
 	switch {
 	case f.g.importErr != nil:
@@ -407,6 +433,9 @@ func (w *world) wantPhase(e *Engine, p state.Phase) state.State {
 	}
 	if st.Run.Active {
 		w.t.Fatal("run.active was left on")
+	}
+	if w.users != 0 || w.setup {
+		w.t.Fatal("the sandbox is still in use")
 	}
 	if w.up {
 		w.t.Fatal("the sandbox was left running")
