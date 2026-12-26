@@ -10,17 +10,17 @@ import (
 
 	"github.com/prajpold/flow/internal/host"
 	"github.com/prajpold/flow/internal/sock"
+	"github.com/prajpold/flow/internal/state"
 )
 
 const (
 	idleFor  = 10 * time.Minute
 	lockFor  = 5 * time.Second
+	lockTry  = 100 * time.Millisecond
 	agentEnv = "SSH_AUTH_SOCK"
 )
 
 var pid = os.Getpid()
-
-var ErrRunning = errors.New("another flow daemon is already running")
 
 func (s *Server) Run(ctx context.Context) error {
 	if os.Geteuid() == 0 {
@@ -36,13 +36,11 @@ func (s *Server) Run(ctx context.Context) error {
 	if err := sock.Dir(dir); err != nil {
 		return err
 	}
-	limited, stop := context.WithTimeout(ctx, lockFor)
-	defer stop()
-	lock, err := s.Host.Store().LockDaemon(limited)
-	if errors.Is(err, context.DeadlineExceeded) {
-		return ErrRunning
+	if s.Log == nil {
+		s.Log = os.Stderr
 	}
-	if err != nil {
+	lock, err := s.alone(ctx, dir)
+	if err != nil || lock == nil {
 		return err
 	}
 	defer lock.Release()
@@ -53,8 +51,25 @@ func (s *Server) Run(ctx context.Context) error {
 	if s.IdleFor == 0 {
 		s.IdleFor = idleFor
 	}
-	if s.Log == nil {
-		s.Log = os.Stderr
-	}
 	return s.Serve(ctx, l)
+}
+
+func (s *Server) alone(ctx context.Context, dir string) (*state.Lock, error) {
+	for until := time.Now().Add(lockFor); ; {
+		limited, stop := context.WithTimeout(ctx, lockTry)
+		lock, err := s.Host.Store().LockDaemon(limited)
+		stop()
+		if err == nil || ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
+			return lock, err
+		}
+		conn, err := sock.Dial(ctx, dir)
+		if err == nil {
+			conn.Close()
+			s.log("another flow daemon is already running")
+			return nil, nil
+		}
+		if time.Now().After(until) {
+			return nil, errors.New("another flow daemon holds its lock but does not answer")
+		}
+	}
 }

@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/prajpold/flow/internal/state"
@@ -16,28 +18,34 @@ func (e *Engine) Clean(ctx context.Context) error {
 	})
 }
 
-func (e *Engine) Delete(ctx context.Context) error {
-	return e.withTask(ctx, state.ActReset, func(ctx context.Context, s *session) error {
-		if !s.neverUsed() {
-			err := s.expectCommits()
-			if err == nil {
-				err = s.importCommits(ctx)
-			}
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if err != nil {
-				return usage("nothing was deleted, because the commits of the agent could not be saved: %v", err)
-			}
+func (e *Engine) Delete(ctx context.Context) (err error) {
+	ctx, s, err := e.open(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, s.close(ctx)) }()
+	if !s.neverUsed() {
+		err := s.expectCommits()
+		if err == nil {
+			err = s.importCommits(ctx)
 		}
-		err := s.update(func(st *state.State) {
-			st.Phase, st.Blocked, st.Abandoned = state.Idle, nil, true
-		})
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil {
-			return err
+			return fmt.Errorf("nothing was deleted, because the commits of the agent could not be saved: %w", err)
 		}
-		return s.remove(ctx)
+	}
+	err = s.update(func(st *state.State) {
+		st.Phase, st.Blocked, st.Abandoned = state.Idle, nil, true
 	})
+	if err != nil {
+		return err
+	}
+	if err := s.remove(ctx); err != nil {
+		return err
+	}
+	return s.task.KeepAfterAll()
 }
 
 func (s *session) remove(ctx context.Context) error {

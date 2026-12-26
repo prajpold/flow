@@ -42,6 +42,7 @@ const (
 	Pass              = api.Pass
 	Fail              = api.Fail
 	MaxLoops          = api.MaxLoops
+	Stopped           = api.Stopped
 	Interrupted       = api.Interrupted
 	Timeout           = api.Timeout
 	UsageLimit        = api.UsageLimit

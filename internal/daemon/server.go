@@ -26,6 +26,8 @@ const (
 	maxBody     = 8 << 20
 	loginLock   = "login"
 	limitsEvery = 5 * time.Minute
+	limitsLast  = 15 * time.Minute
+	limitsWait  = 30 * time.Second
 )
 
 var errClosing = &api.Error{Code: api.CodeClosing, Message: "the flow daemon is closing"}
@@ -168,6 +170,10 @@ func (s *Server) recoverTasks() {
 		return
 	}
 	for _, st := range states {
+		if st.Removing {
+			s.resumeRemoving(st.Slug)
+			continue
+		}
 		if st.Legacy() || !st.Run.Active && !st.Phase.Working() {
 			continue
 		}
@@ -182,6 +188,19 @@ func (s *Server) recoverTasks() {
 			}
 			s.kick()
 		})
+	}
+}
+
+func (s *Server) resumeRemoving(slug string) {
+	_, err := s.launch(api.Start{ID: "delete-" + slug, Kind: api.KindDelete}, func(ctx context.Context, o *op) (any, error) {
+		e, err := s.task(ctx, slug, nil)
+		if err != nil {
+			return nil, err
+		}
+		return nil, s.finishRemoving(ctx, e, o)
+	})
+	if err != nil {
+		s.log("the deletion of task %s was not resumed: %v", slug, err)
 	}
 }
 
@@ -217,7 +236,7 @@ func (s *Server) refresh() {
 		view.Errors = []string{err.Error()}
 	}
 	s.external = s.foreign(view)
-	view.Work, view.Limits = s.work(), s.limits
+	view.Work, view.Limits = s.work(), current(s.limits, time.Now())
 	if len(view.Work) > 0 || s.windows > 0 || s.requests > 0 {
 		s.busyAt = time.Now()
 	}
@@ -233,22 +252,39 @@ func (s *Server) refresh() {
 func (s *Server) readLimits() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.Limits == nil || s.windows == 0 || time.Since(s.limitsAt) < limitsEvery {
+	if s.Limits == nil || len(s.work()) == 0 || time.Since(s.limitsAt) < limitsEvery {
 		return
 	}
 	s.limitsAt = time.Now()
 	go func() {
-		ctx, cancel := context.WithTimeout(s.workCtx, time.Minute)
+		ctx, cancel := context.WithTimeout(s.workCtx, limitsWait)
 		defer cancel()
 		known, err := s.Limits(ctx)
 		if err != nil {
-			known = nil
+			s.log("the limits of Claude are not known: %v", err)
+			return
 		}
 		s.mu.Lock()
 		s.limits = known
 		s.mu.Unlock()
 		s.kick()
 	}()
+}
+
+func current(l *api.Limits, now time.Time) *api.Limits {
+	if l == nil {
+		return nil
+	}
+	out := *l
+	for _, w := range []**api.Limit{&out.FiveHours, &out.SevenDays} {
+		if v := *w; v != nil && (now.Sub(v.ReadAt) > limitsLast || !v.ResetsAt.IsZero() && !now.Before(v.ResetsAt)) {
+			*w = nil
+		}
+	}
+	if out.FiveHours == nil && out.SevenDays == nil {
+		return nil
+	}
+	return &out
 }
 
 func (s *Server) foreign(view api.View) (out []api.Work) {

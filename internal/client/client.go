@@ -234,7 +234,7 @@ func (c *Client) ensure(ctx context.Context) (api.Hello, error) {
 			if err != nil {
 				return h, c.failed("the flow daemon did not start")
 			}
-			ended = make(chan error)
+			ended = nil
 		case <-time.After(pause):
 		}
 	}

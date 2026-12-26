@@ -276,7 +276,7 @@ func TestInterrupt(t *testing.T) {
 				return ctx.Err()
 			}
 			h.want(130, "", "plan", "task")
-			if st := h.wantPhase(state.Blocked); st.Blocked.Reason != state.Interrupted {
+			if st := h.wantPhase(state.Blocked); st.Blocked.Reason != state.Interrupted && (name != "flow cancel" || st.Blocked.Reason != state.Stopped) {
 				t.Fatalf("state: %+v", st)
 			}
 			h.contains(&h.stdout, "Next: flow resume")

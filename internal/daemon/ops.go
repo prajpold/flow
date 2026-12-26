@@ -1,10 +1,12 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"sync"
 	"time"
@@ -29,6 +31,8 @@ type op struct {
 
 	mu     sync.Mutex
 	task   string
+	name   string
+	label  string
 	text   string
 	events []api.Event
 	next   int
@@ -87,6 +91,24 @@ func (o *op) work() (w api.Work, active bool) {
 	return api.Work{ID: o.id, Kind: string(o.kind), Task: o.task, Text: o.text, Since: o.since}, o.ended.IsZero()
 }
 
+func (o *op) describe(a api.NewTask) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.name = firstLine(a.Description)
+	if len(a.Repos) > 0 {
+		o.label = a.Repos[0]
+	}
+}
+
+func (o *op) item() (it api.Item, task string, making bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return api.Item{
+		ID: o.id, Name: o.name, Label: o.label, Group: api.GroupWorking, Making: cmp.Or(o.text, "Starting"),
+		State: api.State{Phase: api.Idle, UpdatedAt: o.since}, Running: true,
+	}, o.task, o.kind == api.KindCreate && o.ended.IsZero()
+}
+
 func sends(k api.Kind) bool { return k == api.KindMerge || k == api.KindAccept || k == api.KindPush }
 
 func (s *Server) begin(start api.Start) (*op, error) {
@@ -97,6 +119,10 @@ func (s *Server) begin(start api.Start) (*op, error) {
 	if err != nil {
 		return nil, err
 	}
+	return s.launch(start, run)
+}
+
+func (s *Server) launch(start api.Start, run runner) (*op, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if old := s.ops[start.ID]; old != nil {
@@ -133,11 +159,22 @@ func (s *Server) begin(start api.Start) (*op, error) {
 		s.refresh()
 		o.add(e)
 		w, _ := o.work()
-		s.log("%s of %q ended after %s: %s", o.kind, w.Task, time.Since(o.since).Round(time.Second), api.CodeOf(err))
+		s.log("%s of %q ended after %s: %s", o.kind, w.Task, time.Since(o.since).Round(time.Second), outcome(err))
 		s.kick()
 	})
 	s.kick()
 	return o, nil
+}
+
+func outcome(err error) string {
+	e := engine.Wire(err)
+	switch {
+	case e == nil:
+		return "ok"
+	case e.Block != nil:
+		return string(e.Code) + " " + string(e.Block.Reason)
+	}
+	return string(e.Code)
 }
 
 func guarded(ctx context.Context, o *op, run runner) (result any, err error) {
@@ -248,6 +285,8 @@ func (s *Server) operation(start api.Start) (runner, error) {
 }
 
 func (s *Server) create(ctx context.Context, o *op, a api.NewTask) (any, error) {
+	o.describe(a)
+	s.kick()
 	c, err := s.New(ctx, host.NewTask{
 		Repos: a.Repos, Branch: a.Branch, Description: a.Description,
 		Progress: func(text string) { o.add(api.Event{Progress: text}); s.kick() },
@@ -290,47 +329,65 @@ func (s *Server) act(ctx context.Context, o *op, a api.Act) (any, error) {
 	return nil, &api.Error{Code: api.CodeUnknownRequest, Message: fmt.Sprintf("the flow daemon does not know the action %q", a.Action)}
 }
 
-func (s *Server) remove(ctx context.Context, o *op, a api.Target) (any, error) {
+func (s *Server) remove(ctx context.Context, o *op, a api.DeleteRequest) (any, error) {
 	e, err := s.task(ctx, a.Task, nil)
 	if err != nil {
 		return nil, err
 	}
+	st, err := e.Store.Task(a.Task).Load()
+	switch {
+	case err != nil:
+		return nil, err
+	case !st.Exists():
+		return nil, api.Usage("the task does not exist any more")
+	case st.Removing:
+		return nil, api.Usage("the task is already being deleted")
+	case st.Phase != a.Phase || st.Run.RunID != a.RunID:
+		return nil, &api.Error{Code: api.CodeStale, Message: "the task has changed in the meantime, look at it again"}
+	}
+	if err := e.Store.Task(a.Task).MarkRemoving(); err != nil {
+		return nil, err
+	}
+	return nil, s.finishRemoving(ctx, e, o)
+}
+
+func (s *Server) finishRemoving(ctx context.Context, e *engine.Engine, o *op) (err error) {
+	defer func() {
+		if err != nil && ctx.Err() == nil {
+			err = errors.Join(err, e.Store.Task(e.Slug).KeepAfterAll())
+		}
+		s.kick()
+	}()
+	s.kick()
 	until := time.Now().Add(stopWithin)
 	for {
-		others, err := s.interrupt(a.Task, o)
+		if pid, held, err := e.Store.LockOwner(e.Slug); err != nil {
+			return err
+		} else if held && pid != os.Getpid() {
+			return &api.Error{Code: api.CodeLocked, Message: "nothing was deleted, because flow shell or another flow process uses the task"}
+		}
+		others, err := s.interrupt(e.Slug, o)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for _, other := range others {
 			select {
 			case <-other.done:
 			case <-ctx.Done():
-				return nil, ctx.Err()
+				return ctx.Err()
 			}
 		}
-		_, held, err := e.Store.LockOwner(a.Task)
-		if err != nil {
-			return nil, err
-		}
-		if held {
-			if err := e.Cancel(); err != nil && engine.Wire(err).Code != api.CodeUsage {
-				return nil, err
-			}
-		}
-		if !held {
-			o.add(api.Event{Task: a.Task})
-			e.Output = o
-			err = e.Delete(ctx)
-			if engine.Wire(err) == nil || engine.Wire(err).Code != api.CodeLocked {
-				return nil, err
-			}
+		o.add(api.Event{Task: e.Slug})
+		e.Output = o
+		if err = e.Delete(ctx); api.CodeOf(engine.WireError(err)) != api.CodeLocked {
+			return err
 		}
 		if time.Now().After(until) {
-			return nil, &api.Error{Code: api.CodeLocked, Message: "nothing was deleted, because the work of the task did not stop"}
+			return &api.Error{Code: api.CodeLocked, Message: "nothing was deleted, because the work of the task did not stop"}
 		}
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return ctx.Err()
 		case <-time.After(logPoll):
 		}
 	}
@@ -345,8 +402,11 @@ func (s *Server) interrupt(task string, except *op) (mine []*op, err error) {
 	}
 	s.mu.Unlock()
 	for _, o := range mine {
-		if sends(o.kind) {
+		switch {
+		case sends(o.kind):
 			return nil, api.Usage("flow is sending the code to GitHub right now, wait until it ends")
+		case o.kind == api.KindDelete:
+			return nil, api.Usage("flow is deleting this task")
 		}
 	}
 	for _, o := range mine {

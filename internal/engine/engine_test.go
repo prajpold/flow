@@ -556,7 +556,7 @@ func TestLockAndCancel(t *testing.T) {
 	}
 	err := e.Plan(t.Context(), "task")
 	wantCode(t, err, 130)
-	w.wantBlocked(e, err, state.Interrupted)
+	w.wantBlocked(e, err, state.Stopped)
 	w.onPlan = nil
 	must(t, e.Store.Task(slug).Write(cancelFile, nil))
 	must(t, e.Resume(t.Context(), ""))

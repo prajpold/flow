@@ -58,6 +58,7 @@ type Reason string
 
 const (
 	MaxLoops          Reason = "max_loops"
+	Stopped           Reason = "stopped"
 	Interrupted       Reason = "interrupted"
 	Timeout           Reason = "timeout"
 	UsageLimit        Reason = "usage_limit"
@@ -83,6 +84,7 @@ type State struct {
 	Slug          string  `json:"slug"`
 	PortBase      int     `json:"port_base"`
 	Abandoned     bool    `json:"abandoned,omitempty"`
+	Removing      bool    `json:"removing,omitempty"`
 	ClaudeVersion string  `json:"claude_version,omitempty"`
 	Phase         Phase   `json:"phase"`
 	Step          Step    `json:"step"`
@@ -135,7 +137,6 @@ type Block struct {
 	Message     string    `json:"message"`
 	ResumePhase Phase     `json:"resume_phase"`
 	RetryAfter  time.Time `json:"retry_after,omitzero"`
-	ByHuman     bool      `json:"by_human,omitempty"`
 }
 
 type Iteration struct {
@@ -184,9 +185,8 @@ func (s State) Merged() bool {
 	return s.Phase == Done && !slices.ContainsFunc(s.Repos, Repo.ToMerge)
 }
 
-func (s State) PartlyMerged() bool {
-	return s.Phase == Done && slices.ContainsFunc(s.Repos, Repo.ToMerge) &&
-		slices.ContainsFunc(s.Repos, func(r Repo) bool { return r.MergeCommit != "" })
+func (s State) Stopped() bool {
+	return s.Phase == Blocked && s.Blocked != nil && s.Blocked.Reason == Stopped
 }
 
 func (s State) Exists() bool { return s.Phase != Idle || s.PortBase != 0 }
@@ -248,6 +248,9 @@ const (
 func (s State) Legacy() bool { return s.SchemaVersion == LegacyVersion }
 
 func (s State) Allowed() []Action {
+	if s.Removing {
+		return nil
+	}
 	list := s.allowed()
 	if s.Legacy() {
 		if s.Phase.Working() {

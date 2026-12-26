@@ -216,7 +216,9 @@ func (s *session) update(change func(*state.State)) error {
 func (s *session) block(h *halt) error {
 	b := state.Block{
 		Reason: h.reason, Message: h.message, ResumePhase: s.st.Phase, RetryAfter: h.retryAfter,
-		ByHuman: h.reason == state.Interrupted && s.ctx != nil && errors.Is(context.Cause(s.ctx), ErrStopped),
+	}
+	if b.Reason == state.Interrupted && s.ctx != nil && errors.Is(context.Cause(s.ctx), ErrStopped) {
+		b.Reason, b.Message = state.Stopped, "stopped by the user"
 	}
 	if s.st.Phase == state.Blocked {
 		b.ResumePhase = s.st.Blocked.ResumePhase

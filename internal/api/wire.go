@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"encoding/json"
 	"path/filepath"
 	"reflect"
@@ -37,6 +38,9 @@ type Work struct {
 }
 
 type Item struct {
+	ID      string `json:"id"`
+	Group   Group  `json:"group"`
+	Making  string `json:"making,omitempty"`
 	Name    string `json:"name"`
 	Label   string `json:"label"`
 	State   State  `json:"state"`
@@ -56,16 +60,17 @@ const (
 	GroupDone    Group = "done"
 )
 
-func (it Item) Group() Group {
-	st := it.State
+func GroupOf(st State, running bool) Group {
 	switch {
-	case it.Running && st.Run.Queued:
-		return GroupIdle
-	case it.Running && (st.Phase.Working() || st.Phase == Idle):
+	case st.Removing:
 		return GroupWorking
-	case st.Phase == Idle, st.Phase == Blocked && st.Blocked != nil && st.Blocked.ByHuman:
+	case running && st.Run.Queued:
 		return GroupIdle
-	case st.Phase == Done && !st.PartlyMerged():
+	case running && (st.Phase.Working() || st.Phase == Idle):
+		return GroupWorking
+	case st.Phase == Idle, st.Stopped():
+		return GroupIdle
+	case st.Merged():
 		return GroupDone
 	}
 	return GroupBlocked
@@ -83,11 +88,12 @@ type View struct {
 type Limit struct {
 	Percent  int       `json:"percent"`
 	ResetsAt time.Time `json:"resets_at,omitzero"`
+	ReadAt   time.Time `json:"read_at"`
 }
 
 type Limits struct {
-	FiveHours Limit `json:"five_hours"`
-	SevenDays Limit `json:"seven_days"`
+	FiveHours *Limit `json:"five_hours"`
+	SevenDays *Limit `json:"seven_days"`
 }
 
 type RepoView struct {
@@ -114,19 +120,25 @@ func (c Change) Empty() bool {
 	return !c.Full && len(c.Items) == 0 && len(c.Gone) == 0 && c.Repos == nil && c.Errors == nil && c.Work == nil && c.Limits == nil
 }
 
-func (v View) find(slug string) int {
-	return slices.IndexFunc(v.Items, func(it Item) bool { return it.State.Slug == slug })
+func (v View) find(id string) int {
+	return slices.IndexFunc(v.Items, func(it Item) bool { return it.ID == id })
+}
+
+func SortItems(items []Item) {
+	slices.SortStableFunc(items, func(a, b Item) int {
+		return cmp.Or(b.State.UpdatedAt.Compare(a.State.UpdatedAt), cmp.Compare(a.ID, b.ID))
+	})
 }
 
 func Diff(old, now View) (c Change) {
 	for _, it := range now.Items {
-		if i := old.find(it.State.Slug); i < 0 || !reflect.DeepEqual(old.Items[i], it) {
+		if i := old.find(it.ID); i < 0 || !reflect.DeepEqual(old.Items[i], it) {
 			c.Items = append(c.Items, it)
 		}
 	}
 	for _, it := range old.Items {
-		if now.find(it.State.Slug) < 0 {
-			c.Gone = append(c.Gone, it.State.Slug)
+		if now.find(it.ID) < 0 {
+			c.Gone = append(c.Gone, it.ID)
 		}
 	}
 	if !old.Listed.Equal(now.Listed) || !slices.Equal(old.Repos, now.Repos) {
@@ -150,14 +162,15 @@ func (v View) Apply(c Change) View {
 	if c.Full {
 		v = View{}
 	}
-	v.Items = slices.DeleteFunc(slices.Clone(v.Items), func(it Item) bool { return slices.Contains(c.Gone, it.State.Slug) })
+	v.Items = slices.DeleteFunc(slices.Clone(v.Items), func(it Item) bool { return slices.Contains(c.Gone, it.ID) })
 	for _, it := range c.Items {
-		if i := v.find(it.State.Slug); i >= 0 {
+		if i := v.find(it.ID); i >= 0 {
 			v.Items[i] = it
 		} else {
 			v.Items = append(v.Items, it)
 		}
 	}
+	SortItems(v.Items)
 	if c.Repos != nil {
 		v.Repos, v.Listed = c.Repos.List, c.Repos.Listed
 	}
@@ -183,7 +196,8 @@ type Link struct {
 
 type Overview struct {
 	View
-	Link Link
+	Link  Link
+	Known bool
 }
 
 type Kind string
@@ -233,6 +247,12 @@ type NewTask struct {
 type Target struct {
 	Task   string `json:"task"`
 	Action Action `json:"action,omitempty"`
+}
+
+type DeleteRequest struct {
+	Task  string `json:"task"`
+	Phase Phase  `json:"phase"`
+	RunID string `json:"run_id"`
 }
 
 type MergeRequest struct {

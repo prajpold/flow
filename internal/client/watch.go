@@ -21,7 +21,7 @@ func (c *Client) Watch(ctx context.Context, retry <-chan struct{}, show func(api
 				if change.Empty() {
 					return true
 				}
-				now = api.Overview{View: now.View.Apply(change), Link: api.Link{Note: note}}
+				now = api.Overview{View: now.View.Apply(change), Link: api.Link{Note: note}, Known: true}
 				show(now)
 				return true
 			})

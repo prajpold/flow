@@ -59,7 +59,7 @@ func (e *Error) Exit() int {
 	case CodeCanceled:
 		return 130
 	case CodeBlocked:
-		if e.Block != nil && e.Block.Reason == Interrupted {
+		if e.Block != nil && (e.Block.Reason == Interrupted || e.Block.Reason == Stopped) {
 			return 130
 		}
 	}

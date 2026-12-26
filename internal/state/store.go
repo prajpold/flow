@@ -39,6 +39,8 @@ var artifacts = []string{
 	NotesFile, legacyNotesFile, HintFile,
 }
 
+const removingFile = "removing"
+
 type Store struct{ Root string }
 
 func (s Store) RepoDir(repoID string) string { return filepath.Join(s.Root, "repos", repoID) }
@@ -112,10 +114,20 @@ func (t Task) Load() (State, error) {
 	if err := st.Check(); err != nil {
 		return State{}, fmt.Errorf("corrupted file %s: %w", t.Path(StateFile), err)
 	}
+	_, err = os.Lstat(t.Path(removingFile))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return State{}, err
+	}
+	st.Removing = err == nil
 	return st, nil
 }
 
+func (t Task) MarkRemoving() error { return t.Write(removingFile, nil) }
+
+func (t Task) KeepAfterAll() error { return t.Remove(removingFile) }
+
 func (t Task) Save(st State) error {
+	st.Removing = false
 	data, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return err

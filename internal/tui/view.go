@@ -653,6 +653,8 @@ func reason(b api.Block, loops int, now time.Time) (text, command string) {
 	switch b.Reason {
 	case api.MaxLoops:
 		return "Tests or review still fail after " + plural(loops, "round") + " of fixes.", ""
+	case api.Stopped:
+		return "You stopped this task.", ""
 	case api.Interrupted:
 		return "The work was interrupted.", ""
 	case api.UsageLimit:

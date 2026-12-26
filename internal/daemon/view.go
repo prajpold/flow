@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -42,12 +43,14 @@ func (s *Server) overview() (api.View, error) {
 		if label == "" {
 			label = t.State.Main().Name
 		}
-		it := api.Item{Name: name, Label: label, State: t.State, Running: t.Running}
+		it := api.Item{ID: t.State.Slug, Name: name, Label: label, State: t.State, Running: t.Running, Group: api.GroupOf(t.State, t.Running)}
 		if err := details(task, &it); err != nil {
 			out.Errors = append(out.Errors, err.Error())
 		}
 		out.Items = append(out.Items, it)
 	}
+	out.Items = append(out.Items, s.making(out.Items)...)
+	api.SortItems(out.Items)
 	return out, nil
 }
 
@@ -80,14 +83,30 @@ func taskName(task state.Task, st api.State) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if name := firstLine(text); name != "" {
+		return name, nil
+	}
+	return st.Branch, nil
+}
+
+func firstLine(text string) string {
 	name, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
 	if len(name) > nameBytes {
 		name = strings.ToValidUTF8(name[:nameBytes], "")
 	}
-	if name == "" {
-		name = st.Branch
+	return name
+}
+
+func (s *Server) making(known []api.Item) (out []api.Item) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, o := range s.ops {
+		it, task, making := o.item()
+		if making && (task == "" || !slices.ContainsFunc(known, func(k api.Item) bool { return k.ID == task })) {
+			out = append(out, it)
+		}
 	}
-	return name, nil
+	return out
 }
 
 func again(store state.Store, t repos.Task) (repos.Task, error) {

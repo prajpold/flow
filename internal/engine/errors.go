@@ -32,6 +32,9 @@ func coded(code api.Code, format string, args ...any) error {
 }
 
 func notAllowed(st state.State, a state.Action) error {
+	if st.Removing {
+		return usage("task %s is being deleted", st.Slug)
+	}
 	if st.Legacy() {
 		return usage("task %s was made by an older flow, which kept plans in another format; you can only look at it with flow show-plan and flow review, and close it with flow reset and flow clean", st.Slug)
 	}
@@ -88,6 +91,13 @@ func Wire(err error) *api.Error {
 	return &api.Error{Code: code, Message: err.Error()}
 }
 
+func WireError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return Wire(err)
+}
+
 func ExitCode(err error) int {
 	if err == nil {
 		return 0
@@ -120,7 +130,7 @@ func asHalt(err error) *halt {
 	case errors.Is(err, ErrSandbox):
 		return &halt{reason: state.EnvError, message: err.Error()}
 	case errors.Is(err, context.Canceled):
-		return &halt{reason: state.Interrupted, message: "interrupted by the user"}
+		return &halt{reason: state.Interrupted, message: "flow was stopped during the work"}
 	}
 	return &halt{reason: state.InternalError, message: err.Error()}
 }
