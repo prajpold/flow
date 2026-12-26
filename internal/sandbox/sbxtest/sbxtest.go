@@ -343,6 +343,7 @@ func setsid(args []string) int {
 		register(os.Getenv("FAKE_BOX"), cmd.Process.Pid, os.Getenv("FLOW_TASK"))
 		return 0
 	}
+	cmd.ExtraFiles = []*os.File{os.NewFile(3, "stderr")}
 	return wait(cmd)
 }
 

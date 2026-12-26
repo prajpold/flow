@@ -243,7 +243,9 @@ func (b Box) last(ctx context.Context, out io.Writer, script string, args ...str
 
 const runScript = join + `
 f=$t/run/$1; shift
+exec 3>&2 2>/dev/null
 exec setsid -w /bin/sh -c '
+exec 2>&3 3>&-
 f=$1 script=$2; shift 2
 trap : INT TERM HUP
 echo $$ >"$f.pid"

@@ -226,7 +226,7 @@ func TestEndLeavesOtherTasks(t *testing.T) {
 	}
 	f.Program("docker", `echo "$*" >>"$FAKE_BOX/docker"; [ "$1" != ps ] || echo c1`)
 	must(t, a.End(t.Context()))
-	alive := `kill -0 "$(cat "$FLOW_TASK.pid")" 2>/dev/null && echo yes || echo no`
+	alive := `case $(ps -o stat= -p "$(cat "$FLOW_TASK.pid")") in ''|Z*) echo no ;; *) echo yes ;; esac`
 	if output(t, a, alive) != "no" || output(t, b, alive) != "yes" {
 		t.Fatal("wrong processes ended")
 	}

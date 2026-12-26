@@ -1,10 +1,10 @@
 # flow
 
-A terminal tool in Go that takes Claude Code through a plan, implementation, tests, review and fixes. flow runs on your computer, and the agent and the tests run in a separate Docker Sandbox for every task. Nothing reaches GitHub without human approval.
+A terminal tool in Go that takes Claude Code through a plan, implementation, tests, review and fixes. flow runs on your computer, and the agents and the tests run in one Docker Sandbox, where every task has its own Git worktree. Nothing reaches GitHub without human approval.
 
 ## Status
 
-The whole path works from the full-screen interface (`flow tui`) and from single commands: plan, implementation, tests, review, fixes, human approval, merge and push. So far it has been checked only with a fake `sbx`, a fake `gh` and a fake Claude. The parts that depend on the real Docker Sandboxes come from its documentation and still need trials.
+The whole path works from the full-screen interface (`flow tui`) and from single commands: plan, implementation, tests, review, fixes, human approval, merge and push. The tests use a fake `sbx`, a fake `gh` and a fake Claude. Two tasks at once on one repository were also checked in a real Docker Sandbox with a fake Claude. A whole task with the real Claude has not been checked yet.
 
 | Package | What it does |
 |---|---|
@@ -15,7 +15,7 @@ The whole path works from the full-screen interface (`flow tui`) and from single
 | `internal/github` | the list of repositories, through `gh` |
 | `internal/gitx` | flow's own clones: fetch, import of agent commits, merge, push |
 | `internal/repos` | known repositories and an overview of all tasks |
-| `internal/sandbox` | Docker Sandboxes: every `sbx` call, the isolation checks and the agent's clone |
+| `internal/sandbox` | Docker Sandboxes: every `sbx` call, the isolation checks, the processes and the worktrees of tasks |
 | `internal/tools` | tool versions in the sandbox, installed with mise |
 | `internal/claude` | Claude Code calls, reading the event stream, prompts |
 | `internal/host` | connects the engine to the real sandboxes, Git and Claude |
@@ -45,7 +45,7 @@ go build -o flow ./cmd/flow
 ./flow login
 ```
 
-`flow doctor` checks everything flow needs and says what to fix. `flow login` opens Claude Code in a temporary sandbox, where you type `/login`, and then asks Claude one short question in a new sandbox to check that the login works. Commits get the author from your `git config --global` settings.
+`flow doctor` checks everything flow needs and says what to fix. `flow login` opens Claude Code in the sandbox, where you type `/login`, and then asks Claude one short question to check that the login works. Commits get the author from your `git config --global` settings.
 
 ## Working
 
@@ -60,7 +60,7 @@ flow merge
 flow clean
 ```
 
-`flow plan` takes the newest code from GitHub into flow's own clone. It does not look at your own copies of the repository and does not change them. The task gets a branch and a sandbox, the sandbox gets a clone without a remote, and commits come back to flow after every step. The branch name comes from the first words of the description or from `--branch`; when it is taken, also on GitHub, it gets the next number.
+`flow plan` takes the newest code from GitHub into flow's own clone. It does not look at your own copies of the repository and does not change them. The task gets a branch and a worktree in the sandbox, in a repository without a remote, and commits come back to flow after every step. The branch name comes from the first words of the description or from `--branch`; when it is taken, also on GitHub, it gets the next number.
 
 `flow replan "<notes>"` sends the plan back, `flow rework "<notes>"` the code, and `flow resume "<hint>"` resumes stopped work with a hint. `flow shell` opens a shell in the sandbox, and `--port 3000` publishes a port of the sandbox on 127.0.0.1 while the shell is open. After you change something there, `flow verify` commits it and repeats tests and review.
 
@@ -70,13 +70,26 @@ A task can cover several repositories: `flow plan "..." --repo api --repo web`. 
 
 When there are several unfinished tasks, choose one with `--task <name>`. `flow status --all` shows them all. The current directory never matters.
 
-`flow clean` removes the sandbox after a merge, a push or `flow reset`, never on its own. It refuses when the sandbox has uncommitted changes. The branch in flow's clone and the task archive stay.
+`flow clean` removes the task from the sandbox after a merge, a push or `flow reset`, never on its own: its worktree, processes, containers and volumes. It refuses when the task has uncommitted changes. The branch in flow's clone and the task archive stay.
+
+### The sandbox
+
+All tasks share one sandbox named `flow`. The first `flow plan` or `flow login` creates it, and it stops when no task works. `flow sandbox status` shows its resources and tasks, and `flow sandbox stop` stops it by hand.
+
+`flow sandbox reset` creates it again and rebuilds every task from flow's own clones. Use it after a change of its size in the configuration, or when something in it broke. It refuses when a task has work that flow did not import, and `--force` drops that work. Packages installed by hand and Docker data are lost.
+
+What keeps tasks apart:
+
+- Every task has its own worktree, temporary directory, Claude settings and process group. The group may use at most 75% of the memory of the sandbox, and interrupting a task ends only its own processes.
+- Every task has 100 ports. The first one is in `FLOW_PORT`, so let the tests use it instead of a fixed number.
+- `COMPOSE_PROJECT_NAME` differs for every task, so Docker Compose does not mix up their containers. Do not set `container_name`.
+- Tasks whose repositories list the same port in `fixed_ports` do not work at the same time.
 
 ### Repositories
 
-`flow repo list` shows the repositories of your GitHub account and the ones flow has already cloned. `flow plan --repo` clones a new one when it needs it, and `flow repo add owner/name` does it in advance. `flow repo remove` deletes flow's clone and the saved files.
+`flow repo list` shows the repositories of your GitHub account and the ones flow has already cloned. `flow plan --repo` clones a new one when it needs it, and `flow repo add owner/name` does it in advance. `flow repo remove` deletes flow's clone, the copy in the sandbox and the saved files.
 
-Files ignored by Git, such as `.env`, are saved in flow once and copied to every sandbox of that repository. The agent can read them, so give it only test values:
+Files ignored by Git, such as `.env`, are saved in flow once and copied to every task of that repository. The agent can read them, so give it only test values:
 
 ```sh
 flow files set --repo name .env < .env
@@ -114,7 +127,8 @@ Work runs in the process that started it, so quitting interrupts it. flow asks f
 | `tools` | tool versions installed with [mise](https://mise.jdx.dev), for example `{"node": "22", "java": "21"}` |
 | `setup_cmd` | runs once before planning, for example `npm ci`; it must not change files tracked by Git |
 | `allow_hosts` | extra addresses the sandbox may reach, for example `["repo.example.com:443"]` |
-| `copy_files` | files saved with `flow files set` to copy to the sandbox, for example `[".env"]` |
+| `fixed_ports` | ports the tests always use, for example `[5432]` |
+| `copy_files` | files saved with `flow files set` to copy to the worktree, for example `[".env"]` |
 | `critical_path_patterns` | files highlighted during your review |
 
 `~/.config/flow/config.json` on your computer:
@@ -122,7 +136,7 @@ Work runs in the process that started it, so quitting interrupts it. flow asks f
 | Key | Meaning |
 |---|---|
 | `max_parallel_tasks` | how many tasks may work at once, 2 by default; the others wait in a queue |
-| `sandbox` | limits of one sandbox, `{"memory": "4g", "cpus": 4}` by default |
+| `sandbox` | size of the sandbox, `{"memory": "8g", "cpus": 6, "disk": "30g", "docker_disk": "15g"}` by default; a change needs `flow sandbox reset` |
 | `editor_cmd` | the program for `flow edit-plan`, `["nvim"]` by default |
 | `claude_extra_args` | extra arguments for Claude Code |
 | `timeouts` | time limits: `setup`, `plan`, `implement`, `tests`, `review`, `fix` |
@@ -133,9 +147,9 @@ The plan, review, summaries and commit messages are always written in English, w
 
 ## Security
 
-The agent works without asking for permission to run commands, so the boundary is the sandbox: a separate virtual machine with its own Docker, without directories from your computer.
+The agent works without asking for permission to run commands, so the boundary is the sandbox: a separate virtual machine with its own Docker, without directories from your computer. It does not separate tasks from each other: an agent can read and change the files of other tasks and repositories in the sandbox. Before every step flow checks that the task branch is where it left it and stops when it finds commits it did not import.
 
-**Checks.** Before every step of the agent flow checks the version of `sbx`, that SSH agent forwarding is off, that the network policy blocks what it should, that `sbx` keeps no GitHub or Anthropic API keys, and that the sandbox has no directory from your computer. When a check fails, the work stops.
+**Checks.** Before every step of the agent flow checks the version of `sbx`, that SSH agent forwarding is off, that the network policy blocks what it should, that `sbx` keeps no GitHub or Anthropic API keys, that the sandbox has no directory from your computer, and that it cannot reach the connectors of your Claude account. The agent gets a fixed list of tools and no MCP servers, also none from `.mcp.json` of the project; flow stops when Claude reports anything else. When a check fails, the work stops.
 
 **GitHub.** Only flow talks to GitHub, through `gh`, and the login never enters a sandbox. flow asks before every merge and push, but it does not guard the repository itself. Turn on protection of the main branch (Settings > Rules or Branches) and forbid force pushes; when it requires a pull request, use `flow push` instead of `flow merge`.
 
@@ -143,7 +157,7 @@ The agent works without asking for permission to run commands, so the boundary i
 
 **Outgoing traffic.** The `balanced` policy lets the sandbox reach common package registries and the addresses from `allow_hosts` and `tools`. The agent can send the code of the task to any address it can reach.
 
-**Login.** flow does not store the Claude login. Docker Sandboxes keep it and add it to requests outside the sandbox.
+**Login.** Docker Sandboxes keep the Claude login and add it to requests outside the sandbox. The sandbox and flow's copy of the Claude settings have only placeholders.
 
 **Costs.** flow uses only the subscription and refuses settings that switch Claude Code to a paid API. After the limit is used up, Claude Code can use paid usage credits if you have them turned on. You can check and turn them off in [Settings > Usage](https://claude.ai/settings/usage).
 
