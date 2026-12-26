@@ -778,6 +778,7 @@ func TestLeaderAndFinder(t *testing.T) {
 	if got := u.m.draft.Value(); got != "a b" {
 		t.Fatalf("%q", got)
 	}
+	u.keys("esc")
 	u.open("mail")
 	u.keys("i")
 	u.typed("x y")

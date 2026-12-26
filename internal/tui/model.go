@@ -826,6 +826,7 @@ func (m *Model) back() {
 	m.field, m.ask, m.notice, m.prev = nil, nil, "", ""
 	m.data = taskData{}
 	m.dataSeq++
+	m.arrange()
 }
 
 func plural(n int, word string) string {
