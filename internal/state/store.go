@@ -37,6 +37,8 @@ type Store struct{ Root string }
 
 func (s Store) RepoDir(repoID string) string { return filepath.Join(s.Root, "repos", repoID) }
 
+func (s Store) RepoGit(repoID string) string { return filepath.Join(s.RepoDir(repoID), "git") }
+
 func (s Store) Task(slug string) Task {
 	return Task{Dir: filepath.Join(s.Root, "tasks", slug)}
 }

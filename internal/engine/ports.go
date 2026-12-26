@@ -16,6 +16,8 @@ var (
 	ErrUntrusted     = errors.New("the project or container configuration is not approved, run: flow trust")
 	ErrNoOutput      = errors.New("Claude did not return a result in the required format")
 	ErrMergeConflict = errors.New("merge conflict")
+	ErrBaseMoved     = errors.New("the branch changed on GitHub")
+	ErrProtected     = errors.New("GitHub does not accept direct pushes to this branch")
 )
 
 type Container interface {
@@ -57,6 +59,7 @@ type Repo interface {
 	Head(ctx context.Context) (string, error)
 	DefaultBranch(ctx context.Context) (string, error)
 	Resolve(ctx context.Context, branch string) (string, error)
+	UpdateBase(ctx context.Context, base string) (head string, err error)
 	Clean(ctx context.Context) (bool, error)
 	HasSubmodules(ctx context.Context) (bool, error)
 	IsAncestor(ctx context.Context, ancestor, commit string) (bool, error)

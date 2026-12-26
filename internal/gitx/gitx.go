@@ -22,6 +22,7 @@ type Repo struct {
 	Root   string
 	GitDir string
 	Common string
+	Remote Remote
 }
 
 func Find(ctx context.Context, dir string) (Repo, error) {
@@ -261,6 +262,9 @@ func (r Repo) CountCommits(ctx context.Context, from, to string) (int, error) {
 }
 
 func (r Repo) BehindOrigin(ctx context.Context, branch string) (bool, error) {
+	if r.Remote.URL != "" {
+		return false, nil
+	}
 	remote := "refs/remotes/origin/" + branch
 	if ok, err := r.refExists(ctx, remote); err != nil || !ok {
 		return false, err

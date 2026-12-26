@@ -155,10 +155,12 @@ func (agent) Remove() error { return nil }
 
 type repo struct{ h *world }
 
-func (r repo) Branch(context.Context) (string, error)                    { return r.h.branch, nil }
-func (r repo) Head(context.Context) (string, error)                      { return r.h.head, nil }
-func (r repo) DefaultBranch(context.Context) (string, error)             { return "main", nil }
-func (r repo) Resolve(context.Context, string) (string, error)           { return r.h.main, nil }
+func (r repo) Branch(context.Context) (string, error)          { return r.h.branch, nil }
+func (r repo) Head(context.Context) (string, error)            { return r.h.head, nil }
+func (r repo) DefaultBranch(context.Context) (string, error)   { return "main", nil }
+func (r repo) Resolve(context.Context, string) (string, error) { return r.h.main, nil }
+
+func (r repo) UpdateBase(ctx context.Context, b string) (string, error)  { return r.Resolve(ctx, b) }
 func (r repo) Clean(context.Context) (bool, error)                       { return true, nil }
 func (r repo) HasSubmodules(context.Context) (bool, error)               { return false, nil }
 func (r repo) MergeBase(context.Context, string, string) (string, error) { return "c0", nil }

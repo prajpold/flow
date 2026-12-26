@@ -87,7 +87,7 @@ func WaitLock(ctx context.Context, path string) (*Lock, error) {
 }
 
 func (s Store) LockRepo(ctx context.Context, repoID string) (*Lock, error) {
-	return WaitLock(ctx, filepath.Join(s.RepoDir(repoID), "repo.lock"))
+	return WaitLock(ctx, filepath.Join(s.Root, "locks", "repo-"+repoID+".lock"))
 }
 
 func (l *Lock) Release() {

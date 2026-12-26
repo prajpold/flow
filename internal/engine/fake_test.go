@@ -36,6 +36,7 @@ type gitWorld struct {
 	n         int
 	conflict  bool
 	mergeErr  error
+	fetchErr  error
 	diff      Diff
 	prefixes  []string
 
@@ -283,6 +284,12 @@ func (f fakeRepo) Head(context.Context) (string, error)          { return f.w.he
 func (f fakeRepo) DefaultBranch(context.Context) (string, error) { return "main", nil }
 func (f fakeRepo) Resolve(_ context.Context, b string) (string, error) {
 	return f.w.head[b], nil
+}
+func (f fakeRepo) UpdateBase(ctx context.Context, b string) (string, error) {
+	if f.w.fetchErr != nil {
+		return "", f.w.fetchErr
+	}
+	return f.Resolve(ctx, b)
 }
 func (f fakeRepo) Clean(context.Context) (bool, error) {
 	return f.w.work == f.w.trees[f.w.head[f.w.branch]], nil

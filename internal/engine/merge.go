@@ -130,10 +130,29 @@ func (s *session) mergeRepo(ctx context.Context, i int, m RepoMerge) (commit str
 		defer lock.Release()
 		commit, err = s.Repos[i].Git.Merge(ctx, m.Base, m.BaseHead, m.Commit, fmt.Sprintf("Merge branch '%s'", s.st.Branch))
 		if err != nil {
-			return "", s.conflict(m.Base, err)
+			return "", refusedPush(m.Base, s.conflict(m.Base, err))
 		}
 	}
 	return commit, s.update(func(st *state.State) { st.Repos[i].MergeCommit = commit })
+}
+
+func (s *session) updateBase(ctx context.Context, r state.Repo, git Repo) (string, error) {
+	lock, err := s.Store.LockRepo(ctx, r.ID)
+	if err != nil {
+		return "", err
+	}
+	defer lock.Release()
+	return git.UpdateBase(ctx, r.BaseBranch)
+}
+
+func refusedPush(base string, err error) error {
+	switch {
+	case errors.Is(err, ErrBaseMoved):
+		return usage("branch %s changed on GitHub after confirmation, confirm the merge again", base)
+	case errors.Is(err, ErrProtected):
+		return fmt.Errorf("%w; GitHub requires a pull request, run: flow push", err)
+	}
+	return err
 }
 
 func (s *session) conflict(base string, err error) error {
@@ -175,7 +194,7 @@ func (s *session) repoMerge(ctx context.Context, i int, r state.Repo, git Repo) 
 	} else if !clean {
 		return m, errors.New("the directory has uncommitted changes, commit them first")
 	}
-	if m.BaseHead, err = git.Resolve(ctx, m.Base); err != nil {
+	if m.BaseHead, err = s.updateBase(ctx, r, git); err != nil {
 		return m, err
 	}
 	if m.AlreadyMerged, err = git.IsAncestor(ctx, m.Commit, m.BaseHead); err != nil {

@@ -432,6 +432,24 @@ func TestMergeRefusals(t *testing.T) {
 			t.Fatal("the conflict changed something")
 		}
 	})
+	t.Run("GitHub refuses", func(t *testing.T) {
+		w, e, info := setup(t)
+		w.fetchErr = errors.New("no network")
+		_, err := e.Merge(t.Context(), info)
+		wantCode(t, err, 1)
+		w.fetchErr = nil
+		for refusal, want := range map[error]int{ErrBaseMoved: 2, ErrProtected: 1} {
+			w.mergeErr = refusal
+			done, err := e.Merge(t.Context(), info)
+			wantCode(t, err, want)
+			if len(done) != 0 || refusal == ErrProtected && !strings.Contains(err.Error(), "flow push") {
+				t.Fatal(done, err)
+			}
+			if st := w.wantPhase(e, state.Done); st.Main().MergeCommit != "" {
+				t.Fatal("a refused push was saved as a merge")
+			}
+		}
+	})
 	t.Run("crash after merge", func(t *testing.T) {
 		w, e, info := setup(t)
 		mc, err := fakeRepo{w.gitWorld}.Merge(t.Context(), "main", "c0", info.Repos[0].Commit, "")

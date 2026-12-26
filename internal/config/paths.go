@@ -7,7 +7,7 @@ import (
 
 var alwaysCritical = []string{
 	".flow/**", ".devcontainer/**", ".devcontainer.json", ".claude/**", "CLAUDE.md",
-	".mcp.json", ".husky/**", ".tuicrignore", ".gitignore", ".gitattributes",
+	".mcp.json", ".husky/**", ".github/**", ".tuicrignore", ".gitignore", ".gitattributes",
 }
 
 func (r Repo) CriticalFiles(files []string) []string {

@@ -11,6 +11,9 @@ import (
 )
 
 func (r Repo) Merge(ctx context.Context, base, baseHead, commit, message string) (string, error) {
+	if r.Remote.URL != "" {
+		return r.MergeAndPush(ctx, base, baseHead, commit, message)
+	}
 	other, open, err := r.baseWorktree(ctx, base)
 	if err != nil {
 		return "", err
@@ -22,6 +25,13 @@ func (r Repo) Merge(ctx context.Context, base, baseHead, commit, message string)
 }
 
 func (r Repo) CheckMerge(ctx context.Context, base, baseHead, commit string) error {
+	if r.Remote.URL != "" {
+		if err := needVersion(ctx, 2, 38); err != nil {
+			return err
+		}
+		_, err := r.mergedTree(ctx, baseHead, commit)
+		return err
+	}
 	other, open, err := r.baseWorktree(ctx, base)
 	if err != nil {
 		return err
@@ -60,12 +70,16 @@ func (r Repo) mergedTree(ctx context.Context, baseHead, commit string) (string, 
 	return tree, err
 }
 
-func (r Repo) mergeTree(ctx context.Context, base, baseHead, commit, message string) (string, error) {
+func (r Repo) mergeCommit(ctx context.Context, baseHead, commit, message string) (string, error) {
 	tree, err := r.mergedTree(ctx, baseHead, commit)
 	if err != nil {
 		return "", err
 	}
-	merged, err := r.line(ctx, "commit-tree", tree, "-p", baseHead, "-p", commit, "-m", message)
+	return r.line(ctx, "commit-tree", tree, "-p", baseHead, "-p", commit, "-m", message)
+}
+
+func (r Repo) mergeTree(ctx context.Context, base, baseHead, commit, message string) (string, error) {
+	merged, err := r.mergeCommit(ctx, baseHead, commit, message)
 	if err != nil {
 		return "", err
 	}
