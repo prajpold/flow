@@ -33,6 +33,7 @@ type Created struct {
 	Warnings []string
 
 	sources []source
+	leave   func() error
 }
 
 type source struct {
@@ -42,7 +43,7 @@ type source struct {
 	added bool
 }
 
-func (h Host) NewTask(ctx context.Context, n NewTask) (*Created, error) {
+func (h Host) NewTask(ctx context.Context, n NewTask) (_ *Created, err error) {
 	if strings.TrimSpace(n.Description) == "" {
 		return nil, usage("give a task description: flow plan \"<description>\"")
 	}
@@ -52,7 +53,17 @@ func (h Host) NewTask(ctx context.Context, n NewTask) (*Created, error) {
 	if _, _, err := gitx.Identity(ctx); err != nil {
 		return nil, usage("%v", err)
 	}
+	if n.Branch != "" {
+		if err := validBranch(ctx, n.Branch); err != nil {
+			return nil, err
+		}
+	}
 	c := &Created{}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, c.release())
+		}
+	}()
 	free, err := h.free()
 	if err != nil {
 		return nil, err
@@ -85,7 +96,18 @@ func (h Host) NewTask(ctx context.Context, n NewTask) (*Created, error) {
 		c.sources = append(c.sources, s)
 	}
 	uniqueNames(c.sources)
-	branch, err := h.pickBranch(ctx, c.sources, n)
+	n.Progress("Choosing a title")
+	name, err := c.name(ctx, h, n.Description)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		c.Warnings = append(c.Warnings, fmt.Sprintf("the title comes from the description, because Claude did not name the task: %v", err))
+	}
+	if n.Branch == "" {
+		n.Branch = branchName(name.Branch, n.Description)
+	}
+	branch, err := h.pickBranch(ctx, c.sources, n.Branch)
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +115,7 @@ func (h Host) NewTask(ctx context.Context, n NewTask) (*Created, error) {
 	if c.Engine, err = h.Task(slug); err != nil {
 		return nil, err
 	}
-	c.New = state.State{Branch: branch}
+	c.New = state.State{Branch: branch, Title: name.Title}
 	for i := range c.sources {
 		s := &c.sources[i]
 		if err := h.locked(ctx, s.state.ID, func() error {
@@ -218,8 +240,17 @@ var latin = strings.NewReplacer(
 	"\u00f3", "o", "\u015b", "s", "\u017a", "z", "\u017c", "z",
 )
 
-func branchName(description string) string {
-	text := latin.Replace(strings.ToLower(description))
+func branchName(texts ...string) string {
+	for _, text := range texts {
+		if name := branchWords(text); name != "" {
+			return name
+		}
+	}
+	return "task"
+}
+
+func branchWords(text string) string {
+	text = latin.Replace(strings.ToLower(text))
 	words := strings.FieldsFunc(text, func(r rune) bool {
 		return r > unicode.MaxASCII || !unicode.IsLetter(r) && !unicode.IsDigit(r)
 	})
@@ -230,21 +261,20 @@ func branchName(description string) string {
 		}
 		name = strings.TrimPrefix(name+"-"+w, "-")
 	}
-	if name == "" {
-		return "task"
-	}
 	return name[:min(len(name), maxBranch)]
 }
 
-func (h Host) pickBranch(ctx context.Context, list []source, n NewTask) (string, error) {
-	name := n.Branch
-	if name == "" {
-		name = branchName(n.Description)
+func validBranch(ctx context.Context, name string) error {
+	ok, err := gitx.ValidBranch(ctx, name)
+	if err == nil && !ok {
+		err = usage("%q is not a valid branch name", name)
 	}
-	if ok, err := gitx.ValidBranch(ctx, name); err != nil {
+	return err
+}
+
+func (h Host) pickBranch(ctx context.Context, list []source, name string) (string, error) {
+	if err := validBranch(ctx, name); err != nil {
 		return "", err
-	} else if !ok {
-		return "", usage("%q is not a valid branch name", name)
 	}
 	for i := 1; ; i++ {
 		branch := name
@@ -274,7 +304,17 @@ func (h Host) taken(ctx context.Context, list []source, branch string) (bool, er
 	return err == nil, err
 }
 
-func (c *Created) Discard(ctx context.Context) error {
+func (c *Created) release() error {
+	leave := c.leave
+	c.leave = nil
+	if leave == nil {
+		return nil
+	}
+	return leave()
+}
+
+func (c *Created) Discard(ctx context.Context) (err error) {
+	defer func() { err = errors.Join(err, c.release()) }()
 	ctx = context.WithoutCancel(ctx)
 	st, err := c.Store.Task(c.Slug).Load()
 	if err != nil || st.PortBase != 0 {

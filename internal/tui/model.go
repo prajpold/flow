@@ -241,6 +241,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.created(msg)
 	case workMsg:
 		delete(m.jobs, msg.key)
+		if it, ok := m.item(msg.key); ok {
+			msg.name = it.Name
+		}
 		m.fail(msg.name, msg.err)
 		return m, m.after()
 	case previewMsg:

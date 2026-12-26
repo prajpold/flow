@@ -80,6 +80,9 @@ func describeAll(all repos.Overview) string {
 			line("")
 		}
 		line("%s %s", t.State.Label(), t.State.Slug)
+		if t.State.Title != "" {
+			line("  %s", t.State.Title)
+		}
 		line("  Repositories: %s", t.Names())
 		line("  %s", progress(t.State, t.Running))
 	}
@@ -116,6 +119,9 @@ func describe(st state.State, running bool) string {
 	var b strings.Builder
 	line := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
 	line("%s %s", st.Label(), st.Branch)
+	if st.Title != "" {
+		line("Title: %s", st.Title)
+	}
 	if st.Phase == state.AutoReview && st.Step != "" {
 		line("Step: %s, round %d", st.Step, st.Round)
 	}
