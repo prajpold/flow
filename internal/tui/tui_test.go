@@ -17,6 +17,7 @@ import (
 
 	"github.com/prajpold/flow/internal/engine"
 	"github.com/prajpold/flow/internal/plan"
+	"github.com/prajpold/flow/internal/sandbox/sbxtest"
 	"github.com/prajpold/flow/internal/state"
 )
 
@@ -108,7 +109,7 @@ var scenes = []struct {
 
 func TestMain(m *testing.M) {
 	time.Local = time.UTC
-	os.Exit(m.Run())
+	sbxtest.Main(m)
 }
 
 func TestSnapshots(t *testing.T) {

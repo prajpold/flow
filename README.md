@@ -4,7 +4,7 @@ A terminal tool in Go that takes Claude Code through a plan, implementation, tes
 
 ## Status
 
-The whole path works from the full-screen interface (`flow tui`) and from single commands: plan, implementation, tests, review, fixes, human approval, merge and push. The tests use a fake `sbx`, a fake `gh` and a fake Claude. Two tasks at once on one repository were also checked in a real Docker Sandbox with a fake Claude. A whole task with the real Claude has not been checked yet.
+The whole path works from the full-screen interface (`flow tui`) and from single commands: plan, implementation, tests, review, fixes, human approval, merge and push. The tests use a fake `sbx`, a fake `gh` and a fake Claude. Two tasks at once on one repository, and two tasks that change the same requirement, were also checked in a real Docker Sandbox with a fake Claude. A whole task with the real Claude has not been checked yet.
 
 | Package | What it does |
 |---|---|
@@ -78,7 +78,7 @@ When there are several unfinished tasks, choose one with `--task <name>`. `flow 
 
 flow is for work you can already describe: the plan writes your description down as steps, evidence from the code, tests and changed requirements. Choices that you did not make are listed under Questions and decisions.
 
-The plan is an [OpenSpec](https://github.com/Fission-AI/OpenSpec) change. After you approve it, flow commits it to the task branch in `openspec/changes/<name>/`. The agent carries it out with the OpenSpec skills and may only mark tasks as done: flow restores everything else. When something is unclear, the agent leaves the task open, the work stops with its question, and `flow resume "<answer>"` continues it. After a review with the verdict PASS flow archives the change, which updates the requirements in `openspec/specs/`. The merge brings both to the base branch.
+The plan is an [OpenSpec](https://github.com/Fission-AI/OpenSpec) change. After you approve it, flow commits it to the task branch in `openspec/changes/<name>/`. The agent carries it out with the OpenSpec skills and may only mark tasks as done: flow restores everything else. When something is unclear, the agent leaves the task open, the work stops with its question, and `flow resume "<answer>"` continues it. After a review with the verdict PASS flow archives the change, which updates the requirements in `openspec/specs/`. The merge brings both to the base branch. Two tasks that change the same requirement end in a merge conflict in its spec file. You resolve it in `flow shell`, like a conflict in the code, and run `flow verify`.
 
 The repository does not need OpenSpec before. flow installs its own version in the sandbox, uses `context` and `rules` from `openspec/config.yaml`, and refuses projects that keep changes in a separate store. It does not run lifecycle actions for creating and archiving changes, and says so in the log.
 

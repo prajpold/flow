@@ -3,6 +3,7 @@ package host
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -161,5 +162,85 @@ awk '/MemTotal/ {print ($2 > 7000000 && $2 < 8500000)}' /proc/meminfo; ls .flow/
 	l.timed("clean", func() error { return b.Clean(ctx) })
 	if got := l.inBox(a, `ls tasks | grep -v login; git -C "tasks/$FLOW_TASK/api" for-each-ref --format='%(refname:short)' refs/heads`); got != a.Slug+"\n"+a.New.Branch {
 		t.Fatalf("after clean: %q", got)
+	}
+}
+
+const lockSpec = `# login Specification
+
+## Purpose
+Keeps accounts safe when someone guesses passwords many times.
+## Requirements
+### Requirement: Account lock
+The system SHALL lock an account after ten failures.
+
+#### Scenario: Last failure
+- **WHEN** the tenth login fails
+- **THEN** the account is locked
+`
+
+func lockAfter(count string) string {
+	return "Lock accounts after " + count + " failures\nBEHAVIOR=" +
+		`[{"ref":null,"repo":"api","capability":"login","purpose":null,"operation":"modified","name":"Account lock","text":"The system SHALL lock an account after ` + count + ` failures.","reason":null,"migration":null,"scenarios":[{"name":"Last failure","when":"login number ` + count + ` fails","then":"the account is locked"}]}]`
+}
+
+func TestRealSpecConflict(t *testing.T) {
+	l := newRealLab(t)
+	ctx := t.Context()
+	l.repo("me", "api", `{"test_cmd":"grep change file"}`)
+	const spec = "openspec/specs/login/spec.md"
+	l.save("me/api", map[string]string{spec: lockSpec})
+	five, three := l.create(lockAfter("five"), "api"), l.create(lockAfter("three"), "api")
+	merge := func(c *Created) {
+		t.Helper()
+		must(t, c.Done(ctx, false))
+		info, err := c.MergePreview(ctx)
+		must(t, err)
+		_, err = c.Merge(ctx, info)
+		must(t, err)
+	}
+	for c, count := range map[*Created]string{five: "five", three: "three"} {
+		l.timed("plan "+count, func() error { return c.Plan(ctx, lockAfter(count)) })
+		v, found, err := c.PlanView(ctx)
+		if err != nil || !found || len(v.Plan.Behavior) != 1 || !strings.Contains(strings.Join(v.Plan.Behavior[0].Before, "\n"), "after ten failures") || !v.Plan.Steps[0].Evidence[0].Confirmed {
+			t.Fatalf("%+v %v %v", v.Plan, found, err)
+		}
+	}
+	for c, count := range map[*Created]string{five: "five", three: "three"} {
+		l.timed("work "+count, func() error { return c.Approve(ctx) })
+		l.phase(c, state.HumanReview)
+		if done, all, err := c.Store.Task(c.Slug).Progress(); err != nil || all == 0 || done != all {
+			t.Fatal("progress:", done, all, err)
+		}
+	}
+	if skill := l.inBox(five, `cat "seen/$FLOW_TASK/skill"`); !strings.Contains(skill, "openspec") {
+		t.Fatalf("the review had no skill: %.200q", skill)
+	}
+	merge(five)
+	if got := l.git(l.remote("me/api"), "show", "main:"+spec); !strings.Contains(got, "after five failures") || strings.Contains(got, "ten") {
+		t.Fatal(got)
+	}
+	if got := l.git(l.remote("me/api"), "ls-tree", "-r", "--name-only", "main", "openspec/changes"); !strings.Contains(got, "/archive/") || strings.Contains(got, "openspec/changes/"+five.Slug+"/") {
+		t.Fatal(got)
+	}
+
+	must(t, three.Done(ctx, false))
+	if _, err := three.MergePreview(ctx); !errors.Is(err, engine.ErrMergeConflict) {
+		t.Fatal("both tasks changed one requirement:", err)
+	}
+	if got := l.inBox(three, `cd "tasks/$FLOW_TASK/api" && { git merge -q origin/main >/dev/null 2>&1 || true; } && git diff --name-only --diff-filter=U`); got != spec {
+		t.Fatalf("files in conflict: %q", got)
+	}
+	if err := three.Verify(ctx); err == nil || !strings.Contains(err.Error(), "unresolved conflicts") {
+		t.Fatal("verify committed the conflict markers:", err)
+	}
+	l.inBox(three, `cd "tasks/$FLOW_TASK/api" && git checkout -q --ours `+spec+` && git add `+spec)
+	l.timed("verify after the conflict", func() error { return three.Verify(ctx) })
+	merge(three)
+	got := l.git(l.remote("me/api"), "show", "main:"+spec)
+	if !strings.Contains(got, "after three failures") || strings.Contains(got, "five") || strings.Contains(got, "<<<<") {
+		t.Fatal(got)
+	}
+	if got := l.git(l.remote("me/api"), "ls-tree", "--name-only", "main", "openspec/changes/archive/"); len(strings.Fields(got)) != 2 {
+		t.Fatal("archived changes:", got)
 	}
 }
