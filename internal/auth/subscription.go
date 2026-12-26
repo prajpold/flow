@@ -15,7 +15,12 @@ func (subscription) LoginProgram() ([]string, string) {
 	return []string{"claude"}, "Type /login, choose the Claude subscription and finish in the browser. Then leave with /exit."
 }
 
-func (subscription) CheckAPIKeySource(string) error { return nil }
+func (subscription) CheckAPIKeySource(source string) error {
+	if source != "none" {
+		return fmt.Errorf("Claude did not use the subscription (apiKeySource %.40q), remove the API key", source)
+	}
+	return nil
+}
 
 func (subscription) CheckSettings(name string, data []byte) error {
 	if len(bytes.TrimSpace(data)) == 0 {

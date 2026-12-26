@@ -165,7 +165,7 @@ func TestLaunch(t *testing.T) {
 	}
 	args := strings.Split(strings.TrimSpace(r.box.read("args")), "\n")
 	want := []string{"--model", "opus", "-p", "--output-format", "stream-json", "--verbose",
-		"--no-session-persistence", "--permission-prompts", "none", "--dangerously-skip-permissions"}
+		"--no-session-persistence", "--permission-prompts", "none", "--dangerously-skip-permissions", "--tools", workTools}
 	if !slices.Equal(args, want) {
 		t.Fatal(args)
 	}
@@ -230,7 +230,7 @@ func TestPlan(t *testing.T) {
 	if plan != "# Plan\n" || err != nil {
 		t.Fatal(plan, err)
 	}
-	contains(t, r.box.read("args"), "--permission-mode\nplan\n--json-schema\n"+planSchema)
+	contains(t, r.box.read("args"), "--permission-mode\nplan\n--tools\n"+workTools+"\n--json-schema\n"+planSchema)
 	contains(t, r.box.read("stdin"), "add X")
 	for _, last := range []string{success, structured(`null`), structured(`{}`), structured(`{"plan_markdown":" "}`), structured(`"x"`)} {
 		r := newRun(t, initEvent, last)

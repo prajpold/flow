@@ -59,6 +59,7 @@ func New(t testing.TB) *Fake {
 	f.Set("diagnose", `{"version":"1.1","checks":[{"id":"daemon","name":"Daemon","status":"pass","message":"healthy"},{"id":"authentication","name":"Authentication","status":"pass","message":"authenticated"}],"summary":{"pass":2,"warn":0,"fail":0,"skip":0}}`)
 	f.Set("policy", `{"rules":[{"id":"default-ai-services","scope":"global","applies_to":"all","resource_type":"network","decision":"allow","resources":["api.anthropic.com:443","**.openai.com:443"],"status":"active","actions":["net:connect:tcp"]}]}`)
 	f.Set("probe", `{"action":"net:connect:tcp","allowed":false,"context":"global","deny_kind":"implicit","governance":{"active":false},"reason":"No matching allow rule (default deny)","type":"network"}`)
+	f.Set("secret-anthropic", `{"secrets":[{"scope":"global","type":"service","name":"anthropic","secret":"(oauth configured)"}]}`)
 	f.Program("claude", `[ "$1" = --version ] && echo "2.1.300 (Claude Code)"`)
 	t.Setenv(variable, dir)
 	t.Setenv("GORACE", "atexit_sleep_ms=0")

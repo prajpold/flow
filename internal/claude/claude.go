@@ -104,10 +104,11 @@ const (
 		`"required":["severity","repo","file","line","message"],"additionalProperties":false}}},` +
 		`"required":["verdict","summary","findings"],"additionalProperties":false}`
 	reviewTools = "Read,Grep,Glob"
+	workTools   = "Bash,Read,Edit,Write,Glob,Grep,NotebookEdit,Task,TaskStop,Skill,WebFetch,WebSearch"
 )
 
 func (c *Claude) Plan(ctx context.Context, req engine.PlanRequest) (string, error) {
-	out, err := c.run(ctx, req.Call, planPrompt(req, c.Repos), "--permission-mode", "plan", "--json-schema", planSchema)
+	out, err := c.run(ctx, req.Call, planPrompt(req, c.Repos), "--permission-mode", "plan", "--tools", workTools, "--json-schema", planSchema)
 	if err != nil {
 		return "", err
 	}
@@ -121,12 +122,12 @@ func (c *Claude) Plan(ctx context.Context, req engine.PlanRequest) (string, erro
 }
 
 func (c *Claude) Implement(ctx context.Context, req engine.ImplementRequest) error {
-	_, err := c.run(ctx, req.Call, implementPrompt(req, c.Repos), "--dangerously-skip-permissions")
+	_, err := c.run(ctx, req.Call, implementPrompt(req, c.Repos), "--dangerously-skip-permissions", "--tools", workTools)
 	return err
 }
 
 func (c *Claude) Fix(ctx context.Context, req engine.FixRequest) error {
-	_, err := c.run(ctx, req.Call, fixPrompt(req, c.Repos), "--dangerously-skip-permissions")
+	_, err := c.run(ctx, req.Call, fixPrompt(req, c.Repos), "--dangerously-skip-permissions", "--tools", workTools)
 	return err
 }
 

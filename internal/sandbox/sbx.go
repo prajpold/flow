@@ -191,8 +191,24 @@ func (c CLI) secretNames(ctx context.Context, service string, scope ...string) (
 	return strings.TrimSpace(string(data)), err
 }
 
-func (c CLI) secrets(ctx context.Context, service string, scope ...string) (any, error) {
-	return c.answer(ctx, append([]string{"secret", "ls", "--service", service, "--json"}, scope...)...)
+func (c CLI) onlyLogin(ctx context.Context, scope ...string) (bool, error) {
+	args := append([]string{"secret", "ls", "--service", "anthropic", "--json"}, scope...)
+	data, err := c.run(ctx, shortCommand, nil, args...)
+	if err != nil {
+		return false, err
+	}
+	var answer struct {
+		Secrets *[]struct{ Type, Name, Secret string }
+	}
+	if json.Unmarshal(data, &answer) != nil || answer.Secrets == nil {
+		return false, unexpected(args)
+	}
+	for _, s := range *answer.Secrets {
+		if s.Type != "service" || s.Name != "anthropic" || s.Secret != "(oauth configured)" {
+			return false, nil
+		}
+	}
+	return len(*answer.Secrets) > 0, nil
 }
 
 func (c CLI) inspect(ctx context.Context, name string) (any, error) {
@@ -232,7 +248,7 @@ func (c CLI) create(ctx context.Context, limit time.Duration, log io.Writer, nam
 		log = io.Discard
 	}
 	_, err := c.run(ctx, limit, log, "create", "--name", name, "--memory", memory, "--cpus", strconv.Itoa(cpus),
-		"--skills", "off", "--static-mcp", "none", "claude")
+		"--skills", "off", "--static-mcp", "none", "--deny-network", "mcp-proxy.anthropic.com", "--deny-network", "bridge.claudeusercontent.com", "claude")
 	return err
 }
 
@@ -280,7 +296,8 @@ func (c CLI) exec(ctx context.Context, name, dir, task string, tty bool, argv []
 	if tty {
 		mode = "-it"
 	}
-	args := []string{"exec", mode, "--no-progress", "-w", dir, "-e", "FLOW_TASK=" + task, "-e", "DISABLE_AUTOUPDATER=1", name, "--",
+	args := []string{"exec", mode, "--no-progress", "-w", dir, "-e", "FLOW_TASK=" + task, "-e", "DISABLE_AUTOUPDATER=1",
+		"-e", "ENABLE_CLAUDEAI_MCP_SERVERS=false", "-e", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "-e", "CLAUDE_CODE_DISABLE_CRON=1", name, "--",
 		"/usr/bin/env", "-u", "GH_TOKEN", "-u", "GITHUB_TOKEN"}
 	return c.command(ctx, append(args, argv...)...)
 }

@@ -13,6 +13,9 @@ func TestOnlySubscription(t *testing.T) {
 	if program, text := p.LoginProgram(); program[0] != "claude" || text == "" {
 		t.Fatal(program, text)
 	}
+	if p.CheckAPIKeySource("none") != nil || p.CheckAPIKeySource("ANTHROPIC_API_KEY") == nil || p.CheckAPIKeySource("") == nil {
+		t.Fatal("wrong source of the login")
+	}
 }
 
 func TestSettings(t *testing.T) {

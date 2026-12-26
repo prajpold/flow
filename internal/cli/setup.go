@@ -93,7 +93,7 @@ func (a *app) doctor(ctx context.Context, _ []string) error {
 	if bad > 0 {
 		return fmt.Errorf("problems found: %d", bad)
 	}
-	fmt.Fprintln(a.out, "\nEverything is ready. If you have not logged in to Claude yet, run: flow login")
+	fmt.Fprintln(a.out, "\nEverything is ready.")
 	return nil
 }
 

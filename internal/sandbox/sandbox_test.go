@@ -68,7 +68,7 @@ func TestLifecycle(t *testing.T) {
 	t.Setenv("ANTHROPIC_API_KEY", "x")
 	f, b := create(t)
 	ctx := t.Context()
-	want := `["--no-input","create","--name","flow-test","--memory","4g","--cpus","4","--skills","off","--static-mcp","none","claude"]`
+	want := `["--no-input","create","--name","flow-test","--memory","4g","--cpus","4","--skills","off","--static-mcp","none","--deny-network","mcp-proxy.anthropic.com","--deny-network","bridge.claudeusercontent.com","claude"]`
 	if !slices.Contains(f.Calls(), want) {
 		t.Fatal(f.Calls())
 	}
@@ -135,9 +135,9 @@ func TestChecks(t *testing.T) {
 		"probe allowed":    {"probe", `{"allowed":true}`, "sbx policy init balanced"},
 		"probe unreadable": {"probe", `{}`, "unexpected answer"},
 		"GitHub secret":    {"secret-github", "github", "GitHub account"},
-		"API key":          {"secret-anthropic", `[{"service":"anthropic","type":"api-key"}]`, "paid API key"},
-		"OAuth login":      {"secret-anthropic", `[{"service":"anthropic","type":"oauth"}]`, ""},
-		"OAuth and key":    {"secret-anthropic", `[{"type":"oauth"},{"type":"api-key"}]`, "paid API key"},
+		"API key":          {"secret-anthropic", `{"secrets":[{"scope":"global","type":"service","name":"anthropic","secret":"sk-ant-api"}]}`, "paid API key"},
+		"Claude login":     {"secret-anthropic", `{"secrets":[{"scope":"global","type":"service","name":"anthropic","secret":"(oauth configured)"}]}`, ""},
+		"login and key":    {"secret-anthropic", `{"secrets":[{"type":"service","name":"anthropic","secret":"(oauth configured)"},{"type":"service","name":"anthropic","secret":"(oauth configured) x"}]}`, "paid API key"},
 		"workspace":        {"inspect", `{"workspace":"` + host + `"}`, "can reach " + host},
 		"read-only mount":  {"inspect", `{"mounts":[{"source":"` + host + `","target":"/x"}]}`, "can reach"},
 		"mount pair":       {"inspect", `{"binds":["` + host + `:/x:ro"]}`, "can reach"},
@@ -158,6 +158,12 @@ func TestChecks(t *testing.T) {
 				t.Fatalf("%v, want %q", err, c.want)
 			}
 		})
+	}
+	f := sbxtest.New(t)
+	must(t, f.CLI().ClaudeLogin(t.Context()))
+	f.Set("secret-anthropic", `{"secrets":[]}`)
+	if err := f.CLI().ClaudeLogin(t.Context()); err == nil || !strings.Contains(err.Error(), "flow login") {
+		t.Fatal(err)
 	}
 	missing := sandbox.CLI{Program: "flow-no-such-sbx"}
 	if err := missing.Check(t.Context()); err == nil || !strings.Contains(err.Error(), sandbox.Setup) {

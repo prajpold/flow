@@ -33,6 +33,7 @@ func (h Host) Doctor(ctx context.Context) (list []sandbox.Result) {
 	checks := h.Sbx.Checks(ctx)
 	list = append(list, checks...)
 	if checks[0].Err == nil {
+		add("Claude login", h.Sbx.ClaudeLogin(ctx))
 		add("no sandboxes without a task", h.orphans(ctx))
 	}
 	return list

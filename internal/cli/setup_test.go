@@ -98,7 +98,7 @@ func TestDoctor(t *testing.T) {
 	h.env.Host.Sbx = fake.CLI()
 	h.env.Host.Free = func(string) (uint64, error) { return 100 << 30, nil }
 	h.want(0, "", "doctor")
-	h.contains(&h.stdout, "ok      Docker login", "Everything is ready", "flow login")
+	h.contains(&h.stdout, "ok      Docker login", "Everything is ready", "Everything is ready")
 	h.env.Host.Sbx.Program = filepath.Join(h.home, "no-sbx")
 	h.want(1, "", "doctor")
 	h.contains(&h.stdout, "PROBLEM sbx version", "sbx policy init balanced")

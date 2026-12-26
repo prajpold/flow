@@ -137,6 +137,14 @@ func (c CLI) checkGitHub(ctx context.Context, name string) error {
 	return nil
 }
 
+func (c CLI) ClaudeLogin(ctx context.Context) error {
+	login, err := c.onlyLogin(ctx, "--global")
+	if err == nil && !login {
+		err = errors.New("Claude is not logged in, run: flow login")
+	}
+	return err
+}
+
 func (c CLI) checkAnthropic(ctx context.Context, name string) error {
 	for _, scope := range c.scopes(name) {
 		names, err := c.secretNames(ctx, "anthropic", scope...)
@@ -146,35 +154,15 @@ func (c CLI) checkAnthropic(ctx context.Context, name string) error {
 		if names == "" {
 			continue
 		}
-		list, err := c.secrets(ctx, "anthropic", scope...)
+		login, err := c.onlyLogin(ctx, scope...)
 		if err != nil {
 			return err
 		}
-		if !onlyOAuth(list) {
+		if !login {
 			return errors.New("Claude would use a paid API key instead of the subscription, remove the secret shown by: sbx secret ls --service anthropic")
 		}
 	}
 	return nil
-}
-
-func onlyOAuth(v any) bool {
-	list, ok := v.([]any)
-	if m, isMap := v.(map[string]any); isMap && len(m) == 1 {
-		for _, inner := range m {
-			list, ok = inner.([]any)
-		}
-	}
-	if !ok || len(list) == 0 {
-		return false
-	}
-	for _, item := range list {
-		oauth := false
-		walk(item, func(_, value string) { oauth = oauth || strings.EqualFold(value, "oauth") })
-		if !oauth {
-			return false
-		}
-	}
-	return true
 }
 
 func (b Box) checkMounts(ctx context.Context) error {
