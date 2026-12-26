@@ -338,15 +338,14 @@ t5() {
 	note "Compose finished in $(since "$start")"
 	check "a Compose client reaches a healthy database by its name" [ $code = 0 ]
 
-	if run "$a" sh -c 'command -v node >/dev/null && command -v npm >/dev/null' </dev/null; then
-		start=$(now)
-		wait=240 run "$a" sh -c "$testcontainers" sh "$DB_IMAGE" </dev/null >"$out/t5-testcontainers" 2>&1
-		code=$?
-		note "Testcontainers finished in $(since "$start"), with the npm packages"
-		check "a Testcontainers test reaches its database" [ $code = 0 ]
-	else
-		check "node and npm are there, Testcontainers was not checked" false
-	fi
+	wait=120 run "$a" sh -c "$install" sh "$MISE_VERSION" </dev/null >"$out/t5-node" 2>&1
+	code=$?
+	check "mise installs node 22 for Testcontainers" [ $code = 0 ]
+	start=$(now)
+	wait=240 run "$a" sh -c 'export MISE_DATA_DIR=$HOME/trial/data; exec "$HOME/trial/mise" exec node@22 -- sh -c "$@"' sh "$testcontainers" sh "$DB_IMAGE" </dev/null >"$out/t5-testcontainers" 2>&1
+	code=$?
+	note "Testcontainers finished in $(since "$start"), with the npm packages"
+	check "a Testcontainers test reaches its database" [ $code = 0 ]
 	run "$a" sh -c 'free -m; docker stats --no-stream; docker system df' </dev/null >"$out/t5-usage" 2>&1
 
 	box stop "$a" >/dev/null 2>&1
