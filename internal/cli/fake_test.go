@@ -7,13 +7,18 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/prajpold/flow/internal/client"
 	"github.com/prajpold/flow/internal/config"
+	"github.com/prajpold/flow/internal/daemon"
 	"github.com/prajpold/flow/internal/engine"
 	"github.com/prajpold/flow/internal/host"
 	"github.com/prajpold/flow/internal/openspec"
+	"github.com/prajpold/flow/internal/sock"
 	"github.com/prajpold/flow/internal/state"
 )
 
@@ -39,22 +44,61 @@ type world struct {
 	env    Env
 	stdout bytes.Buffer
 	stderr bytes.Buffer
+
+	stop func()
 }
 
 const slug = "feat-x-1"
 
 func newHost(t *testing.T) *world {
-	h := &world{t: t, home: t.TempDir(), files: map[string]map[string]string{}, head: "c0", main: "c0", verdict: state.Pass, user: config.DefaultUser()}
+	base, err := filepath.EvalSymlinks("/tmp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, err := os.MkdirTemp(base, "flow-cli-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(home) })
+	h := &world{t: t, home: home, files: map[string]map[string]string{}, head: "c0", main: "c0", verdict: state.Pass, user: config.DefaultUser(), stop: func() {}}
 	h.env = Env{
 		Interactive: true,
 		Host:        host.Host{Home: h.home, Config: func() (config.User, error) { return h.user, nil }},
 		Engine:      func(context.Context, host.Target) (*engine.Engine, error) { return h.engine(), nil },
-		New: func(_ context.Context, n host.NewTask) (*host.Created, error) {
-			h.asked = n
-			return &host.Created{Engine: h.engine()}, nil
-		},
+		Client:      &client.Client{Home: h.home, Program: "/usr/bin/false"},
 	}
+	t.Cleanup(func() { h.stop() })
 	return h
+}
+
+func (h *world) serve() {
+	h.t.Helper()
+	if h.env.Client.Program == "" {
+		return
+	}
+	h.env.Client.Program = ""
+	dir := host.DataDir(h.home)
+	if err := sock.Dir(dir); err != nil {
+		h.t.Fatal(err)
+	}
+	l, err := sock.Listen(dir)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	s := &daemon.Server{Host: h.env.Host, Engine: h.env.Engine, Log: io.Discard, StopFor: time.Second, New: func(_ context.Context, n host.NewTask) (*host.Created, error) {
+		n.Progress = nil
+		h.asked = n
+		return &host.Created{Engine: h.engine()}, nil
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.Serve(ctx, l) }()
+	h.stop = func() {
+		cancel()
+		<-done
+		h.stop = func() {}
+		h.env.Client = &client.Client{Home: h.home, Program: "/usr/bin/false"}
+	}
 }
 
 func (h *world) commit(name string, edit func(files map[string]string)) {
@@ -82,6 +126,8 @@ func (h *world) Tools(state.State) *engine.Tools {
 }
 
 func (h *world) run(stdin string, args ...string) int {
+	h.t.Helper()
+	h.serve()
 	h.stdout.Reset()
 	h.stderr.Reset()
 	h.env.Stdin, h.env.Stdout, h.env.Stderr = strings.NewReader(stdin), &h.stdout, &h.stderr

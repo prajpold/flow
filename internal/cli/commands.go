@@ -10,20 +10,18 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/prajpold/flow/internal/api"
-	"github.com/prajpold/flow/internal/engine"
 	"github.com/prajpold/flow/internal/host"
-	"github.com/prajpold/flow/internal/state"
 )
 
 func (a *app) addCommands(root *cobra.Command) {
 	var asJSON, planJSON, all, forceDone, forceReset bool
 	var ports []int
-	var n host.NewTask
+	var n api.NewTask
 
 	status := command("status [--all] [--json]", "shows the task state and the next step", 0, 0,
 		func(ctx context.Context, _ []string) error {
 			if all {
-				return a.statusAll(asJSON)
+				return a.statusAll(ctx, asJSON)
 			}
 			return a.status(ctx, asJSON)
 		})
@@ -67,34 +65,24 @@ func (a *app) addCommands(root *cobra.Command) {
 		showPlan,
 		command(`replan ["<notes>"]`, "sends the plan back with your comments", 0, 1,
 			func(ctx context.Context, args []string) error {
-				return a.work(ctx, state.ActReplan, func(e *engine.Engine) error { return e.Replan(ctx, strings.Join(args, ""), nil) })
+				return a.work(ctx, api.ActReplan, strings.Join(args, ""))
 			}),
 		command("approve", "accepts the plan: implementation, tests, review and fixes", 0, 0,
-			func(ctx context.Context, _ []string) error {
-				return a.work(ctx, state.ActApprove, func(e *engine.Engine) error {
-					v, _, err := e.PlanView(ctx)
-					if err != nil {
-						return err
-					}
-					return e.Approve(ctx, api.PlanData{View: v}.Ref())
-				})
-			}),
+			func(ctx context.Context, _ []string) error { return a.work(ctx, api.ActApprove, "") }),
 		command("verify", "repeats tests and review, for example after a manual fix", 0, 0,
-			func(ctx context.Context, _ []string) error {
-				return a.work(ctx, state.ActVerify, func(e *engine.Engine) error { return e.Verify(ctx) })
-			}),
+			func(ctx context.Context, _ []string) error { return a.work(ctx, api.ActVerify, "") }),
 		command("review", "shows the changes for your review", 0, 0, a.review),
 		shell,
 		command(`rework ["<notes>"]`, "asks the agent for fixes based on your notes", 0, 1,
 			func(ctx context.Context, args []string) error {
-				return a.work(ctx, state.ActRework, func(e *engine.Engine) error { return e.Rework(ctx, strings.Join(args, ""), nil) })
+				return a.work(ctx, api.ActRework, strings.Join(args, ""))
 			}),
 		done,
 		command("merge", "merges the approved code into the base branch on GitHub", 0, 0, a.merge),
 		command("push", "sends the approved branch to GitHub for a pull request", 0, 0, a.push),
 		command(`resume ["<hint>"]`, "resumes stopped work, with an optional hint for the agent", 0, 1,
 			func(ctx context.Context, args []string) error {
-				return a.work(ctx, state.ActResume, func(e *engine.Engine) error { return e.Resume(ctx, strings.Join(args, "")) })
+				return a.work(ctx, api.ActResume, strings.Join(args, ""))
 			}),
 		command("cancel", "interrupts running work, also from another terminal", 0, 0, a.cancel),
 		command("reset-loops", "gives the task a new fix limit", 0, 0, a.resetLoops),
@@ -102,6 +90,7 @@ func (a *app) addCommands(root *cobra.Command) {
 		command("clean", "removes a merged, pushed or reset task from the sandbox", 0, 0, a.clean),
 		status,
 		command("tui", "opens the full-screen interface", 0, 0, a.tui),
+		a.daemonCommand(),
 	)
 }
 
@@ -109,134 +98,79 @@ func (a *app) tui(ctx context.Context, _ []string) error {
 	if err := a.needTerminal("tui"); err != nil {
 		return err
 	}
-	if _, err := a.Host.Config(); err != nil {
+	var refused *api.Error
+	if err := a.call(ctx, api.CallCheckConfig, nil, nil); errors.As(err, &refused) || ctx.Err() != nil {
 		return err
 	}
 	return a.TUI(ctx)
 }
 
-func (a *app) plan(ctx context.Context, n host.NewTask) error {
+func (a *app) plan(ctx context.Context, n api.NewTask) error {
 	if a.task != "" {
-		return &engine.UsageError{Message: "flow plan always starts a new task, so it excludes --task; to change a plan run: flow replan"}
+		return api.Usage("flow plan always starts a new task, so it excludes --task; to change a plan run: flow replan")
 	}
-	n.Progress = func(text string) { fmt.Fprintln(a.err, text) }
-	c, err := a.New(ctx, n)
-	if err != nil {
-		return err
-	}
-	for _, w := range c.Warnings {
-		fmt.Fprintln(a.err, "Note:", w)
-	}
-	fmt.Fprintf(a.out, "Task %s\n", c.Slug)
-	err = a.runWork(ctx, c.Engine, func(e *engine.Engine) error { return e.Plan(ctx, n.Description) })
-	return errors.Join(err, c.Discard(ctx))
+	slug := ""
+	_, err := a.run(ctx, api.KindCreate, n, func(e api.Event) {
+		if e.Task != "" && slug == "" {
+			slug = e.Task
+			fmt.Fprintf(a.out, "Task %s\n", slug)
+		}
+	})
+	return a.finish(ctx, slug, err)
 }
 
 func (a *app) clean(ctx context.Context, _ []string) error {
-	e, err := a.engine(ctx, state.ActClean)
+	t, err := a.target(ctx, api.ActClean)
 	if err != nil {
 		return err
 	}
-	st, _, err := e.Status(ctx)
-	if err != nil {
+	if err := a.act(ctx, api.Act{Task: t.State.Slug, Action: api.ActClean}); err != nil {
 		return err
 	}
-	if err := e.Clean(ctx); err != nil {
-		return err
-	}
-	fmt.Fprintf(a.out, "The task is removed from the sandbox. Branch %s in flow and the task archive stay.\n", st.Branch)
+	fmt.Fprintf(a.out, "The task is removed from the sandbox. Branch %s in flow and the task archive stay.\n", t.State.Branch)
 	return nil
-}
-
-func (a *app) work(ctx context.Context, action state.Action, fn func(*engine.Engine) error) error {
-	e, err := a.engine(ctx, action)
-	if err != nil {
-		return err
-	}
-	return a.runWork(ctx, e, fn)
-}
-
-func (a *app) runWork(ctx context.Context, e *engine.Engine, fn func(*engine.Engine) error) error {
-	e.Output = a.logs
-	a.working.Store(true)
-	defer host.KeepAwake()()
-	err := fn(e)
-	a.working.Store(false)
-	var blocked *engine.BlockedError
-	if err == nil || errors.As(err, &blocked) {
-		err = errors.Join(err, a.finish(context.WithoutCancel(ctx), e))
-	}
-	return err
-}
-
-func (a *app) finish(ctx context.Context, e *engine.Engine) error {
-	st, running, err := e.Status(ctx)
-	if err != nil {
-		return err
-	}
-	text := ""
-	switch st.Phase {
-	case state.PlanReview:
-		text, err = a.planText(ctx, e)
-	case state.HumanReview:
-		text, err = e.Store.Task(st.Slug).Read(state.ReviewFile)
-	}
-	if err != nil {
-		return err
-	}
-	if text != "" {
-		fmt.Fprintf(a.out, "\n%s\n", strings.TrimSpace(text))
-	}
-	fmt.Fprint(a.out, "\n"+describe(st, running))
-	return nil
-}
-
-func (a *app) planText(ctx context.Context, e *engine.Engine) (string, error) {
-	v, found, err := e.PlanView(ctx)
-	if err != nil || found {
-		return v.Text(), err
-	}
-	return e.Store.Task(e.Slug).Read(state.LegacyPlanFile)
 }
 
 func (a *app) showPlan(ctx context.Context, asJSON bool) error {
-	e, err := a.engine(ctx, state.ActShowPlan)
+	t, err := a.target(ctx, api.ActShowPlan)
 	if err != nil {
 		return err
 	}
 	if asJSON {
-		data, err := e.Store.Task(e.Slug).Read(state.PlanFile)
-		if err != nil {
+		data := ""
+		if err := a.call(ctx, api.CallPlanFile, api.Target{Task: t.State.Slug}, &data); err != nil {
 			return err
 		}
 		if data == "" {
-			return &engine.UsageError{Message: "there is no plan in the current format"}
+			return api.Usage("there is no plan in the current format")
 		}
 		_, err = a.Stdout.Write(escapeControls([]byte(data)))
 		return err
 	}
-	text, err := a.planText(ctx, e)
-	if err != nil {
-		return err
+	text := ""
+	if t.State.Exists() {
+		if text, err = a.planText(ctx, t.State.Slug); err != nil {
+			return err
+		}
 	}
 	if strings.TrimSpace(text) == "" {
-		return &engine.UsageError{Message: "there is no plan yet"}
+		return api.Usage("there is no plan yet")
 	}
 	fmt.Fprintln(a.out, strings.TrimSpace(text))
 	return nil
 }
 
 func (a *app) review(ctx context.Context, _ []string) error {
-	e, err := a.engine(ctx, state.ActReview)
+	t, err := a.target(ctx, api.ActReview)
 	if err != nil {
 		return err
 	}
-	code, err := e.Code(ctx)
-	if err != nil {
+	var code []api.RepoCode
+	if err := a.call(ctx, api.CallCode, api.Target{Task: t.State.Slug}, &code); err != nil {
 		return err
 	}
 	many := len(code) > 1
-	code = slices.DeleteFunc(code, func(c engine.RepoCode) bool { return len(c.Files) == 0 })
+	code = slices.DeleteFunc(code, func(c api.RepoCode) bool { return len(c.Files) == 0 })
 	if len(code) == 0 {
 		fmt.Fprintln(a.out, "There are no changes.")
 		return nil
@@ -271,15 +205,12 @@ func (a *app) done(ctx context.Context, force bool) error {
 	if err := a.needTerminal("done"); err != nil {
 		return err
 	}
-	e, err := a.engine(ctx, state.ActDone)
+	t, err := a.target(ctx, api.ActDone)
 	if err != nil {
 		return err
 	}
-	if err := e.Check(ctx, state.ActDone); err != nil {
-		return err
-	}
-	st, _, err := e.Status(ctx)
-	if err != nil {
+	st := t.State
+	if err := a.result(ctx, api.KindCheck, api.Target{Task: st.Slug, Action: api.ActDone}, nil); err != nil {
 		return err
 	}
 	if force {
@@ -288,7 +219,7 @@ func (a *app) done(ctx context.Context, force bool) error {
 	if err := a.confirm(ctx, fmt.Sprintf("Accept the code on branch %s? Nothing goes to GitHub yet.", st.Branch)); err != nil {
 		return err
 	}
-	if err := e.Done(ctx, force, st.Commits()); err != nil {
+	if err := a.act(ctx, api.Act{Task: st.Slug, Action: api.ActDone, Force: force, Commits: st.Commits()}); err != nil {
 		return err
 	}
 	fmt.Fprintln(a.out, "Approval recorded. Now you can:\n  merge the code on GitHub:                    flow merge\n  or send the branch and open a pull request:  flow push")
@@ -299,12 +230,13 @@ func (a *app) merge(ctx context.Context, _ []string) error {
 	if err := a.needTerminal("merge"); err != nil {
 		return err
 	}
-	e, err := a.engine(ctx, state.ActMerge)
+	t, err := a.target(ctx, api.ActMerge)
 	if err != nil {
 		return err
 	}
-	info, err := e.MergePreview(ctx)
-	if err != nil {
+	slug := t.State.Slug
+	var info api.MergeInfo
+	if err := a.result(ctx, api.KindMergePreview, api.Target{Task: slug}, &info); err != nil {
 		return err
 	}
 	var joins []string
@@ -327,7 +259,8 @@ func (a *app) merge(ctx context.Context, _ []string) error {
 	if err := a.confirm(ctx, question); err != nil {
 		return err
 	}
-	done, err := e.Merge(ctx, info)
+	var done []api.Merged
+	err = a.result(ctx, api.KindMerge, api.MergeRequest{Task: slug, Info: info}, &done)
 	for _, m := range done {
 		fmt.Fprintf(a.out, "Done, %s: %s on GitHub points to %s.\n", m.Name, m.Base, short(m.Commit))
 	}
@@ -342,12 +275,13 @@ func (a *app) push(ctx context.Context, _ []string) error {
 	if err := a.needTerminal("push"); err != nil {
 		return err
 	}
-	e, err := a.engine(ctx, state.ActPush)
+	t, err := a.target(ctx, api.ActPush)
 	if err != nil {
 		return err
 	}
-	info, err := e.PushPreview(ctx)
-	if err != nil {
+	slug := t.State.Slug
+	var info api.PushInfo
+	if err := a.result(ctx, api.KindPushPreview, api.Target{Task: slug}, &info); err != nil {
 		return err
 	}
 	var names []string
@@ -362,7 +296,8 @@ func (a *app) push(ctx context.Context, _ []string) error {
 	if err := a.confirm(ctx, fmt.Sprintf("Send branch %s to GitHub: %s?", info.Branch, strings.Join(names, ", "))); err != nil {
 		return err
 	}
-	done, err := e.Push(ctx, info)
+	var done []api.RepoPush
+	err = a.result(ctx, api.KindPush, api.PushRequest{Task: slug, Info: info}, &done)
 	for _, r := range done {
 		fmt.Fprintf(a.out, "Done, %s. Open a pull request: %s\n", r.Name, r.URL)
 	}
@@ -374,7 +309,7 @@ func (a *app) shell(ctx context.Context, ports []int) error {
 	if err != nil {
 		return err
 	}
-	e, err := a.engine(ctx, state.ActShell)
+	e, err := a.Engine(ctx, host.Target{Task: a.task, Action: api.ActShell})
 	if err != nil {
 		return err
 	}
@@ -384,11 +319,7 @@ func (a *app) shell(ctx context.Context, ports []int) error {
 }
 
 func (a *app) cancel(ctx context.Context, _ []string) error {
-	e, err := a.engine(ctx, "")
-	if err != nil {
-		return err
-	}
-	if err := e.Cancel(); err != nil {
+	if err := a.call(ctx, api.CallCancel, api.Target{Task: a.task}, nil); err != nil {
 		return err
 	}
 	fmt.Fprintln(a.out, "Interrupt requested. See the result with: flow status")
@@ -396,14 +327,14 @@ func (a *app) cancel(ctx context.Context, _ []string) error {
 }
 
 func (a *app) resetLoops(ctx context.Context, _ []string) error {
-	e, err := a.engine(ctx, state.ActResetLoops)
+	t, err := a.target(ctx, api.ActResetLoops)
 	if err != nil {
 		return err
 	}
-	if err := e.ResetLoops(ctx); err != nil {
+	if err := a.act(ctx, api.Act{Task: t.State.Slug, Action: api.ActResetLoops}); err != nil {
 		return err
 	}
-	return a.showState(ctx, e)
+	return a.showState(ctx, t.State.Slug)
 }
 
 func (a *app) reset(ctx context.Context, force bool) error {
@@ -412,19 +343,20 @@ func (a *app) reset(ctx context.Context, force bool) error {
 			return err
 		}
 	}
-	e, err := a.engine(ctx, state.ActReset)
+	t, err := a.target(ctx, api.ActReset)
 	if err != nil {
 		return err
 	}
+	slug := t.State.Slug
 	if force {
-		if err := e.Check(ctx, state.ActReset); err != nil {
+		if err := a.result(ctx, api.KindCheck, api.Target{Task: slug, Action: api.ActReset}, nil); err != nil {
 			return err
 		}
 		if err := a.confirm(ctx, "Drop the task together with agent commits that did not leave the sandbox?"); err != nil {
 			return err
 		}
 	}
-	if err := e.Reset(ctx, force); err != nil {
+	if err := a.act(ctx, api.Act{Task: slug, Action: api.ActReset, Force: force}); err != nil {
 		return err
 	}
 	fmt.Fprintln(a.out, "Task archived. The code on the branch did not change. Remove the task from the sandbox with: flow clean")

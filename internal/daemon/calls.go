@@ -2,11 +2,14 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -137,6 +140,14 @@ func (s *Server) knownRepo(id string) error {
 
 func (s *Server) doctor(ctx context.Context) ([]api.Check, error) {
 	out := []api.Check{}
+	for _, name := range []string{cmp.Or(s.Host.Sbx.Program, "sbx"), "gh", "git"} {
+		c := api.Check{Name: filepath.Base(name) + " program"}
+		path, err := exec.LookPath(name)
+		if c.Detail = path; err != nil {
+			c.Problem = "the flow daemon does not find it: " + err.Error()
+		}
+		out = append(out, c)
+	}
 	for _, r := range s.Host.Doctor(ctx) {
 		c := api.Check{Name: r.Name}
 		if r.Err != nil {

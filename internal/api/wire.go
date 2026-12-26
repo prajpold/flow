@@ -333,6 +333,7 @@ type File struct {
 
 type Check struct {
 	Name    string `json:"name"`
+	Detail  string `json:"detail,omitempty"`
 	Problem string `json:"problem,omitempty"`
 	Sandbox bool   `json:"sandbox,omitempty"`
 }

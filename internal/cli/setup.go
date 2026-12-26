@@ -4,16 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 
 	"github.com/spf13/cobra"
 
-	"github.com/prajpold/flow/internal/engine"
+	"github.com/prajpold/flow/internal/api"
 	"github.com/prajpold/flow/internal/github"
-	"github.com/prajpold/flow/internal/repos"
 )
+
+const maxFile = 2 << 20
 
 const sbxSetup = `
 Docker Sandboxes need a one-time setup by you:
@@ -65,27 +67,35 @@ func (a *app) loginGitHub(ctx context.Context, _ []string) error {
 }
 
 func (a *app) countRepos(ctx context.Context) error {
-	known, err := a.Host.Catalog().Refresh(ctx)
-	if err != nil {
+	var known api.RepoAnswer
+	if err := a.call(ctx, api.CallRepos, api.RepoQuery{Fresh: true}, &known); err != nil {
 		return err
 	}
-	fmt.Fprintf(a.out, "flow sees %d repositories. The list: flow repo list\n", len(known.GitHub))
+	if known.Problem != "" {
+		return errors.New(known.Problem)
+	}
+	fmt.Fprintf(a.out, "flow sees %d repositories. The list: flow repo list\n", known.Visible)
 	return nil
 }
 
 func (a *app) doctor(ctx context.Context, _ []string) error {
+	var checks []api.Check
+	if err := a.call(ctx, api.CallDoctor, nil, &checks); err != nil {
+		return err
+	}
 	bad, sandboxes := 0, false
-	for _, r := range a.Host.Doctor(ctx) {
-		if r.Err == nil {
-			fmt.Fprintln(a.out, "ok     ", r.Name)
+	for _, c := range checks {
+		name := c.Name
+		if c.Detail != "" {
+			name += ": " + c.Detail
+		}
+		if c.Problem == "" {
+			fmt.Fprintln(a.out, "ok     ", name)
 			continue
 		}
 		bad++
-		sandboxes = sandboxes || errors.Is(r.Err, engine.ErrSandbox)
-		fmt.Fprintf(a.out, "PROBLEM %s: %v\n", r.Name, r.Err)
-	}
-	if err := ctx.Err(); err != nil {
-		return err
+		sandboxes = sandboxes || c.Sandbox
+		fmt.Fprintf(a.out, "PROBLEM %s: %s\n", name, c.Problem)
 	}
 	if sandboxes {
 		fmt.Fprint(a.out, sbxSetup)
@@ -119,8 +129,8 @@ func (a *app) repoCommand() *cobra.Command {
 	return group("repo", "lists, adds and removes repositories",
 		list,
 		command("add <owner/name>", "clones a repository from GitHub", 1, 1, func(ctx context.Context, args []string) error {
-			e, err := a.Host.AddRepo(ctx, args[0])
-			if err != nil {
+			var e api.RepoEntry
+			if err := a.result(ctx, api.KindRepoAdd, api.Named{Name: args[0]}, &e); err != nil {
 				return err
 			}
 			fmt.Fprintf(a.out, "%s is ready.\n", e.Repository.FullName())
@@ -130,15 +140,15 @@ func (a *app) repoCommand() *cobra.Command {
 			if err := a.needTerminal("repo remove"); err != nil {
 				return err
 			}
-			e, err := a.Host.RemovableRepo(ctx, args[0])
-			if err != nil {
+			var e api.RepoEntry
+			if err := a.call(ctx, api.CallRemovable, api.Named{Name: args[0]}, &e); err != nil {
 				return err
 			}
 			name := e.Repository.FullName()
 			if err := a.confirm(ctx, fmt.Sprintf("Remove the local copy of %s with its task branches and saved files? GitHub does not change.", name)); err != nil {
 				return err
 			}
-			if err := a.Host.RemoveRepo(ctx, name); err != nil {
+			if err := a.result(ctx, api.KindRepoRemove, api.Named{Name: name}, nil); err != nil {
 				return err
 			}
 			fmt.Fprintf(a.out, "Removed %s.\n", name)
@@ -148,36 +158,24 @@ func (a *app) repoCommand() *cobra.Command {
 }
 
 type repoList struct {
-	Repos     []repos.Entry `json:"repos"`
-	FetchedAt string        `json:"fetched_at,omitempty"`
-	Error     string        `json:"error,omitempty"`
+	Repos     []api.RepoEntry `json:"repos"`
+	FetchedAt string          `json:"fetched_at,omitempty"`
+	Error     string          `json:"error,omitempty"`
 }
 
 func (a *app) repoList(ctx context.Context, local, asJSON bool) error {
-	c := a.Host.Catalog()
-	known, err := c.Load()
-	if err != nil {
+	var known api.RepoAnswer
+	if err := a.call(ctx, api.CallRepos, api.RepoQuery{Local: local}, &known); err != nil {
 		return err
 	}
-	list := repoList{Repos: []repos.Entry{}}
-	if !local && known.Stale(c.Now()) {
-		fresh, err := c.Refresh(ctx)
-		switch {
-		case err == nil:
-			known = fresh
-		case ctx.Err() != nil:
-			return ctx.Err()
-		default:
-			list.Error = err.Error()
-		}
-	}
-	for _, e := range known.Entries() {
-		if !local || e.Access != repos.GitHubOnly {
+	list := repoList{Repos: []api.RepoEntry{}, Error: known.Problem}
+	for _, e := range known.List {
+		if !local || e.Access != api.GitHubOnly {
 			list.Repos = append(list.Repos, e)
 		}
 	}
-	if !known.FetchedAt.IsZero() {
-		list.FetchedAt = localTime(known.FetchedAt)
+	if !known.Listed.IsZero() {
+		list.FetchedAt = localTime(known.Listed)
 	}
 	if asJSON {
 		return a.writeJSON(list)
@@ -204,11 +202,11 @@ func (a *app) repoList(ctx context.Context, local, asJSON bool) error {
 
 func (a *app) filesCommand() *cobra.Command {
 	var name string
-	repo := func(ctx context.Context) (repos.Entry, error) {
+	repo := func(ctx context.Context) (e api.RepoEntry, err error) {
 		if name == "" {
-			return repos.Entry{}, &engine.UsageError{Message: "choose a repository with --repo <name>"}
+			return e, api.Usage("choose a repository with --repo <name>")
 		}
-		return a.Host.Repo(ctx, name)
+		return e, a.call(ctx, api.CallRepo, api.Named{Name: name}, &e)
 	}
 	set := command("set --repo <name> <path>", "saves standard input as a file for copy_files", 1, 1,
 		func(ctx context.Context, args []string) error {
@@ -219,8 +217,11 @@ func (a *app) filesCommand() *cobra.Command {
 			if a.Interactive {
 				fmt.Fprintln(a.err, "Type or paste the content, finish with Ctrl+D in a new line.")
 			}
-			_, err = await(ctx, func() (struct{}, error) { return struct{}{}, a.Host.SetFile(e.ID, args[0], a.Stdin) })
+			content, err := await(ctx, func() ([]byte, error) { return io.ReadAll(io.LimitReader(a.Stdin, maxFile)) })
 			if err != nil {
+				return err
+			}
+			if err := a.call(ctx, api.CallSetFile, api.File{RepoID: e.ID, Name: args[0], Content: content}, nil); err != nil {
 				return err
 			}
 			fmt.Fprintf(a.out, "Saved %s for %s.\n", filepath.Clean(args[0]), e.Repository.FullName())
@@ -232,7 +233,8 @@ func (a *app) filesCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			names, err := a.Host.Files(e.ID)
+			var names []string
+			err = a.call(ctx, api.CallFiles, api.File{RepoID: e.ID}, &names)
 			for _, n := range names {
 				fmt.Fprintln(a.out, n)
 			}
@@ -244,7 +246,7 @@ func (a *app) filesCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return a.Host.RemoveFile(e.ID, args[0])
+			return a.call(ctx, api.CallRemoveFile, api.File{RepoID: e.ID, Name: args[0]}, nil)
 		})
 	for _, c := range []*cobra.Command{set, list, remove} {
 		c.Flags().StringVar(&name, "repo", "", "chooses the repository, name or owner/name")

@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prajpold/flow/internal/api"
+	"github.com/prajpold/flow/internal/client"
 	"github.com/prajpold/flow/internal/engine"
 	"github.com/prajpold/flow/internal/state"
 )
@@ -82,7 +84,7 @@ func TestLocked(t *testing.T) {
 	defer lock.Release()
 	h.want(3, "", "verify")
 	h.want(0, "", "status", "--json")
-	var got statusJSON
+	var got api.Task
 	if err := json.Unmarshal(h.stdout.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +199,7 @@ func TestHelp(t *testing.T) {
 func TestStatusJSON(t *testing.T) {
 	h := reviewed(t)
 	h.want(0, "", "status", "--json")
-	var got statusJSON
+	var got api.Task
 	if err := json.Unmarshal(h.stdout.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
@@ -262,29 +264,86 @@ func TestLoopLimitThenReset(t *testing.T) {
 	h.wantPhase(state.HumanReview)
 }
 
-func TestInterrupt(t *testing.T) {
-	for name, stop := range map[string]func(h *world){
-		"SIGINT":      func(*world) { syscall.Kill(os.Getpid(), syscall.SIGINT) },
-		"SIGHUP":      func(*world) { syscall.Kill(os.Getpid(), syscall.SIGHUP) },
-		"flow cancel": func(h *world) { h.engine().Cancel() },
-	} {
-		t.Run(name, func(t *testing.T) {
+func (h *world) held() (reached chan struct{}) {
+	reached = make(chan struct{}, 1)
+	h.onPlan = func(ctx context.Context) error {
+		reached <- struct{}{}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return reached
+}
+
+func TestInterruptEndsOnlyTheView(t *testing.T) {
+	for _, s := range []syscall.Signal{syscall.SIGINT, syscall.SIGHUP} {
+		t.Run(s.String(), func(t *testing.T) {
 			h := newHost(t)
-			h.onPlan = func(ctx context.Context) error {
-				stop(h)
-				<-ctx.Done()
-				return ctx.Err()
-			}
+			reached := h.held()
+			go func() {
+				<-reached
+				syscall.Kill(os.Getpid(), s)
+			}()
 			h.want(130, "", "plan", "task")
-			if st := h.wantPhase(state.Blocked); st.Blocked.Reason != state.Interrupted && (name != "flow cancel" || st.Blocked.Reason != state.Stopped) {
-				t.Fatalf("state: %+v", st)
+			h.contains(&h.stdout, "Task "+slug)
+			h.contains(&h.stderr, "the task goes on", "flow cancel --task "+slug)
+			h.want(0, "", "status")
+			h.contains(&h.stdout, "Work in progress")
+			h.want(0, "", "daemon", "status")
+			h.contains(&h.stdout, "protocol 1", "Windows: 0", "create  "+slug)
+			h.want(0, "", "cancel")
+			for i := 0; h.wantLoaded().Run.Active; i++ {
+				if i == 500 {
+					t.Fatal("still working")
+				}
+				time.Sleep(10 * time.Millisecond)
 			}
-			h.contains(&h.stdout, "Next: flow resume")
-			if name != "flow cancel" {
-				h.contains(&h.stderr, "Interrupting")
+			if st := h.wantPhase(state.Blocked); st.Blocked.Reason != state.Stopped {
+				t.Fatalf("%+v", st)
 			}
 		})
 	}
+}
+
+func (h *world) wantLoaded() state.State {
+	h.t.Helper()
+	st, err := h.store().Task(slug).Load()
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return st
+}
+
+func TestCancelledWorkShowsTheState(t *testing.T) {
+	h := newHost(t)
+	reached := h.held()
+	canceled := make(chan error, 1)
+	go func() {
+		<-reached
+		canceled <- (&client.Client{Home: h.home}).Call(context.Background(), api.CallCancel, api.Target{Task: slug}, nil)
+	}()
+	h.want(130, "", "plan", "task")
+	if err := <-canceled; err != nil {
+		t.Fatal(err)
+	}
+	h.contains(&h.stdout, "[BLOCKED stopped]", "Next: flow resume")
+}
+
+func TestDaemonCommands(t *testing.T) {
+	h := newHost(t)
+	h.want(0, "", "plan", "task")
+	h.want(0, "", "daemon", "status")
+	h.contains(&h.stdout, "running since", "Work: none")
+	h.want(130, "no\n", "daemon", "stop")
+	h.env.Interactive = false
+	h.want(2, "yes\n", "daemon", "stop")
+	h.env.Interactive = true
+	h.want(0, "yes\n", "daemon", "stop")
+	h.contains(&h.stdout, "The flow daemon is stopped")
+	h.want(0, "", "daemon", "status")
+	h.contains(&h.stdout, "is not running")
+	h.stop()
+	h.want(0, "", "status")
+	h.contains(&h.stdout, "PLAN_REVIEW")
 }
 
 func TestShowPlan(t *testing.T) {

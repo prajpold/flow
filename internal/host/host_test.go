@@ -506,7 +506,7 @@ func TestThirdTaskWaits(t *testing.T) {
 		running.Go(func() { results <- c.Plan(context.WithoutCancel(t.Context()), name) })
 		for i := 0; ; i++ {
 			st, _, err := c.Status(t.Context())
-			if err == nil && (st.Phase == state.Plan || st.Run.Queued) {
+			if err == nil && (st.Phase == state.Plan && !st.Unprepared || st.Run.Queued) {
 				break
 			}
 			if i == 1000 {

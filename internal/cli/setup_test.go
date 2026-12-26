@@ -84,6 +84,7 @@ func TestRepoAndFiles(t *testing.T) {
 	h.want(0, "yes\n", "repo", "remove", "api")
 	h.want(2, "yes\n", "repo", "remove", "api")
 
+	h.stop()
 	hub.err = errors.New("no network")
 	if err := os.RemoveAll(h.store().Root); err != nil {
 		t.Fatal(err)
@@ -98,7 +99,8 @@ func TestDoctor(t *testing.T) {
 	h.env.Host.Sbx = fake.CLI()
 	h.env.Host.Free = func(string) (uint64, error) { return 100 << 30, nil }
 	h.want(0, "", "doctor")
-	h.contains(&h.stdout, "ok      Docker login", "Everything is ready", "Everything is ready")
+	h.contains(&h.stdout, "ok      Docker login", "ok      git program: /", "Everything is ready")
+	h.stop()
 	h.env.Host.Sbx.Program = filepath.Join(h.home, "no-sbx")
 	h.want(1, "", "doctor")
 	h.contains(&h.stdout, "PROBLEM sbx version", "sbx policy init balanced")
