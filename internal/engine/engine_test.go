@@ -85,13 +85,12 @@ func TestFailedPreparationLeavesNothing(t *testing.T) {
 	}{
 		"setup failed": {func(context.Context, func()) error { return errors.New("setup_cmd failed") }, 1},
 		"bad project":  {func(context.Context, func()) error { return usage("copy_files") }, 2},
-		"interrupted":  {func(ctx context.Context, cancel func()) error { cancel(); return hang(ctx) }, 130},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w, e := newWorld(t)
 			ctx, cancel := context.WithCancel(t.Context())
 			w.onPrepare = func(inner context.Context) error {
-				if st, _, err := e.Status(inner); err != nil || st.Phase != state.Idle || st.PortBase == 0 || !st.Run.Active {
+				if st, _, err := e.Status(inner); err != nil || st.Phase != state.Plan || !st.Unprepared || st.PortBase == 0 || !st.Run.Active {
 					t.Errorf("state during preparation: %+v %v", st, err)
 				}
 				return c.fail(inner, cancel)
@@ -113,6 +112,44 @@ func TestFailedPreparationLeavesNothing(t *testing.T) {
 	must(t, e.Clean(t.Context()))
 	if w.removed != 1 || w.state(e).PortBase != 0 {
 		t.Fatal("the leftover sandbox stayed")
+	}
+}
+
+func TestStoppedPreparationKeepsTheTask(t *testing.T) {
+	for name, c := range map[string]struct {
+		cause error
+		want  state.Reason
+	}{"stopped": {ErrStopped, state.Stopped}, "daemon ends": {nil, state.Interrupted}} {
+		t.Run(name, func(t *testing.T) {
+			w, e := newWorld(t)
+			ctx, cancel := context.WithCancelCause(t.Context())
+			w.onPrepare = func(inner context.Context) error { cancel(c.cause); return hang(inner) }
+			w.wantBlocked(e, e.Plan(ctx, "a long description"), c.want)
+			st := w.state(e)
+			if !st.Unprepared || st.Blocked.ResumePhase != state.Plan || w.removed != 1 {
+				t.Fatalf("%+v", st)
+			}
+			wantCode(t, e.Shell(t.Context(), nil, nil, nil, nil), 2)
+			w.onPrepare = nil
+			w.prepareErr = errors.New("no network")
+			w.wantBlocked(e, e.Resume(t.Context(), ""), state.InternalError)
+			w.prepareErr = nil
+			must(t, e.Resume(t.Context(), ""))
+			if st := w.wantPhase(e, state.PlanReview); st.Unprepared || st.ClaudeVersion == "" {
+				t.Fatalf("%+v", st)
+			}
+			if text, _ := e.Store.Task(slug).Read(state.TaskFile); text != "a long description" {
+				t.Fatal("the description was lost:", text)
+			}
+		})
+	}
+	w, e := newWorld(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	w.onPrepare = func(inner context.Context) error { cancel(); return hang(inner) }
+	wantCode(t, e.Plan(ctx, "task"), 130)
+	must(t, e.Clean(t.Context()))
+	if w.state(e).PortBase != 0 {
+		t.Fatal("the task stayed")
 	}
 }
 

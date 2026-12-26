@@ -31,17 +31,16 @@ type Engine struct {
 type session struct {
 	*Engine
 	*Tools
-	unlock    func()
-	leave     func() error
-	task      state.Task
-	st        state.State
-	cfg       []config.Repo
-	partial   bool
-	preparing bool
-	awake     bool
-	sent      bool
-	unnote    func()
-	ctx       context.Context
+	unlock  func()
+	leave   func() error
+	task    state.Task
+	st      state.State
+	cfg     []config.Repo
+	partial bool
+	awake   bool
+	sent    bool
+	unnote  func()
+	ctx     context.Context
 }
 
 func (e *Engine) open(ctx context.Context) (_ context.Context, _ *session, err error) {
@@ -170,6 +169,12 @@ func (s *session) recover(ctx context.Context) error {
 	if err := s.wake(ctx); err != nil {
 		return err
 	}
+	if s.st.Unprepared {
+		if err := s.Sandbox.Remove(ctx); err != nil {
+			return err
+		}
+		s.awake = false
+	}
 	if err := s.rest(ctx); err != nil {
 		return fmt.Errorf("work was interrupted earlier: %w", err)
 	}
@@ -190,7 +195,7 @@ func (s *session) recover(ctx context.Context) error {
 func (s *session) update(change func(*state.State)) error {
 	next := s.st.Clone()
 	change(&next)
-	if !next.Phase.Working() && !s.preparing {
+	if !next.Phase.Working() {
 		next.Run = state.Run{}
 	}
 	if next.Phase != state.AutoReview &&
@@ -258,82 +263,123 @@ func (e *Engine) Plan(ctx context.Context, description string) (err error) {
 		return err
 	}
 	defer release()
-	if err := s.update(func(st *state.State) { st.Phase, st.Run = state.Plan, active() }); err != nil {
-		return err
-	}
 	return s.loop(ctx)
 }
 
 func (s *session) create(ctx context.Context, description string) (release func(), err error) {
-	setup := func() {}
 	defer func() {
-		defer setup()
-		if err == nil {
+		if err == nil || s.st.Phase == state.Blocked {
 			return
 		}
-		if release != nil {
-			defer release()
+		if ctx.Err() != nil && s.st.PortBase != 0 {
+			err = s.block(asHalt(ctx.Err()))
+			return
 		}
-		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), shortTimeout)
-		defer cancel()
-		if s.awake {
-			if rmErr := s.Sandbox.Remove(c); rmErr != nil {
-				err = errors.Join(err, fmt.Errorf("files of the task were left in the sandbox, run: flow clean --task %s: %w", s.Slug, rmErr))
-				s.preparing = false
-				err = errors.Join(err, s.update(func(*state.State) {}))
-				return
-			}
-		}
-		s.awake = false
 		err = errors.Join(err, s.task.Delete())
 	}()
 	if err := s.task.Write(state.TaskFile, []byte(description)); err != nil {
-		return release, err
+		return nil, err
 	}
 	for i, c := range s.NewConfigs {
 		data, err := marshal(c)
 		if err != nil {
-			return release, err
+			return nil, err
 		}
 		if err := s.task.Write(state.ConfigPath(s.New.Repos[i].ID), data); err != nil {
-			return release, err
+			return nil, err
 		}
 	}
-	s.preparing, s.cfg = true, s.NewConfigs
+	s.cfg = s.NewConfigs
 	err = s.Store.ReservePorts(ctx, func(base int) error {
 		return s.update(func(st *state.State) {
 			slug := st.Slug
 			*st = s.New.Clone()
-			st.Slug, st.PortBase, st.Phase, st.Round, st.MaxLoops, st.Run = slug, base, state.Idle, 1, s.cfg[0].MaxLoops, active()
+			st.Slug, st.PortBase, st.Phase, st.Round, st.MaxLoops, st.Run = slug, base, state.Plan, 1, s.cfg[0].MaxLoops, active()
+			st.Unprepared = true
 		})
 	})
 	if err != nil {
-		return release, err
+		return nil, err
 	}
 	s.Tools = s.Host.Tools(s.st)
+	return s.equip(ctx, false)
+}
+
+func (s *session) equip(ctx context.Context, again bool) (release func(), err error) {
+	free, setup := func() {}, func() {}
+	defer func() {
+		defer func() { setup() }()
+		if err == nil {
+			return
+		}
+		defer free()
+		if !s.awake {
+			return
+		}
+		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), shortTimeout)
+		defer cancel()
+		rmErr := s.Sandbox.Remove(c)
+		if rmErr == nil {
+			s.awake = false
+			return
+		}
+		left := fmt.Errorf("files of the task were left in the sandbox, run: flow clean --task %s: %w", s.Slug, rmErr)
+		if ctx.Err() == nil {
+			err = s.block(asHalt(errors.Join(err, left)))
+		}
+	}()
 	if err := s.supported(ctx); err != nil {
-		return release, err
+		return nil, err
 	}
-	if release, err = s.slot(ctx); err != nil {
-		return release, err
+	slot, err := s.slot(ctx)
+	if err != nil {
+		return nil, err
 	}
+	free = slot
 	if err := s.wake(ctx); err != nil {
-		return release, err
+		return nil, err
 	}
-	if setup, err = s.Host.Setup(ctx); err != nil {
-		setup = func() {}
-		return release, err
+	own, err := s.Host.Setup(ctx)
+	if err != nil {
+		return nil, err
+	}
+	setup = own
+	if again {
+		if err := s.Sandbox.Remove(ctx); err != nil {
+			return nil, err
+		}
 	}
 	version, err := s.prepare(ctx)
 	if err != nil {
-		return release, err
+		return nil, err
 	}
 	if err := s.rest(ctx); err != nil {
-		return release, err
+		return nil, err
 	}
-	s.preparing = false
+	err = s.update(func(st *state.State) {
+		st.ClaudeVersion, st.Unprepared, st.Run = version, false, active()
+	})
+	if err != nil {
+		return nil, err
+	}
 	s.Tools = s.Host.Tools(s.st)
-	return release, s.update(func(st *state.State) { st.ClaudeVersion = version })
+	return free, nil
+}
+
+func (s *session) resumeUnprepared(ctx context.Context) error {
+	err := s.update(func(st *state.State) { st.Phase, st.Blocked, st.Run = state.Plan, nil, active() })
+	if err != nil {
+		return err
+	}
+	release, err := s.equip(ctx, true)
+	if s.st.Phase == state.Blocked {
+		return err
+	}
+	if err != nil {
+		return s.block(asHalt(err))
+	}
+	defer release()
+	return s.loop(ctx)
 }
 
 func (s *session) prepare(ctx context.Context) (version string, err error) {
@@ -537,6 +583,9 @@ func (e *Engine) resume(ctx context.Context, action state.Action, hint string, s
 		return e.Rework(ctx, hint, seen)
 	}
 	return e.withTask(ctx, action, func(ctx context.Context, s *session) error {
+		if s.st.Unprepared {
+			return s.resumeUnprepared(ctx)
+		}
 		if s.st.Blocked.ResumePhase == state.Plan {
 			if err := s.requireAllClean(ctx); err != nil {
 				return err
@@ -606,7 +655,7 @@ func (e *Engine) Reset(ctx context.Context, force bool) error {
 		}
 		return s.update(func(st *state.State) {
 			old := *st
-			*st = state.State{Phase: state.Idle, Title: old.Title, Branch: old.Branch, Slug: old.Slug, PortBase: old.PortBase, Abandoned: force || old.Abandoned}
+			*st = state.State{Phase: state.Idle, Title: old.Title, Branch: old.Branch, Slug: old.Slug, PortBase: old.PortBase, Abandoned: force || old.Abandoned || old.Unprepared}
 			for _, r := range old.Repos {
 				st.Repos = append(st.Repos, state.Repo{
 					ID: r.ID, Name: r.Name, Main: r.Main, Dir: r.Dir, URL: r.URL, BaseBranch: r.BaseBranch, BaseCommit: r.BaseCommit, ImportedCommit: r.ImportedCommit,

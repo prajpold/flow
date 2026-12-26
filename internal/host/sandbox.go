@@ -333,6 +333,9 @@ func (h Host) ResetSandbox(ctx context.Context, force bool, log io.Writer) (err 
 	}
 	var failed []error
 	for _, st := range open {
+		if st.Unprepared {
+			continue
+		}
 		if ctx.Err() != nil {
 			return errors.Join(append(failed, ctx.Err())...)
 		}
@@ -346,7 +349,7 @@ func (h Host) ResetSandbox(ctx context.Context, force bool, log io.Writer) (err 
 
 func (h tasks) unsaved(ctx context.Context, info state.Sandbox, open []state.State) (lost []string) {
 	for _, st := range open {
-		if st.Abandoned || st.ClaudeVersion == "" && st.Phase == state.Idle && st.Round == 1 {
+		if st.Abandoned || st.Unprepared || st.ClaudeVersion == "" && st.Phase == state.Idle && st.Round == 1 {
 			continue
 		}
 		for i, clone := range h.task(st).clones {

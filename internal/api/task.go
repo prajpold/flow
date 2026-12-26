@@ -85,6 +85,7 @@ type State struct {
 	PortBase      int     `json:"port_base"`
 	Abandoned     bool    `json:"abandoned,omitempty"`
 	Removing      bool    `json:"removing,omitempty"`
+	Unprepared    bool    `json:"unprepared,omitempty"`
 	ClaudeVersion string  `json:"claude_version,omitempty"`
 	Phase         Phase   `json:"phase"`
 	Step          Step    `json:"step"`
@@ -281,6 +282,9 @@ func (s State) allowed() []Action {
 		}
 		return []Action{ActMerge, ActPush, ActVerify, ActReview, ActShell, ActReset}
 	case Blocked:
+		if s.Unprepared {
+			return []Action{ActResume, ActClean, ActReset}
+		}
 		var out []Action
 		exhausted := s.LoopCount >= s.MaxLoops
 		maxLoops := s.Blocked != nil && s.Blocked.Reason == MaxLoops

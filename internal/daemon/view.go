@@ -44,6 +44,9 @@ func (s *Server) overview() (api.View, error) {
 			label = t.State.Main().Name
 		}
 		it := api.Item{ID: t.State.Slug, Name: name, Label: label, State: t.State, Running: t.Running, Group: api.GroupOf(t.State, t.Running)}
+		if o := s.phaseWork(it.ID, nil); it.Running && it.Group == api.GroupBlocked && o != nil {
+			it.Group, it.Ending = api.GroupWorking, true
+		}
 		if err := details(task, &it); err != nil {
 			out.Errors = append(out.Errors, err.Error())
 		}

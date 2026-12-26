@@ -68,7 +68,7 @@ func (s *session) remove(ctx context.Context) error {
 }
 
 func (s *session) neverUsed() bool {
-	return s.st.Abandoned || s.st.ClaudeVersion == "" && s.st.Phase == state.Idle && s.st.Round == 1
+	return s.st.Abandoned || s.st.Unprepared || s.st.ClaudeVersion == "" && s.st.Phase == state.Idle && s.st.Round == 1
 }
 
 func (s *session) nothingToLose(ctx context.Context) error {

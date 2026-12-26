@@ -17,9 +17,10 @@ import (
 )
 
 const (
-	outputLimit = 4 << 20
-	keepFor     = 10 * time.Minute
-	stopWithin  = time.Minute
+	outputLimit  = 4 << 20
+	keepFor      = 10 * time.Minute
+	stopWithin   = time.Minute
+	settleWithin = 2 * time.Minute
 )
 
 type op struct {
@@ -29,16 +30,17 @@ type op struct {
 	stop  context.CancelCauseFunc
 	done  chan struct{}
 
-	mu     sync.Mutex
-	task   string
-	name   string
-	label  string
-	text   string
-	events []api.Event
-	next   int
-	size   int
-	ended  time.Time
-	wait   chan struct{}
+	mu      sync.Mutex
+	task    string
+	name    string
+	label   string
+	text    string
+	events  []api.Event
+	next    int
+	size    int
+	leading bool
+	ended   time.Time
+	wait    chan struct{}
 }
 
 func (o *op) add(e api.Event) {
@@ -61,9 +63,6 @@ func (o *op) add(e api.Event) {
 		}
 		o.size -= len(o.events[i].Output)
 		o.events = slices.Delete(o.events, i, i+1)
-	}
-	if e.Done {
-		o.ended = time.Now()
 	}
 	close(o.wait)
 	o.wait = make(chan struct{})
@@ -109,6 +108,25 @@ func (o *op) item() (it api.Item, task string, making bool) {
 	}, o.task, o.kind == api.KindCreate && o.ended.IsZero()
 }
 
+func (o *op) leads() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.kind == api.KindCreate || o.kind == api.KindAct && o.leading
+}
+
+func (o *op) lead() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.leading = true
+}
+
+func (o *op) finish() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.ended = time.Now()
+	close(o.done)
+}
+
 func sends(k api.Kind) bool { return k == api.KindMerge || k == api.KindAccept || k == api.KindPush }
 
 func (s *Server) begin(start api.Start) (*op, error) {
@@ -147,7 +165,7 @@ func (s *Server) launch(start api.Start, run runner) (*op, error) {
 		defer host.KeepAwake()()
 		s.log("%s started", o.kind)
 		result, err := guarded(ctx, o, run)
-		close(o.done)
+		o.finish()
 		e := api.Event{Done: true, Error: engine.Wire(err)}
 		if err == nil && result != nil {
 			if e.Result, err = json.Marshal(result); err != nil {
@@ -208,8 +226,41 @@ func (s *Server) task(ctx context.Context, slug string, o *op) (*engine.Engine, 
 	if o != nil {
 		o.add(api.Event{Task: slug})
 		e.Output = o
+		if err := s.settled(ctx, slug, o); err != nil {
+			return nil, err
+		}
 	}
 	return e, nil
+}
+
+func (s *Server) settled(ctx context.Context, slug string, o *op) error {
+	last := s.phaseWork(slug, o)
+	if last == nil {
+		return nil
+	}
+	st, err := s.Host.Store().Task(slug).Load()
+	if err != nil || st.Run.Active || st.Removing {
+		return err
+	}
+	select {
+	case <-last.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(settleWithin):
+		return &api.Error{Code: api.CodeLocked, Message: "the last work of this task is still ending, try again in a moment"}
+	}
+}
+
+func (s *Server) phaseWork(slug string, except *op) *op {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, o := range s.ops {
+		if w, active := o.work(); active && o != except && w.Task == slug && o.leads() {
+			return o
+		}
+	}
+	return nil
 }
 
 func (s *Server) operation(start api.Start) (runner, error) {
@@ -303,6 +354,10 @@ func (s *Server) act(ctx context.Context, o *op, a api.Act) (any, error) {
 	e, err := s.task(ctx, a.Task, o)
 	if err != nil {
 		return nil, err
+	}
+	switch a.Action {
+	case api.ActApprove, api.ActReplan, api.ActRework, api.ActVerify, api.ActResume, api.ActRetry:
+		o.lead()
 	}
 	switch a.Action {
 	case api.ActApprove:

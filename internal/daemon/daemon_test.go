@@ -14,6 +14,7 @@ import (
 
 	"github.com/prajpold/flow/internal/api"
 	"github.com/prajpold/flow/internal/client"
+	"github.com/prajpold/flow/internal/config"
 	"github.com/prajpold/flow/internal/daemon"
 	"github.com/prajpold/flow/internal/daemon/daemontest"
 	"github.com/prajpold/flow/internal/host"
@@ -401,4 +402,149 @@ func TestLimitsMayBeMissing(t *testing.T) {
 	stop()
 	cancel()
 	daemontest.Must(t, <-ended)
+}
+
+func TestNextOperationWaitsForTheEndOfTheLastOne(t *testing.T) {
+	l := daemontest.New(t, "api")
+	l.Sbx.Program("docker", `while [ -e "$FAKE_BOX/../../hold-end" ]; do : >"$FAKE_BOX/../../at-end"; sleep 0.05; done`)
+	c := l.Client()
+	latest, _ := watch(t, c)
+	l.Hold("plan")
+	created := make(chan error, 1)
+	go func() {
+		_, err := c.Run(t.Context(), api.KindCreate, api.NewTask{Repos: []string{"me/api"}, Description: "Slow end"}, nil)
+		created <- err
+	}()
+	l.Reached("plan")
+	l.Hold("end")
+	l.Free("plan")
+	l.Reached("end")
+	slugs, err := l.Store().Slugs()
+	daemontest.Must(t, err)
+	slug := slugs[0]
+	l.Until("the plan is saved", func() bool { return l.State(slug).Phase == api.PlanReview })
+	if _, held, _ := l.Store().LockOwner(slug); !held {
+		t.Fatal("the work has ended too early for this test")
+	}
+	time.Sleep(1200 * time.Millisecond)
+	if it := latest().Items[0]; it.Group != api.GroupWorking || !it.Ending {
+		t.Fatalf("the window asks for a decision too early: %+v", it)
+	}
+	l.Hold("code")
+	approved := make(chan error, 1)
+	ref := planRef(t, c, slug)
+	go func() {
+		approved <- act(l.Client(), t.Context(), api.Act{Task: slug, Action: api.ActApprove, Plan: ref})
+	}()
+	select {
+	case err := <-approved:
+		t.Fatal("the approval did not wait:", err)
+	case <-time.After(700 * time.Millisecond):
+	}
+	l.Free("end")
+	daemontest.Must(t, <-created)
+	l.Reached("code")
+	want(t, act(c, t.Context(), api.Act{Task: slug, Action: api.ActApprove, Plan: ref}), api.CodeLocked)
+	l.Free("code")
+	daemontest.Must(t, <-approved)
+}
+
+func TestTaskStoppedInTheQueueIsKept(t *testing.T) {
+	l := daemontest.New(t, "api")
+	c := l.Client()
+	var slots []func()
+	for range config.DefaultUser().MaxParallelTasks {
+		release, err := l.Store().Slot(t.Context(), config.DefaultUser().MaxParallelTasks, nil, func() error { return nil })
+		daemontest.Must(t, err)
+		slots = append(slots, release)
+	}
+	created := make(chan error, 1)
+	go func() {
+		_, err := c.Run(t.Context(), api.KindCreate, api.NewTask{Repos: []string{"me/api"}, Description: "Queued work"}, nil)
+		created <- err
+	}()
+	var slug string
+	l.Until("the task waits", func() bool {
+		states, _ := l.Store().States()
+		if len(states) == 1 && states[0].Run.Queued {
+			slug = states[0].Slug
+		}
+		return slug != ""
+	})
+	daemontest.Must(t, c.Call(t.Context(), api.CallCancel, api.Target{Task: slug}, nil))
+	want(t, <-created, api.CodeBlocked)
+	if st := l.State(slug); !st.Stopped() || !st.Unprepared {
+		t.Fatalf("%+v", st)
+	}
+	for _, release := range slots {
+		release()
+	}
+	daemontest.Must(t, act(c, t.Context(), api.Act{Task: slug, Action: api.ActResume}))
+	l.Phase(slug, api.PlanReview)
+	if !strings.Contains(l.BoxFile("prompt"), "Queued work") {
+		t.Fatal("the description was lost")
+	}
+}
+
+func accepted(t *testing.T, l *daemontest.Lab, c *client.Client) (slug string, info api.MergeInfo) {
+	t.Helper()
+	slug = l.Create(c, "Merge me", "me/api")
+	daemontest.Must(t, act(c, t.Context(), api.Act{Task: slug, Action: api.ActApprove, Plan: planRef(t, c, slug)}))
+	raw, err := c.Run(t.Context(), api.KindAcceptPreview, api.Target{Task: slug}, nil)
+	daemontest.Must(t, err)
+	daemontest.Must(t, json.Unmarshal(raw, &info))
+	return slug, info
+}
+
+func TestMergeIsNotDeletedNorRepeated(t *testing.T) {
+	for _, moment := range []string{"pre-receive", "post-receive"} {
+		t.Run(moment, func(t *testing.T) {
+			l := daemontest.New(t, "api")
+			c := l.Client()
+			slug, info := accepted(t, l, c)
+			at, hold := filepath.Join(l.Root, "at-push"), filepath.Join(l.Root, "hold-push")
+			daemontest.Must(t, os.WriteFile(hold, nil, 0o600))
+			hook := "#!/bin/sh\ncat >/dev/null\n: >'" + at + "'\nwhile [ -e '" + hold + "' ]; do sleep 0.05; done\n"
+			path := filepath.Join(l.Remote("api"), "hooks", moment)
+			daemontest.Must(t, os.MkdirAll(filepath.Dir(path), 0o700))
+			daemontest.Must(t, os.WriteFile(path, []byte(hook), 0o700))
+			ended := make(chan error, 1)
+			go func() {
+				_, err := c.Run(t.Context(), api.KindAccept, api.MergeRequest{Task: slug, Info: info}, nil)
+				ended <- err
+			}()
+			l.Until("the push has begun", func() bool { _, err := os.Stat(at); return err == nil })
+			_, err := c.Run(t.Context(), api.KindDelete, deletion(l, slug), nil)
+			if err == nil || !strings.Contains(err.Error(), "sending the code") || l.State(slug).Removing {
+				t.Fatal("a task was deleted during its merge:", err)
+			}
+			l.Kill()
+			want(t, <-ended, api.CodeLost)
+			os.Remove(hold)
+			if _, err := c.Connect(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(300 * time.Millisecond)
+			var task api.Task
+			daemontest.Must(t, c.Call(t.Context(), api.CallTask, api.Target{Task: slug}, &task))
+			if task.State.Merged() {
+				t.Fatal("the task claims a merge that flow did not see")
+			}
+			kind, preview := api.KindAccept, api.KindAcceptPreview
+			if task.State.Phase == api.Done {
+				kind, preview = api.KindMerge, api.KindMergePreview
+			}
+			raw, err := c.Run(t.Context(), preview, api.Target{Task: slug}, nil)
+			daemontest.Must(t, err)
+			daemontest.Must(t, json.Unmarshal(raw, &info))
+			_, err = c.Run(t.Context(), kind, api.MergeRequest{Task: slug, Info: info}, nil)
+			daemontest.Must(t, err)
+			if got := l.Git(l.Remote("api"), "rev-list", "--count", "--merges", "main"); got != "1" {
+				t.Fatal("merges:", got)
+			}
+			if st := l.State(slug); !st.Merged() || st.Repos[0].MergeCommit != l.Git(l.Remote("api"), "rev-parse", "main") {
+				t.Fatalf("%+v", st)
+			}
+		})
+	}
 }

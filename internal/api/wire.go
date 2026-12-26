@@ -41,6 +41,7 @@ type Item struct {
 	ID      string `json:"id"`
 	Group   Group  `json:"group"`
 	Making  string `json:"making,omitempty"`
+	Ending  bool   `json:"ending,omitempty"`
 	Name    string `json:"name"`
 	Label   string `json:"label"`
 	State   State  `json:"state"`
