@@ -33,6 +33,7 @@ const (
 
 const claude = `
 if [ "$1" = --version ]; then echo "2.1.300 (Claude Code)"; exit; fi
+[ "$1" != mcp ] || exit 0
 case "$*" in *'"title"'*) exit 1 ;; esac
 result() { printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"num_turns":1,"duration_ms":1000,"result":"finished"'"$1"'}'; }
 printf '%s\n' '{"type":"system","subtype":"init","apiKeySource":"none","claude_code_version":"2.1.300","model":"fake","tools":["Read"],"mcp_servers":[]}'
@@ -248,14 +249,25 @@ func (l *Lab) Until(what string, ok func() bool) {
 
 func (l *Lab) mark(name string) string { return filepath.Join(l.Sbx.Dir, name) }
 
-func (l *Lab) InBox(script string) string {
-	l.T.Helper()
-	cmd := exec.Command(l.Host.Sbx.Program, "--no-input", "exec", "-i", "--no-progress", l.Sandbox, "--", "sh", "-c", `cd "$HOME" && `+script)
+func (l *Lab) tryInBox(script string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, l.Host.Sbx.Program, "--no-input", "exec", "-i", "--no-progress", l.Sandbox, "--", "sh", "-c", `cd "$HOME" && `+script)
+	cmd.WaitDelay = time.Second
+	var problem strings.Builder
+	cmd.Stderr = &problem
 	out, err := cmd.Output()
 	if err != nil {
-		l.T.Fatalf("%s: %v", script, err)
+		err = fmt.Errorf("%s: %w: %s", script, err, problem.String())
 	}
-	return strings.TrimSpace(string(out))
+	return strings.TrimSpace(string(out)), err
+}
+
+func (l *Lab) InBox(script string) string {
+	l.T.Helper()
+	out, err := l.tryInBox(script)
+	Must(l.T, err)
+	return out
 }
 
 func (l *Lab) Hold(phase string) {
@@ -271,7 +283,13 @@ func (l *Lab) Hold(phase string) {
 func (l *Lab) Free(phase string) {
 	l.T.Helper()
 	if l.Sbx == nil {
-		l.InBox("rm -f hold-" + phase)
+		l.Until("the sandbox lets "+phase+" go on", func() bool {
+			_, err := l.tryInBox("rm -f hold-" + phase)
+			if err != nil {
+				l.T.Log(err)
+			}
+			return err == nil
+		})
 		return
 	}
 	os.Remove(l.mark("hold-" + phase))

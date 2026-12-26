@@ -141,12 +141,12 @@ func killedInTheMiddle(t *testing.T, l *daemontest.Lab) {
 		return !o.Link.Down && len(o.Items) == 1 && o.Items[0].Group == api.GroupBlocked
 	})
 	two := openWindow(t, l)
-	l.Free("code")
 	two.shows(l, "stuck")
 	two.press(t, "l")
 	two.shows(l, "retry")
 	two.press(t, "r")
 	l.Until("the work is resumed", func() bool { return latest().Items[0].Group == api.GroupWorking })
+	l.Free("code")
 	l.Phase(slug, api.HumanReview)
 	l.Until("the other window shows the code", func() bool { return latest().Items[0].Group == api.GroupBlocked })
 	two.press(t, "q", "q")

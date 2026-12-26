@@ -4,7 +4,7 @@ A terminal tool in Go that takes Claude Code through a plan, implementation, tes
 
 ## Status
 
-The whole path works from the full-screen interface (`flow tui`) and from single commands: plan, implementation, tests, review, fixes, human approval, merge and push. The tests use a fake `sbx`, a fake `gh` and a fake Claude. Two tasks at once on one repository, and two tasks that change the same requirement, were also checked in a real Docker Sandbox with a fake Claude. A whole task with the real Claude has not been checked yet.
+The whole path works from the full-screen interface (`flow tui`) and from single commands: plan, implementation, tests, review, fixes, human approval, merge and push. The tests use a fake `sbx`, a fake `gh` and a fake Claude. Two tasks at once on one repository, and two tasks that change the same requirement, were also checked in a real Docker Sandbox with a fake Claude, and so were a window and a daemon killed during the work and during a merge. A whole task with the real Claude has not been checked yet.
 
 | Package | What it does |
 |---|---|
