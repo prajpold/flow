@@ -34,6 +34,7 @@ done
 unset SSH_AUTH_SOCK GH_TOKEN GITHUB_TOKEN ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN
 
 prefix=flow-trial-$$
+placeholder=gho_sbxproxymanaged000000000000000000000
 out=$(mktemp -d "${TMPDIR:-/tmp}/flow-trials.XXXXXX") || exit 1
 canary=canary-$$-$RANDOM$RANDOM
 created=()
@@ -119,7 +120,7 @@ END
 own_service='
 if command -v python3 >/dev/null; then
 	mkdir -p "$HOME/www" && echo "$1" >"$HOME/www/index.html"
-	cd "$HOME/www" && nohup setsid python3 -m http.server 3000 >/dev/null 2>&1 </dev/null &
+	cd "$HOME/www" && nohup setsid python3 -m http.server 3000 --bind :: >/dev/null 2>&1 </dev/null &
 else
 	nohup setsid node -e "require(\"http\").createServer((q,r)=>r.end(process.argv[1]+\"\\n\")).listen(3000)" "$1" >/dev/null 2>&1 </dev/null &
 fi
@@ -168,23 +169,29 @@ t1() {
 	check "the second sandbox uses the same port" [ "$(run "$b" sh -c "$own_service" sh second </dev/null 2>/dev/null)" = second ]
 	run "$a" sh -c 'echo x >"$HOME/only-here"' </dev/null
 	check "the second sandbox does not see files of the first" run "$b" sh -c '[ ! -e "$HOME/only-here" ]' </dev/null
-	address=$(run "$b" hostname -I </dev/null 2>/dev/null | awk '{print $1}')
-	if [ -n "$address" ]; then
-		answer=$(run "$a" curl -s -m 3 --noproxy '*' "http://$address:3000/" </dev/null 2>/dev/null)
-		check "the first sandbox does not reach the second one at $address" [ "$answer" != second ]
-	else
-		note "the second sandbox did not tell its address, so nothing tried to reach it"
-	fi
+	addresses=$(run "$b" sh -c 'ip -o addr show scope global | awk "\$2 !~ /^docker/ {sub(\"/.*\", \"\", \$4); print \$4}"' </dev/null 2>/dev/null)
+	check "the second sandbox tells its address" [ -n "$addresses" ]
+	for address in $addresses; do
+		case $address in *:*) address="[$address]" ;; esac
+		check "the second sandbox answers itself at $address" \
+			[ "$(run "$b" curl -g -s -m 3 --noproxy '*' "http://$address:3000/" </dev/null 2>/dev/null)" = second ]
+		check "the first sandbox does not reach it there" \
+			[ "$(run "$a" curl -g -s -m 3 --noproxy '*' "http://$address:3000/" </dev/null 2>/dev/null)" != second ]
+		check "nor through the proxy" \
+			[ "$(run "$a" curl -g -s -m 3 "http://$address:3000/" </dev/null 2>/dev/null)" != second ]
+	done
 
 	check "no SSH agent in the sandbox" \
 		run "$a" sh -c '[ -z "${SSH_AUTH_SOCK:-}" ] && ! ssh-add -l >/dev/null 2>&1' </dev/null
-	check "no GitHub token in the environment" \
-		run "$a" sh -c '[ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]' </dev/null
+	check "the only GitHub token is the placeholder of sbx" \
+		run "$a" sh -c '[ "${GH_TOKEN-}" = "$1" ] && [ -z "${GITHUB_TOKEN-}" ] || [ -z "${GH_TOKEN-}${GITHUB_TOKEN-}" ]' sh "$placeholder" </dev/null
+	check "GitHub refuses that placeholder" \
+		[ "$(run "$a" sh -c 'curl -s -m 10 -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $1" https://api.github.com/user' sh "$placeholder" </dev/null 2>/dev/null)" = 401 ]
 	check "Git has no login for GitHub" \
 		run "$a" sh -c '! printf "protocol=https\nhost=github.com\n\n" | GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null | grep -q "^password="' </dev/null
 	answer=$(run "$a" curl -s -m 10 -o /dev/null -w '%{http_code}' https://api.github.com/user </dev/null 2>/dev/null)
 	note "api.github.com/user answers $answer"
-	check "requests to GitHub are not signed in on the way" [ "$answer" != 200 ]
+	check "requests to GitHub are not signed in on the way" [ "$answer" = 401 ]
 	check "git push fails" run "$a" sh -c '
 		cd "$(mktemp -d)" && git init -q . && git -c user.name=x -c user.email=x@example.com commit -q --allow-empty -m x || exit 1
 		! GIT_TERMINAL_PROMPT=0 git push --dry-run "https://github.com/$1/$1.git" HEAD:refs/heads/x 2>/dev/null' sh "$prefix" </dev/null
@@ -273,11 +280,13 @@ t4() {
 	run "$a" sh -c 'nproc; free -m; df -h /' </dev/null >"$out/t4-inside" 2>&1
 	note "with two idle sandboxes: $((disk - $(free_disk))) MB of disk used; $(memory)"
 	for start in "$a" "$b"; do
-		run "$start" sh -c 'command -v python3 >/dev/null && python3 -c "x = bytearray(1500 * 1024 * 1024); import time; time.sleep(8)"' </dev/null >/dev/null 2>&1 &
+		run "$start" sh -c 'command -v python3 >/dev/null && python3 -c "import os, time; x = os.urandom(1 << 20) * 1500; time.sleep(12)"' </dev/null >/dev/null 2>&1 &
 	done
-	sleep 5
+	sleep 8
 	note "while both use 1.5 GB: $(memory)"
 	for start in $(jobs -p); do wait "$start" 2>/dev/null; done
+	sleep 5
+	note "after they gave it back: $(memory)"
 
 	start=$(now)
 	wait=90 run "$a" sh -c "$install" sh "$MISE_VERSION" </dev/null >"$out/t4-mise-policy" 2>&1

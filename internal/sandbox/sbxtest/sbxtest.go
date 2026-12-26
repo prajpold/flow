@@ -55,10 +55,10 @@ func New(t testing.TB) *Fake {
 			t.Fatal(err)
 		}
 	}
-	f.Set("version", `{"client":{"version":"v0.55.1"}}`)
-	f.Set("diagnose", `{"checks":[{"id":"authentication","status":"pass"}]}`)
-	f.Set("policy", `[{"rules":[{"resources":["api.anthropic.com:443"],"decision":"allow"}]}]`)
-	f.Set("probe", `{"allowed":false}`)
+	f.Set("version", `{"client":{"version":"v0.57.0","revision":"0","build_id":"0"},"server":{"state":"running","version":"v0.57.0","api_version":"0.68.0"}}`)
+	f.Set("diagnose", `{"version":"1.1","checks":[{"id":"daemon","name":"Daemon","status":"pass","message":"healthy"},{"id":"authentication","name":"Authentication","status":"pass","message":"authenticated"}],"summary":{"pass":2,"warn":0,"fail":0,"skip":0}}`)
+	f.Set("policy", `{"rules":[{"id":"default-ai-services","scope":"global","applies_to":"all","resource_type":"network","decision":"allow","resources":["api.anthropic.com:443","**.openai.com:443"],"status":"active","actions":["net:connect:tcp"]}]}`)
+	f.Set("probe", `{"action":"net:connect:tcp","allowed":false,"context":"global","deny_kind":"implicit","governance":{"active":false},"reason":"No matching allow rule (default deny)","type":"network"}`)
 	f.Program("claude", `[ "$1" = --version ] && echo "2.1.300 (Claude Code)"`)
 	t.Setenv(variable, dir)
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
@@ -167,6 +167,9 @@ func sbx(dir string, args []string) int {
 			fmt.Println(read(dir, "policy"))
 		case "check":
 			fmt.Println(read(dir, "probe"))
+			if !strings.Contains(read(dir, "probe"), `"allowed":true`) {
+				return 1
+			}
 		case "allow":
 			name := value("--sandbox")
 			if !exists(name) {
@@ -179,7 +182,7 @@ func sbx(dir string, args []string) int {
 	case "secret":
 		text := read(dir, "secret-"+value("--service"))
 		if slices.Contains(args, "--json") && text == "" {
-			text = "[]"
+			text = `{"secrets":[]}`
 		}
 		fmt.Println(text)
 	case "ls":
@@ -194,7 +197,7 @@ func sbx(dir string, args []string) int {
 		}
 		text := read(dir, "inspect")
 		if text == "" {
-			text = `{"name":"x","workspace":"","mounts":[]}`
+			text = `{"name":"x","agent":"claude","state":"running","auth_mode":"none","runtime_mounts":[],"host_mounts":[],"working_dir":"","effective_working_dir":"/home/agent/workspace"}`
 		}
 		fmt.Println(text)
 	case "create":
@@ -253,7 +256,7 @@ func execute(dir string, args []string, exists func(string) bool, status func(na
 	cmd := exec.Command(program, argv[1:]...)
 	cmd.Env = []string{
 		"HOME=" + filepath.Join(box, "home"), "PATH=" + filepath.Join(dir, "bin") + ":" + os.Getenv("PATH"),
-		"GIT_CONFIG_NOSYSTEM=1", "FAKE_BOX=" + box, "TMPDIR=" + os.TempDir(), variable + "=" + dir, "GORACE=atexit_sleep_ms=0",
+		"GIT_CONFIG_NOSYSTEM=1", "GH_TOKEN=gho_sbxproxymanaged", "FAKE_BOX=" + box, "TMPDIR=" + os.TempDir(), variable + "=" + dir, "GORACE=atexit_sleep_ms=0",
 	}
 	for j, a := range args[:i-1] {
 		switch a {

@@ -83,7 +83,7 @@ func TestLifecycle(t *testing.T) {
 	if f.Status(name) != "stopped" {
 		t.Fatal(f.Status(name))
 	}
-	if got := output(t, b, `echo "$FLOW_TASK $DISABLE_AUTOUPDATER"`); got != "task 1" || f.Status(name) != "running" {
+	if got := output(t, b, `echo "$FLOW_TASK $DISABLE_AUTOUPDATER$GH_TOKEN$GITHUB_TOKEN"`); got != "task 1" || f.Status(name) != "running" {
 		t.Fatal(got, f.Status(name))
 	}
 	must(t, b.Remove(ctx))
@@ -121,16 +121,19 @@ func TestChecks(t *testing.T) {
 		"good":             {"x", "", ""},
 		"old version":      {"version", `{"version":"0.54.9"}`, "brew upgrade"},
 		"no version":       {"version", `{}`, "no version"},
-		"logged out":       {"diagnose", `{"checks":[{"id":"docker.auth","status":"fail"}]}`, "sbx login"},
+		"logged out":       {"diagnose", `{"checks":[{"id":"authentication","status":"fail"}]}`, "sbx login"},
+		"login not known":  {"diagnose", `{"checks":[]}`, "unexpected answer"},
 		"SSH agent":        {"setting-ssh.agentForwardingEnabled", "true", "sbx settings set ssh.agentForwardingEnabled false"},
 		"Chrome":           {"setting-claude.chrome", "true", "claude.chrome"},
 		"remote control":   {"setting-claude.remoteControl", "null", "claude.remoteControl"},
-		"allow all":        {"policy", `[{"rules":[{"resources":["**"]}]}]`, "sbx policy init balanced"},
-		"allow all ports":  {"policy", `{"a":["**:443"]}`, "sbx policy init balanced"},
-		"allow all IPv4":   {"policy", `{"a":["0.0.0.0/0"]}`, "sbx policy init balanced"},
+		"allow all":        {"policy", `{"rules":[{"resources":["a.example.com:443","**"]}]}`, "sbx policy init balanced"},
+		"allow all ports":  {"policy", `{"rules":[{"resources":["**:443"]}]}`, "sbx policy init balanced"},
+		"allow all IPv4":   {"policy", `{"rules":[{"resources":["0.0.0.0/0"]}]}`, "sbx policy init balanced"},
 		"bad policy":       {"policy", `none`, "unexpected answer"},
-		"probe allowed":    {"probe", `{"decision":"allow"}`, "sbx policy init balanced"},
-		"probe unreadable": {"probe", `{}`, "cannot read"},
+		"no rules":         {"policy", `{"items":[]}`, "unexpected answer"},
+		"empty rule":       {"policy", `{"rules":[{"id":"x"}]}`, "unexpected answer"},
+		"probe allowed":    {"probe", `{"allowed":true}`, "sbx policy init balanced"},
+		"probe unreadable": {"probe", `{}`, "unexpected answer"},
 		"GitHub secret":    {"secret-github", "github", "GitHub account"},
 		"API key":          {"secret-anthropic", `[{"service":"anthropic","type":"api-key"}]`, "paid API key"},
 		"OAuth login":      {"secret-anthropic", `[{"service":"anthropic","type":"oauth"}]`, ""},
@@ -138,7 +141,10 @@ func TestChecks(t *testing.T) {
 		"workspace":        {"inspect", `{"workspace":"` + host + `"}`, "can reach " + host},
 		"read-only mount":  {"inspect", `{"mounts":[{"source":"` + host + `","target":"/x"}]}`, "can reach"},
 		"mount pair":       {"inspect", `{"binds":["` + host + `:/x:ro"]}`, "can reach"},
-		"inner paths":      {"inspect", `{"mounts":[{"target":"/tmp"}],"effective_working_dir":"/home/agent/workspace","state":"/tmp"}`, ""},
+		"host mount":       {"inspect", `{"host_mounts":[{"container_target":"` + host + `","host_path":"` + host + `","read_only":false}],"runtime_mounts":[],"working_dir":""}`, "can reach " + host},
+		"unknown mount":    {"inspect", `{"host_mounts":[{"id":"x"}],"runtime_mounts":[]}`, "has host_mounts"},
+		"mounts not known": {"inspect", `{"name":"x"}`, "did not tell host_mounts"},
+		"inner paths":      {"inspect", `{"host_mounts":[],"runtime_mounts":[],"mounts":[{"target":"/tmp"}],"effective_working_dir":"/home/agent/workspace","state":"/tmp"}`, ""},
 	} {
 		t.Run(what, func(t *testing.T) {
 			f, b := create(t)

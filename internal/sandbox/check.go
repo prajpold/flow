@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/prajpold/flow/internal/engine"
@@ -72,9 +73,9 @@ func (c CLI) checkVersion(ctx context.Context) error {
 }
 
 func (c CLI) checkLogin(ctx context.Context) error {
-	out, err := c.loggedOut(ctx)
-	if out {
-		return errors.New("sbx is not logged in to Docker, run: sbx login")
+	in, err := c.loggedIn(ctx)
+	if err == nil && !in {
+		err = errors.New("sbx is not logged in to Docker, run: sbx login")
 	}
 	return err
 }
@@ -89,27 +90,18 @@ func (c CLI) checkSetting(ctx context.Context, key string) error {
 
 func (c CLI) checkPolicy(ctx context.Context, name string) error {
 	const fix = "the network policy allows every address, run: sbx policy init balanced"
-	rules, err := c.allowRules(ctx, name)
+	hosts, err := c.allowed(ctx, name)
 	if err != nil {
 		return err
 	}
-	open := false
-	walk(rules, func(_, value string) { open = open || everything(value) })
-	if open {
+	if slices.ContainsFunc(hosts, everything) {
 		return errors.New(fix)
 	}
-	answer, err := c.probePolicy(ctx, name)
-	if err != nil {
-		return err
+	allowed, err := c.probe(ctx, name)
+	if err == nil && allowed {
+		err = errors.New(fix)
 	}
-	allowed, denied := decision(answer)
-	switch {
-	case allowed:
-		return errors.New(fix)
-	case !denied:
-		return errors.New("cannot read the answer of sbx policy check network")
-	}
-	return nil
+	return err
 }
 
 func everything(rule string) bool {
@@ -122,31 +114,6 @@ func everything(rule string) bool {
 		return true
 	}
 	return false
-}
-
-func decision(v any) (allowed, denied bool) {
-	switch v := v.(type) {
-	case []any:
-		for _, item := range v {
-			a, d := decision(item)
-			allowed, denied = allowed || a, denied || d
-		}
-	case map[string]any:
-		for key, item := range v {
-			switch strings.ToLower(key) {
-			case "allowed", "decision", "effect", "result", "verdict", "status":
-				switch text := strings.ToLower(fmt.Sprint(item)); text {
-				case "true", "allow", "allowed":
-					allowed = true
-				case "false", "deny", "denied", "default-deny":
-					denied = true
-				}
-			}
-			a, d := decision(item)
-			allowed, denied = allowed || a, denied || d
-		}
-	}
-	return allowed, denied
 }
 
 func (c CLI) scopes(name string) [][]string {
@@ -225,6 +192,14 @@ func (b Box) checkMounts(ctx context.Context) error {
 	})
 	if found != "" {
 		return fmt.Errorf("sandbox %s can reach %s on this computer, remove it with: sbx rm %s", b.Name, found, b.Name)
+	}
+	fields, _ := info.(map[string]any)
+	for _, key := range []string{"host_mounts", "runtime_mounts"} {
+		if list, ok := fields[key].([]any); !ok {
+			return fmt.Errorf("sbx inspect did not tell %s of sandbox %s", key, b.Name)
+		} else if len(list) != 0 {
+			return fmt.Errorf("sandbox %s has %s, remove it with: sbx rm %s", b.Name, key, b.Name)
+		}
 	}
 	return nil
 }

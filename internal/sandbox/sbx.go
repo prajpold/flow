@@ -26,7 +26,7 @@ const (
 	stopTimeout  = 2 * time.Minute
 	pipeWait     = 3 * time.Second
 	maxAnswer    = 8 << 20
-	probeHost    = "flow-policy-probe.example.net"
+	probeHost    = "flow-policy-probe.example.net:443"
 )
 
 type CLI struct{ Program string }
@@ -96,15 +96,15 @@ func (c CLI) answer(ctx context.Context, args ...string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return decode(data, args)
-}
-
-func decode(data []byte, args []string) (any, error) {
 	var v any
-	if err := json.Unmarshal(data, &v); err != nil {
-		return nil, fmt.Errorf("%w: unexpected answer of sbx %s", engine.ErrSandbox, strings.Join(args, " "))
+	if json.Unmarshal(data, &v) != nil {
+		return nil, unexpected(args)
 	}
 	return v, nil
+}
+
+func unexpected(args []string) error {
+	return fmt.Errorf("%w: unexpected answer of sbx %s", engine.ErrSandbox, strings.Join(args, " "))
 }
 
 var semver = regexp.MustCompile(`(?:^|[^0-9.])(([0-9]+)\.([0-9]+)\.[0-9]+)`)
@@ -123,7 +123,7 @@ func (c CLI) version(ctx context.Context) (text string, major, minor int, err er
 	return string(m[1]), major, minor, nil
 }
 
-func (c CLI) loggedOut(ctx context.Context) (bool, error) {
+func (c CLI) loggedIn(ctx context.Context) (bool, error) {
 	args := []string{"diagnose", "--json"}
 	data, err := c.run(ctx, shortCommand, nil, args...)
 	if len(data) == 0 && err != nil {
@@ -132,17 +132,14 @@ func (c CLI) loggedOut(ctx context.Context) (bool, error) {
 	var report struct {
 		Checks []struct{ ID, Status string }
 	}
-	if json.Unmarshal(data, &report) != nil {
-		_, err := decode(nil, args)
-		return false, err
-	}
-	for _, check := range report.Checks {
-		id, status := strings.ToLower(check.ID), strings.ToLower(check.Status)
-		if (strings.Contains(id, "auth") || strings.Contains(id, "login")) && (strings.HasPrefix(status, "fail") || status == "error") {
-			return true, nil
+	if json.Unmarshal(data, &report) == nil {
+		for _, check := range report.Checks {
+			if check.ID == "authentication" {
+				return check.Status == "pass", nil
+			}
 		}
 	}
-	return false, nil
+	return false, unexpected(args)
 }
 
 func (c CLI) setting(ctx context.Context, key string) (string, error) {
@@ -150,22 +147,43 @@ func (c CLI) setting(ctx context.Context, key string) (string, error) {
 	return strings.TrimSpace(string(data)), err
 }
 
-func (c CLI) allowRules(ctx context.Context, name string) (any, error) {
-	return c.answer(ctx, append([]string{"policy", "ls"}, append(optional(name), "--type", "network", "--decision", "allow", "--json")...)...)
+func (c CLI) allowed(ctx context.Context, name string) ([]string, error) {
+	args := append([]string{"policy", "ls"}, append(optional(name), "--type", "network", "--decision", "allow", "--json")...)
+	data, err := c.run(ctx, shortCommand, nil, args...)
+	if err != nil {
+		return nil, err
+	}
+	var answer struct {
+		Rules *[]struct{ Resources []string }
+	}
+	if json.Unmarshal(data, &answer) != nil || answer.Rules == nil {
+		return nil, unexpected(args)
+	}
+	var hosts []string
+	for _, rule := range *answer.Rules {
+		if len(rule.Resources) == 0 {
+			return nil, unexpected(args)
+		}
+		hosts = append(hosts, rule.Resources...)
+	}
+	return hosts, nil
 }
 
-func (c CLI) probePolicy(ctx context.Context, name string) (any, error) {
+func (c CLI) probe(ctx context.Context, name string) (allowed bool, err error) {
 	args := []string{"policy", "check", "network", "--json"}
 	if name != "" {
 		args = append(args, "--sandbox", name)
 	}
 	args = append(args, probeHost)
 	data, err := c.run(ctx, shortCommand, nil, args...)
-	v, bad := decode(data, args)
-	if bad != nil && err != nil {
-		return nil, err
+	if len(data) == 0 && err != nil {
+		return false, err
 	}
-	return v, bad
+	var answer struct{ Allowed *bool }
+	if json.Unmarshal(data, &answer) != nil || answer.Allowed == nil {
+		return false, unexpected(args)
+	}
+	return *answer.Allowed, nil
 }
 
 func (c CLI) secretNames(ctx context.Context, service string, scope ...string) (string, error) {
@@ -189,8 +207,7 @@ func (c CLI) List(ctx context.Context) ([]Info, error) {
 	}
 	var list []Info
 	if json.Unmarshal(data, &list) != nil {
-		_, err := decode(nil, args)
-		return nil, err
+		return nil, unexpected(args)
 	}
 	for _, i := range list {
 		if i.Name == "" || i.Status == "" {
@@ -263,7 +280,8 @@ func (c CLI) exec(ctx context.Context, name, dir, task string, tty bool, argv []
 	if tty {
 		mode = "-it"
 	}
-	args := []string{"exec", mode, "--no-progress", "-w", dir, "-e", "FLOW_TASK=" + task, "-e", "DISABLE_AUTOUPDATER=1", name, "--"}
+	args := []string{"exec", mode, "--no-progress", "-w", dir, "-e", "FLOW_TASK=" + task, "-e", "DISABLE_AUTOUPDATER=1", name, "--",
+		"/usr/bin/env", "-u", "GH_TOKEN", "-u", "GITHUB_TOKEN"}
 	return c.command(ctx, append(args, argv...)...)
 }
 
@@ -282,8 +300,7 @@ func (c CLI) publish(ctx context.Context, name string, port int) (address string
 		Sandbox int    `json:"sandbox_port"`
 	}
 	if json.Unmarshal(data, &list) != nil {
-		_, err := decode(nil, args)
-		return "", err
+		return "", unexpected(args)
 	}
 	for _, p := range list {
 		if p.Sandbox == port && p.Host > 0 && p.IP == "127.0.0.1" {
