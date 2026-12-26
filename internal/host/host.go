@@ -16,6 +16,7 @@ import (
 	"github.com/prajpold/flow/internal/config"
 	"github.com/prajpold/flow/internal/engine"
 	"github.com/prajpold/flow/internal/gitx"
+	"github.com/prajpold/flow/internal/openspec"
 	"github.com/prajpold/flow/internal/repos"
 	"github.com/prajpold/flow/internal/sandbox"
 	"github.com/prajpold/flow/internal/state"
@@ -77,7 +78,8 @@ func (h tasks) Tools(st state.State) *engine.Tools {
 	b := h.task(st)
 	agent := &claude.Claude{
 		Box: b.With(b.env.Claude...), Auth: h.provider, ExtraArgs: h.user.ClaudeExtraArgs, Port: st.PortBase,
-		Home: h.Store().ClaudeHome,
+		Home:   h.Store().ClaudeHome,
+		Skills: func() (map[string]string, error) { return h.Store().Skills(openspec.Version) },
 	}
 	t := &engine.Tools{Sandbox: b, Claude: agent}
 	for i, r := range st.Repos {

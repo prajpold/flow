@@ -9,6 +9,7 @@ import (
 
 	"github.com/prajpold/flow/internal/engine"
 	"github.com/prajpold/flow/internal/host"
+	"github.com/prajpold/flow/internal/plan"
 	"github.com/prajpold/flow/internal/repos"
 	"github.com/prajpold/flow/internal/state"
 )
@@ -18,6 +19,9 @@ type Item struct {
 	Label   string
 	State   state.State
 	Running bool
+	Drafts  int
+	Done    int
+	All     int
 }
 
 type Overview struct {
@@ -33,7 +37,8 @@ type Backend interface {
 	Create(ctx context.Context, repos []string, description string, progress func(string)) (slug string, warnings []string, plan func() error, err error)
 	Act(ctx context.Context, slug string, action state.Action, text string) error
 	Cancel(slug string) error
-	Plan(slug string) (string, error)
+	Plan(ctx context.Context, slug string) (PlanData, error)
+	Draft(slug, id, text string) (plan.Comments, error)
 	Notes(slug string) ([]state.Note, error)
 	SaveNotes(slug string, notes []state.Note) error
 	Code(ctx context.Context, slug string) ([]engine.RepoCode, error)
@@ -83,9 +88,26 @@ func (r Real) Overview() (Overview, error) {
 		if label == "" {
 			label = t.State.Main().Name
 		}
-		out.Items = append(out.Items, Item{Name: name, Label: label, State: t.State, Running: t.Running})
+		item := Item{Name: name, Label: label, State: t.State, Running: t.Running}
+		if err := r.details(&item); err != nil {
+			out.Errors = append(out.Errors, err.Error())
+		}
+		out.Items = append(out.Items, item)
 	}
 	return out, nil
+}
+
+func (r Real) details(it *Item) (err error) {
+	task := r.task(it.State.Slug)
+	if it.State.Phase == state.PlanReview {
+		comments, err := task.Comments()
+		it.Drafts = len(comments.Drafts)
+		return err
+	}
+	if it.State.Phase.Working() || it.State.Phase == state.Blocked {
+		it.Done, it.All, err = task.Progress()
+	}
+	return err
 }
 
 func (r Real) name(st state.State) (string, error) {
@@ -165,7 +187,26 @@ func (r Real) Cancel(slug string) error {
 	return e.Cancel()
 }
 
-func (r Real) Plan(slug string) (string, error) { return r.task(slug).Read(state.PlanFile) }
+func (r Real) Plan(ctx context.Context, slug string) (PlanData, error) {
+	e, err := r.Host.Task(slug)
+	if err != nil {
+		return PlanData{}, err
+	}
+	v, found, err := e.PlanView(ctx)
+	if err != nil || found {
+		return PlanData{View: v}, err
+	}
+	text, err := r.task(slug).Read(state.LegacyPlanFile)
+	return PlanData{Old: text}, err
+}
+
+func (r Real) Draft(slug, id, text string) (plan.Comments, error) {
+	e, err := r.Host.Task(slug)
+	if err != nil {
+		return plan.Comments{}, err
+	}
+	return e.Draft(id, text)
+}
 
 func (r Real) Notes(slug string) ([]state.Note, error) { return r.task(slug).Notes() }
 

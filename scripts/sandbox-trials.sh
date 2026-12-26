@@ -3,7 +3,7 @@ usage() {
 	cat <<'END'
 Checks how the real Docker Sandboxes behave. Claude is never started.
 
-  scripts/sandbox-trials.sh [t1] [t3] [t4] [t5] [t7]
+  scripts/sandbox-trials.sh [t1] [t3] [t4] [t5] [t7] [t8]
 
   t1  isolation: files and services of this computer, other sandboxes, SSH, GitHub
   t3  sbx exec: binary data, exit codes, signals, stop and start
@@ -12,6 +12,8 @@ Checks how the real Docker Sandboxes behave. Claude is never started.
       images and npm packages inside the sandbox, so it takes a few minutes
   t7  two tasks in one sandbox: ending the processes and containers of one of them,
       Gradle and Kotlin daemons, two worktrees of one repository; downloads Java
+  t8  OpenSpec in the sandbox: installing it from npm, checking and archiving a change;
+      downloads Node
 
 Without arguments it runs all of them, each in its own one or two sandboxes. It needs
 sbx that is installed, logged in and has a network policy. It creates and
@@ -25,11 +27,11 @@ umask 077
 trials=()
 for a in "$@"; do
 	case $a in
-	t1 | t3 | t4 | t5 | t7) trials+=("$a") ;;
+	t1 | t3 | t4 | t5 | t7 | t8) trials+=("$a") ;;
 	*) usage; exit 2 ;;
 	esac
 done
-[ ${#trials[@]} -gt 0 ] || trials=(t1 t3 t4 t5 t7)
+[ ${#trials[@]} -gt 0 ] || trials=(t1 t3 t4 t5 t7 t8)
 for p in sbx python3 perl curl; do
 	command -v "$p" >/dev/null || { echo "missing program: $p" >&2; exit 2; }
 done
@@ -532,6 +534,8 @@ END
 node check.js "$1"'
 
 MISE_VERSION=2026.12.17
+NODE_VERSION=22.24.0
+OPENSPEC_VERSION=2.4.2
 HOSTS=github.com:443,api.github.com:443,objects.githubusercontent.com:443,release-assets.githubusercontent.com:443,mise-versions.jdx.dev:443,nodejs.org:443
 JAVA_HOSTS=mise-java.jdx.dev:443,download.java.net:443,services.gradle.org:443,downloads.gradle.org:443
 install='
@@ -557,6 +561,53 @@ echo "plugins { kotlin(\"jvm\") version \"2.2.0\" }
 repositories { mavenCentral() }" >build.gradle.kts
 echo "fun main() = println(1)" >src/main/kotlin/Main.kt
 ../mise exec java@21 gradle@8.14 -- gradle --console=plain compileKotlin'
+
+openspec='
+'"${install%./mise install*}"'
+./mise install node@"$2" || exit 3
+PATH=$(./mise where node@"$2")/bin:$PATH
+export PATH OPENSPEC_TELEMETRY=0
+npm install --prefix "$HOME/openspec" --ignore-scripts --no-audit --no-fund --no-save @fission-ai/openspec@"$3" || exit 5
+echo "node $(node --version), openspec $("$HOME/openspec/node_modules/.bin/openspec" --version)"'
+project='
+export MISE_DATA_DIR="$HOME/trial/data"
+PATH="$HOME/openspec/node_modules/.bin:$("$HOME/trial/mise" where node@"$1")/bin:$PATH"
+export OPENSPEC_TELEMETRY=0 HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 http_proxy=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9
+shift
+change() {
+	d=openspec/changes/$1
+	mkdir -p "$d"
+	printf "schema: spec-driven\ncreated: 2026-01-01\n" >"$d/.openspec.yaml"
+	printf "# Proposal\n\n## Why\n\nLock accounts after 5 failed attempts to sign in.\n\n## What Changes\n\n- Add the counter.\n" >"$d/proposal.md"
+	printf "# Tasks\n\n## 1. Implementation\n\n- [x] 1.1 Add the counter.\n" >"$d/tasks.md"
+	[ -n "$2" ] || { echo "skip_specs: true" >>"$d/.openspec.yaml"; return; }
+	mkdir -p "$d/specs/login-limit"
+	printf "# Spec Delta\n\n## Purpose\n\nProtects accounts from password guessing by limiting failed attempts.\n\n## %s Requirements\n\n### Requirement: %s\n\nThe system SHALL lock an account after %s failed attempts.\n\n#### Scenario: Last failure\n\n- **WHEN** a user fails to sign in too often\n- **THEN** the account is locked\n" "$2" "$3" "$4" >"$d/specs/login-limit/spec.md"
+}
+cd "$HOME/trial" || exit 1
+'
+t8() {
+	local a=$prefix-t8a spec=openspec/specs/login-limit/spec.md
+	create "$a"
+	quiet box policy allow network --sandbox "$a" "$HOSTS"
+	wait=400 run "$a" sh -c "$openspec" sh "$MISE_VERSION" "$NODE_VERSION" "$OPENSPEC_VERSION" </dev/null >"$out/openspec.log" 2>&1
+	check "OpenSpec installs from npm without install scripts" test $? = 0
+	note "$(tail -1 "$out/openspec.log")"
+	in_project() { run "$a" sh -c "$project$1" sh "$NODE_VERSION" </dev/null >"$out/json/$2" 2>"$out/json/$2.err"; }
+	mkdir -p "$out/json"
+	in_project 'mkdir -p project && cd project && change add ADDED Lockout 5 && openspec validate add --strict --json' validate
+	check "a new requirement passes validate --strict without network" test $? = 0
+	in_project 'cd project && openspec archive add --yes --json' archive
+	check "archive --yes --json works without network" test $? = 0
+	in_project "cd project && grep -c 'after 5 failed' $spec && ls openspec/changes/archive" archived
+	check "archive updated the requirements and moved the change" grep -q -- "-add$" "$out/json/archived"
+	in_project 'cd project && change bad MODIFIED Missing 6 && openspec validate bad --strict --json' validate-missing
+	note "validate --strict of a change to a missing requirement: exit code $?"
+	in_project 'cd project && openspec archive bad --yes --json' archive-missing
+	check "archive refuses a change to a missing requirement" test $? != 0
+	in_project 'cd project && rm -r openspec/changes/bad && change fix && openspec validate fix --strict --json && openspec archive fix --yes --json' skip
+	check "a change without requirements passes and is archived" test $? = 0
+}
 
 for t in "${trials[@]}"; do
 	echo "== $t" | tee -a "$out/report"

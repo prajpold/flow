@@ -141,6 +141,9 @@ func (s *session) recover(ctx context.Context) error {
 	if err := s.rest(ctx); err != nil {
 		return fmt.Errorf("work was interrupted earlier: %w", err)
 	}
+	if s.st.Legacy() {
+		return nil
+	}
 	if !s.st.Phase.Working() {
 		return s.update(func(*state.State) {})
 	}
@@ -163,7 +166,9 @@ func (s *session) update(change func(*state.State)) error {
 		next.Step = ""
 		next.Iteration = nil
 	}
-	next.SchemaVersion = state.SchemaVersion
+	if !next.Legacy() {
+		next.SchemaVersion = state.SchemaVersion
+	}
 	next.UpdatedAt = time.Now().UTC()
 	next.Clock(s.st, next.UpdatedAt)
 	if err := s.task.Save(next); err != nil {
@@ -268,6 +273,9 @@ func (s *session) create(ctx context.Context, description string) (release func(
 		return release, err
 	}
 	s.Tools = s.Host.Tools(s.st)
+	if err := s.supported(ctx); err != nil {
+		return release, err
+	}
 	if release, err = s.slot(ctx); err != nil {
 		return release, err
 	}
@@ -313,36 +321,39 @@ func (s *session) prepare(ctx context.Context) (version string, err error) {
 
 func (e *Engine) Approve(ctx context.Context) error {
 	return e.withTask(ctx, state.ActApprove, func(ctx context.Context, s *session) error {
-		if plan, err := s.task.Read(state.PlanFile); err != nil {
+		_, sum, found, err := s.task.Plan()
+		if err != nil {
 			return err
-		} else if strings.TrimSpace(plan) == "" {
-			return usage("the plan is empty, fix it with: flow edit-plan")
+		}
+		if !found {
+			return usage("there is no plan, ask for a new one with: flow replan \"<notes>\"")
 		}
 		if err := s.requireAllClean(ctx); err != nil {
 			return err
 		}
-		s.sent = true
-		return s.start(ctx, func(st *state.State) { st.Phase = state.Implement })
+		return s.start(ctx, func(st *state.State) { st.Phase, st.PlanSHA = state.Implement, sum })
 	})
 }
 
 func (e *Engine) Replan(ctx context.Context, notes string) error {
 	return e.withTask(ctx, state.ActReplan, func(ctx context.Context, s *session) error {
-		saved, err := s.task.Notes()
+		p, _, _, err := s.task.Plan()
 		if err != nil {
 			return err
 		}
-		all := joinNotes(state.NotesText(saved, false), notes)
-		if all == "" {
-			return usage("no notes; use flow replan \"<notes>\"")
+		comments, err := s.task.Comments()
+		if err != nil {
+			return err
+		}
+		if comments.Send(p, notes); len(comments.SentFor(p.Revision)) == 0 {
+			return usage("no comments; write them in flow tui or use flow replan \"<notes>\"")
 		}
 		if err := s.requireAllClean(ctx); err != nil {
 			return err
 		}
-		if err := s.task.Write(state.PlanNotesFile, []byte(all+"\n")); err != nil {
+		if err := s.task.SaveComments(comments); err != nil {
 			return err
 		}
-		s.sent = true
 		return s.start(ctx, func(st *state.State) { st.Phase = state.Plan })
 	})
 }
@@ -417,7 +428,7 @@ func (e *Engine) Rework(ctx context.Context, notes string) error {
 		if err != nil {
 			return err
 		}
-		all := joinNotes(saved, state.NotesText(lines, true), notes)
+		all := joinNotes(saved, state.NotesText(lines), notes)
 		if all == "" {
 			return usage("no notes; use flow rework \"<notes>\"")
 		}
@@ -490,6 +501,12 @@ func (e *Engine) resume(ctx context.Context, action state.Action, hint string) e
 				step = state.StepTests
 			}
 		}
+		loops := s.st.LoopCount
+		if step == state.StepArchive && s.st.Blocked.Reason != state.OpenSpecFailed {
+			if step = state.StepTests; loops > 0 {
+				loops--
+			}
+		}
 		if strings.TrimSpace(hint) != "" {
 			if err := s.task.Write(state.HintFile, []byte(strings.TrimSpace(hint)+"\n")); err != nil {
 				return err
@@ -500,7 +517,7 @@ func (e *Engine) resume(ctx context.Context, action state.Action, hint string) e
 			if action == state.ActResetLoops {
 				newRound(st)
 			}
-			st.Phase, st.Step = st.Blocked.ResumePhase, step
+			st.Phase, st.Step, st.LoopCount = st.Blocked.ResumePhase, step, min(st.LoopCount, loops)
 		})
 	})
 }

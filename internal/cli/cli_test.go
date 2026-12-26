@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -20,7 +19,7 @@ func TestFromPlanToMerge(t *testing.T) {
 	h := newHost(t)
 	h.log = "\x1b[31mreading the code\x1b[0m\n"
 	h.want(0, "", "plan", "task", "--repo", "project", "--repo", "me/web", "--branch", "feat/x")
-	h.contains(&h.stdout, "Task "+slug, "reading the code", "# Task plan", "[PLAN_REVIEW] feat/x", "Next: flow approve")
+	h.contains(&h.stdout, "Task "+slug, "reading the code", "Make the task work", "[PLAN_REVIEW] feat/x", "Next: flow approve")
 	if strings.ContainsAny(h.stdout.String(), "\x1b\a") {
 		t.Fatalf("control sequences on the screen: %q", &h.stdout)
 	}
@@ -174,7 +173,7 @@ func TestUsageErrors(t *testing.T) {
 	h := newHost(t)
 	for _, args := range [][]string{
 		{"unknown"}, {"plan"}, {"plan", ""}, {"plan", "a", "b"}, {"status", "x"}, {"status", "--xml"},
-		{"rework", "a", "b"}, {"approve"}, {"rework", "x"}, {"edit-plan"}, {"help", "unknown"},
+		{"rework", "a", "b"}, {"approve"}, {"rework", "x"}, {"show-plan"}, {"help", "unknown"},
 		{"plan", "x", "--task", "y"}, {"repo", "x"}, {"repo", "add"}, {"files", "list"}, {"shell", "--port", "x"}, {"up"}, {"trust"},
 	} {
 		h.want(2, "", args...)
@@ -288,32 +287,30 @@ func TestInterrupt(t *testing.T) {
 	}
 }
 
-func TestInterruptInChildIsIgnored(t *testing.T) {
+func TestShowPlan(t *testing.T) {
 	h := newHost(t)
+	h.want(2, "", "show-plan")
 	h.want(0, "", "plan", "task")
-	h.user.EditorCmd = []string{h.script("kill -INT $PPID; sleep 0.2")}
-	h.want(0, "", "edit-plan")
-}
+	h.want(0, "", "show-plan")
+	h.contains(&h.stdout, "Goal\n  Make the task work", "1. Start it", "> main.go:1-1: Here", "*   1  package main", "it runs (step 1)", "No requirement changes")
+	h.want(0, "", "show-plan", "--json")
+	if strings.ContainsRune(h.stdout.String(), 0x1b) || !json.Valid(h.stdout.Bytes()) {
+		t.Fatalf("%q", &h.stdout)
+	}
+	h.want(0, "", "approve")
+	h.want(0, "", "show-plan")
+	h.contains(&h.stdout, "Tasks done: 1/1")
 
-func TestEditPlan(t *testing.T) {
-	h := newHost(t)
-	h.want(0, "", "plan", "task")
-	h.user.EditorCmd = []string{h.script(`pwd -P > pwd.txt; echo "$1" > "$2"; chmod 644 "$2"`), "new plan"}
-	h.want(0, "", "edit-plan")
 	task := h.store().Task(slug)
-	if got, _ := task.Read(state.PlanFile); got != "new plan\n" {
-		t.Fatalf("plan: %q", got)
+	if err := task.Remove(state.PlanFile); err != nil {
+		t.Fatal(err)
 	}
-	want, _ := filepath.EvalSymlinks(task.Dir)
-	if got, _ := task.Read("pwd.txt"); strings.TrimSpace(got) != want {
-		t.Fatalf("the editor started in %s", got)
+	if err := task.Write(state.LegacyPlanFile, []byte("# Old plan\n")); err != nil {
+		t.Fatal(err)
 	}
-	if info, _ := os.Stat(task.Path(state.PlanFile)); info.Mode().Perm() != 0o600 {
-		t.Fatal(info.Mode())
-	}
-	h.user.EditorCmd = []string{"flow-no-such-editor"}
-	h.want(1, "", "edit-plan")
-	h.contains(&h.stderr, "editor_cmd")
+	h.want(0, "", "show-plan")
+	h.contains(&h.stdout, "# Old plan")
+	h.want(2, "", "show-plan", "--json")
 }
 
 func TestTUINeedsTerminal(t *testing.T) {

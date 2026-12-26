@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prajpold/flow/internal/openspec"
 	"github.com/prajpold/flow/internal/state"
 )
 
@@ -20,64 +21,15 @@ const (
 	tailBytes    = 64 << 10
 )
 
-func (s *session) plan(ctx context.Context) error {
-	if err := s.ready(ctx, true); err != nil {
-		return err
-	}
-	req, err := s.planRequest()
-	if err != nil {
-		return err
-	}
-	if err := s.unchanged(ctx, nil); err != nil {
-		return err
-	}
-	var plan string
-	err = s.claude(ctx, s.Timeouts.Plan, func(ctx context.Context, call Call) error {
-		var err error
-		req.Call = call
-		plan, err = s.Claude.Plan(ctx, req)
-		if errors.Is(err, ErrNoOutput) {
-			plan, err = "", nil
-		}
-		return err
-	})
-	if err != nil {
-		return err
-	}
-	if err := s.unchanged(ctx, nil); err != nil {
-		return err
-	}
-	if strings.TrimSpace(plan) == "" {
-		return stop(state.PlanMissing, "Claude returned no plan")
-	}
-	if err := s.task.Write(state.PlanFile, []byte(plan)); err != nil {
-		return err
-	}
-	if err := s.update(func(st *state.State) { st.Phase = state.PlanReview }); err != nil {
-		return err
-	}
-	return s.task.Archive(time.Now(), state.PlanNotesFile, state.HintFile)
-}
-
-func (s *session) planRequest() (req PlanRequest, err error) {
-	if req.Task, err = s.task.Read(state.TaskFile); err != nil {
-		return req, err
-	}
-	if req.Hint, err = s.task.Read(state.HintFile); err != nil {
-		return req, err
-	}
-	if req.Notes, err = s.task.Read(state.PlanNotesFile); err != nil || req.Notes == "" {
-		return req, err
-	}
-	req.Previous, err = s.task.Read(state.PlanFile)
-	return req, err
-}
-
 func (s *session) implement(ctx context.Context) error {
 	if err := s.ready(ctx, true); err != nil {
 		return err
 	}
-	plan, err := s.task.Read(state.PlanFile)
+	p, err := s.commitPlan(ctx)
+	if err != nil {
+		return err
+	}
+	text, err := s.planText(ctx, p)
 	if err != nil {
 		return err
 	}
@@ -85,23 +37,28 @@ func (s *session) implement(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	err = s.agentWork(ctx, "implement", s.Timeouts.Implement, func(ctx context.Context, call Call) error {
-		return s.Claude.Implement(ctx, ImplementRequest{Call: call, Plan: plan, Hint: hint})
+	message := ""
+	err = s.agentWork(ctx, "implement", s.Timeouts.Implement, func(ctx context.Context, call Call) (err error) {
+		message, err = s.Claude.Implement(ctx, ImplementRequest{Call: call, Plan: text, Hint: hint})
+		return err
 	})
 	if err != nil {
 		return err
 	}
+	if err := s.finishedTasks(ctx, message); err != nil {
+		return err
+	}
 	changed := false
 	err = s.each(func(_ int, r state.Repo, git Repo) error {
-		same, err := sameCode(ctx, git, r.BaseCommit, r.ImportedCommit)
-		changed = changed || !same
+		files, err := git.Changed(ctx, r.BaseCommit, r.ImportedCommit)
+		changed = changed || slices.ContainsFunc(files, func(f string) bool { return !inOpenSpec(f) })
 		return err
 	})
 	if err != nil {
 		return err
 	}
 	if !changed {
-		return stop(state.NoChanges, "the implementation did not change the code")
+		return stop(state.NoChanges, "the implementation did not change any code")
 	}
 	err = s.update(func(st *state.State) {
 		st.Phase, st.Step = state.AutoReview, state.StepTests
@@ -111,15 +68,6 @@ func (s *session) implement(ctx context.Context) error {
 		return err
 	}
 	return s.task.Archive(time.Now(), state.HintFile)
-}
-
-func sameCode(ctx context.Context, git Repo, a, b string) (bool, error) {
-	first, err := git.CommitTree(ctx, a)
-	if err != nil {
-		return false, err
-	}
-	second, err := git.CommitTree(ctx, b)
-	return first == second, err
 }
 
 type modified struct{ message string }
@@ -315,6 +263,11 @@ func (s *session) review(ctx context.Context) error {
 	if err := s.unchanged(ctx, &it); err != nil {
 		return err
 	}
+	unmarked, err := s.unmarked(ctx)
+	if err != nil {
+		return err
+	}
+	rev.Findings = append(rev.Findings, unmarked...)
 	verdict := judge(it, rev)
 	if err := s.task.Write(state.ReviewFile, []byte(formatReview(req.Tests, rev, verdict))); err != nil {
 		return err
@@ -330,28 +283,22 @@ func (s *session) review(ctx context.Context) error {
 			st.Phase, st.Step, st.Iteration, st.Blocked = state.Blocked, state.StepFix, nil, b
 		})
 	}
-	notesUsed := verdict == state.Pass && s.st.HumanNotes
-	err = s.update(func(st *state.State) {
+	return s.update(func(st *state.State) {
 		st.LoopCount, st.LastVerdict, st.LastTests, st.LastReview = count, verdict, testsVerdict(it), reviewVerdict(rev)
-		st.Iteration = nil
 		if verdict == state.Fail {
-			st.Step = state.StepFix
+			st.Step, st.Iteration = state.StepFix, nil
 			return
 		}
-		st.Phase = state.HumanReview
-		for i := range st.Repos {
-			st.Repos[i].VerifiedTree = it.Repos[i].Tree
-		}
-		st.HumanNotes = false
+		st.Step = state.StepArchive
 	})
-	if err != nil || !notesUsed {
-		return err
-	}
-	return s.task.Archive(time.Now(), state.HumanReviewFile)
 }
 
 func (s *session) reviewRequest(ctx context.Context, it state.Iteration) (ReviewRequest, error) {
-	plan, err := s.task.Read(state.PlanFile)
+	p, err := s.approvedPlan()
+	if err != nil {
+		return ReviewRequest{}, err
+	}
+	plan, err := s.planText(ctx, p)
 	if err != nil {
 		return ReviewRequest{}, err
 	}
@@ -498,8 +445,11 @@ func (s *session) fix(ctx context.Context) error {
 		return err
 	}
 	var req FixRequest
-	var err error
-	if req.Plan, err = s.task.Read(state.PlanFile); err != nil {
+	p, err := s.approvedPlan()
+	if err != nil {
+		return err
+	}
+	if req.Plan, err = s.planText(ctx, p); err != nil {
 		return err
 	}
 	if req.Review, err = s.task.Read(state.ReviewFile); err != nil {
@@ -523,7 +473,12 @@ func (s *session) fix(ctx context.Context) error {
 	return s.update(func(st *state.State) { st.Step = state.StepTests })
 }
 
+func inOpenSpec(file string) bool { return strings.HasPrefix(file, openspec.Root+"/") }
+
 func isTestFile(file string) bool {
+	if strings.Contains("/"+file, "/"+openspec.Root+"/") {
+		return false
+	}
 	dir, name := path.Split(file)
 	for _, part := range strings.Split(strings.ToLower(dir), "/") {
 		switch part {

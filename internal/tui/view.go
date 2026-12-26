@@ -17,7 +17,8 @@ import (
 
 const (
 	margin     = 2
-	planWidth  = 92
+	planWidth  = 116
+	textWidth  = 92
 	filesWidth = 32
 	nameWidth  = 33
 )
@@ -38,7 +39,14 @@ func (m *Model) status(it Item) (string, color.Color) {
 	case m.dead(it), st.Phase == state.Blocked:
 		return "stuck", m.p.red
 	case st.Phase == state.PlanReview:
-		return "review plan", m.p.peach
+		text := "review plan"
+		if it.Drafts > 0 {
+			if m.w < 60 {
+				text = "plan"
+			}
+			text += ", " + plural(it.Drafts, "draft")
+		}
+		return text, m.p.peach
 	case st.Merged():
 		return "in " + clean(st.Main().BaseBranch) + ", " + st.UpdatedAt.Local().Format("Jan 2"), m.p.grey
 	}
@@ -177,16 +185,25 @@ func (m *Model) build() {
 		at := max(0, slices.IndexFunc(list, func(r row) bool { return r.pick && r.quote == m.sel }))
 		m.list.cur = at
 		m.list.set(list)
-	case screenPlan, screenCode:
+	case screenPlan, screenDrafts, screenCode:
 		id := fmt.Sprint(m.screen(), m.w, m.file, m.noteRev, m.dataSeq, m.data.loaded, m.data.slug)
 		if id == m.bodyKey {
 			return
 		}
 		m.bodyKey = id
 		var list []row
-		if m.screen() == screenPlan {
-			list = planRows(m.data.plan, m.data.notes, min(m.width(), planWidth), m.p)
-		} else if m.data.code != nil && len(m.data.code.files) > 0 {
+		width := min(m.width(), planWidth)
+		if on := m.screen(); on != screenCode {
+			if !m.data.loaded {
+				return
+			}
+			m.steps.set(planBlocks(m.data.plan, width, m.wide(), m.shown, m.p))
+			if on == screenDrafts {
+				m.drafts.set(draftBlocks(m.data.plan.View, width, m.p))
+			}
+			return
+		}
+		if m.data.code != nil && len(m.data.code.files) > 0 {
 			list = diffRows(m.data.code, m.file, m.data.notes, m.diffWidth(), m.p)
 		}
 		m.body.set(list)
@@ -206,7 +223,7 @@ func (m *Model) hints() []hint {
 	switch {
 	case m.ask != nil:
 		return []hint{{"y", "yes"}, {"n", "no"}}
-	case m.field != nil && m.field.label == "Note":
+	case m.field != nil && (m.field.label == "Comment" || m.field.inline):
 		return []hint{{"enter", "save"}, {"esc", "cancel"}}
 	case m.field != nil:
 		return []hint{{"enter", "send"}, {"esc", "cancel"}}
@@ -235,25 +252,20 @@ func (m *Model) hints() []hint {
 			out = append(out, hint{"l", "code"})
 		}
 		return append(out, hint{"h", "back"})
-	case screenPlan, screenCode:
+	case screenPlan, screenDrafts:
+		return m.planHints(it)
+	case screenCode:
 		var out []hint
-		if n := m.noteCount(on == screenCode); n > 0 {
+		if n := len(m.data.notes); n > 0 {
 			send.text += fmt.Sprintf(" (%d)", n)
 		}
 		if m.canAccept(it) {
-			text := "approve"
-			if on == screenCode {
-				text = "accept"
-			}
-			out = append(out, hint{"a", text})
+			out = append(out, hint{"a", "accept"})
 		}
-		if m.can(it, m.sendAction()) {
-			out = append(out, send, hint{"i", "note"})
+		if m.can(it, state.ActRework) {
+			out = append(out, send, hint{"i", "comment"})
 		}
-		if on == screenCode {
-			out = append(out, hint{"J K", "file"})
-		}
-		return append(out, hint{"h", "back"})
+		return append(out, hint{"J K", "file"}, hint{"h", "back"})
 	}
 	return []hint{{"o", "new"}, {"l", "open"}, {"?", "shortcuts"}}
 }
@@ -295,7 +307,7 @@ func (m *Model) block() (out []string, cursor *tea.Cursor) {
 				add(one)
 			}
 		}
-	case m.field != nil:
+	case m.field != nil && !m.field.inline:
 		add(line{{text: m.field.label, fg: m.p.green}})
 		m.field.area.SetWidth(w)
 		m.field.area.SetHeight(2)
@@ -305,7 +317,7 @@ func (m *Model) block() (out []string, cursor *tea.Cursor) {
 		}
 		out = append(out, area(m.field.area.View(), w, 2, m.p.field)...)
 	case m.notice != "":
-		for _, one := range wrap(line{{text: m.notice, fg: m.p.red}}, min(w, planWidth), 0) {
+		for _, one := range wrap(line{{text: m.notice, fg: m.p.red}}, min(w, textWidth), 0) {
 			add(one)
 		}
 	}
@@ -456,11 +468,14 @@ func (m *Model) content(height int) ([]string, *tea.Cursor) {
 		return draw(m.progress(it, height)), nil
 	case screenStuck:
 		return draw(m.stuck(it)), nil
-	case screenPlan:
+	case screenPlan, screenDrafts:
 		if m.data.problem != "" {
 			return draw(m.problem()), nil
 		}
-		return m.body.view(height, min(w, planWidth), m.p.cursor), nil
+		if !m.data.loaded {
+			return nil, nil
+		}
+		return m.planContent(height)
 	case screenCode:
 		return m.code(height), nil
 	}
@@ -474,7 +489,7 @@ func (m *Model) content(height int) ([]string, *tea.Cursor) {
 }
 
 func (m *Model) problem() []line {
-	return wrap(line{{text: clean(m.data.problem), fg: m.p.red}}, min(m.width(), planWidth), 0)
+	return wrap(line{{text: clean(m.data.problem), fg: m.p.red}}, min(m.width(), textWidth), 0)
 }
 
 func (m *Model) newTask(height int) ([]string, *tea.Cursor) {
@@ -579,6 +594,9 @@ func (m *Model) progress(it Item, height int) []line {
 		case i == at:
 			mark, name, c = m.mark(it), m.stage(st), m.p.text
 			time = minutes(m.now().Sub(since(st)))
+			if s == state.StageCode && it.All > 0 {
+				time += fmt.Sprintf("  %d/%d", it.Done, it.All)
+			}
 		}
 		out = append(out, append(line{mark, {text: " "}}, append(pad(line{{text: name, fg: c}}, 8), span{text: time, fg: m.p.grey})...))
 	}
@@ -607,9 +625,16 @@ func (m *Model) stuck(it Item) []line {
 	if m.dead(it) {
 		text = "The flow process that did this work was killed."
 	}
-	lines := wrap(line{{text: text, fg: m.p.text}}, min(m.width()-2, 80), 0)
-	if len(lines) > 6 {
-		lines = lines[:6]
+	limit := 6
+	if b.Reason == state.AgentPaused {
+		limit = max(limit, m.contentHeight()-2)
+	}
+	var lines []line
+	for _, s := range cleanLines(text) {
+		lines = append(lines, wrap(line{{text: s, fg: m.p.text}}, min(m.width()-2, 80), 0)...)
+	}
+	if len(lines) > limit {
+		lines = append(lines[:limit-1], line{{text: "… flow status shows the rest", fg: m.p.grey}})
 	}
 	for i := range lines {
 		mark := span{text: "  "}
@@ -644,17 +669,30 @@ func reason(b state.Block, loops int, now time.Time) (text, command string) {
 		return "Claude did not accept the login.", "flow login"
 	case state.EnvError:
 		command = "flow doctor"
+	case state.AgentPaused:
+		return strings.TrimSpace(b.Message), ""
+	case state.PlanInvalid:
+		return "The plan does not pass the checks, also after a correction. " + sentence(clean(b.Message)), ""
+	case state.OpenSpecFailed:
+		return "The code is ready, but OpenSpec did not archive the change. " + sentence(clean(b.Message)), ""
 	}
 	text = clean(b.Message)
 	if text == "" {
 		text = strings.ReplaceAll(string(b.Reason), "_", " ")
 	}
+	return sentence(text), command
+}
+
+func sentence(text string) string {
 	r := []rune(text)
+	if len(r) == 0 {
+		return ""
+	}
 	text = strings.ToUpper(string(r[0])) + string(r[1:])
 	if !strings.HasSuffix(text, ".") {
 		text += "."
 	}
-	return text, command
+	return text
 }
 
 func (m *Model) code(height int) []string {
@@ -792,6 +830,14 @@ func (m *Model) bottomBar() string {
 			add(span{text: fmt.Sprintf("%d:%d", m.body.cur+1, len(m.body.list)), fg: m.p.grey})
 		}
 	}
+	if m.data.loaded && !m.help && (on == screenPlan || on == screenDrafts) {
+		if at, all := m.steps.position(); on == screenPlan && all > 0 {
+			add(span{text: fmt.Sprintf("%d/%d", at, all), fg: m.p.grey})
+		}
+		if n := m.draftCount(); n > 0 {
+			add(span{text: plural(n, "draft"), fg: m.p.peach})
+		}
+	}
 	if it, ok := m.item(m.open); ok && m.w >= 84 && it.State.PortBase != 0 {
 		c := m.p.off
 		if m.running(it) && !it.State.Run.Queued {
@@ -819,11 +865,11 @@ func (m *Model) bottomBar() string {
 func (m *Model) helpLines() []line {
 	left := []hint{
 		{"j k", "down, up"}, {"gg G", "first, last"}, {"^d ^u", "half a page"}, {"l enter", "open"},
-		{"h esc", "back"}, {"o", "new task"}, {"q", "back or quit"}, {"?", "shortcuts"},
+		{"h esc", "back"}, {"o", "new task"}, {"q", "back or quit"}, {"L", "log"}, {"?", "shortcuts"},
 	}
 	right := []hint{
-		{"a", "approve plan, accept code"}, {"i enter", "add or change note"}, {"dd", "delete note"},
-		{"s", "send back"}, {"J K", "next, previous file"}, {"r", "retry"}, {"x", "interrupt"}, {"L", "log"},
+		{"a", "approve plan, accept code"}, {"i enter", "add or change comment"}, {"dd", "delete comment"},
+		{"e", "show or hide details"}, {"E", "show or hide all"}, {"s", "comment drafts, send back"}, {"J K", "next, previous file"}, {"r", "retry"}, {"x", "interrupt"},
 	}
 	one := func(h hint) line {
 		return append(pad(line{{text: h.key, fg: m.p.text, bold: true}}, 10), span{text: h.text, fg: m.p.grey})

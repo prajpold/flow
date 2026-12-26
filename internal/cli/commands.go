@@ -4,9 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -18,7 +15,7 @@ import (
 )
 
 func (a *app) addCommands(root *cobra.Command) {
-	var asJSON, all, forceDone, forceReset bool
+	var asJSON, planJSON, all, forceDone, forceReset bool
 	var ports []int
 	var n host.NewTask
 
@@ -48,6 +45,10 @@ func (a *app) addCommands(root *cobra.Command) {
 	plan.Flags().StringArrayVar(&n.Repos, "repo", nil, "uses this repository, name or owner/name, repeat it for several, the first one is the main one")
 	plan.Flags().StringVar(&n.Branch, "branch", "", "names the task branch, by default the name comes from the description")
 
+	showPlan := command("show-plan [--json]", "prints the plan with its evidence and comments", 0, 0,
+		func(ctx context.Context, _ []string) error { return a.showPlan(ctx, planJSON) })
+	showPlan.Flags().BoolVar(&planJSON, "json", false, "prints the saved plan as JSON")
+
 	shell := command("shell [--port <number>]...", "opens a shell in the sandbox of the task", 0, 0,
 		func(ctx context.Context, _ []string) error { return a.shell(ctx, ports) })
 	shell.Flags().IntSliceVar(&ports, "port", nil, "publishes this sandbox port on 127.0.0.1 while the shell is open")
@@ -62,8 +63,8 @@ func (a *app) addCommands(root *cobra.Command) {
 		a.filesCommand(),
 		a.sandboxCommand(),
 		plan,
-		command("edit-plan", "opens the plan in an editor", 0, 0, a.editPlan),
-		command(`replan ["<notes>"]`, "sends the plan back with your notes", 0, 1,
+		showPlan,
+		command(`replan ["<notes>"]`, "sends the plan back with your comments", 0, 1,
 			func(ctx context.Context, args []string) error {
 				return a.work(ctx, state.ActReplan, func(e *engine.Engine) error { return e.Replan(ctx, strings.Join(args, "")) })
 			}),
@@ -166,44 +167,56 @@ func (a *app) finish(ctx context.Context, e *engine.Engine) error {
 	if err != nil {
 		return err
 	}
-	file := map[state.Phase]string{
-		state.PlanReview: state.PlanFile, state.HumanReview: state.ReviewFile,
-	}[st.Phase]
-	if file != "" {
-		text, err := e.Store.Task(st.Slug).Read(file)
-		if err != nil {
-			return err
-		}
+	text := ""
+	switch st.Phase {
+	case state.PlanReview:
+		text, err = a.planText(ctx, e)
+	case state.HumanReview:
+		text, err = e.Store.Task(st.Slug).Read(state.ReviewFile)
+	}
+	if err != nil {
+		return err
+	}
+	if text != "" {
 		fmt.Fprintf(a.out, "\n%s\n", strings.TrimSpace(text))
 	}
 	fmt.Fprint(a.out, "\n"+describe(st, running))
 	return nil
 }
 
-func (a *app) editPlan(ctx context.Context, _ []string) error {
-	cfg, err := a.Host.Config()
+func (a *app) planText(ctx context.Context, e *engine.Engine) (string, error) {
+	v, found, err := e.PlanView(ctx)
+	if err != nil || found {
+		return v.Text(), err
+	}
+	return e.Store.Task(e.Slug).Read(state.LegacyPlanFile)
+}
+
+func (a *app) showPlan(ctx context.Context, asJSON bool) error {
+	e, err := a.engine(ctx, state.ActShowPlan)
 	if err != nil {
 		return err
 	}
-	e, err := a.engine(ctx, state.ActEditPlan)
+	if asJSON {
+		data, err := e.Store.Task(e.Slug).Read(state.PlanFile)
+		if err != nil {
+			return err
+		}
+		if data == "" {
+			return &engine.UsageError{Message: "there is no plan in the current format"}
+		}
+		_, err = a.Stdout.Write(escapeControls([]byte(data)))
+		return err
+	}
+	text, err := a.planText(ctx, e)
 	if err != nil {
 		return err
 	}
-	path, err := e.PlanPath(ctx)
-	if err != nil {
-		return err
+	if strings.TrimSpace(text) == "" {
+		return &engine.UsageError{Message: "there is no plan yet"}
 	}
-	err = a.runChild(ctx, filepath.Dir(path), append(slices.Clone(cfg.EditorCmd), path))
-	if errors.Is(err, exec.ErrNotFound) {
-		return fmt.Errorf("%q not found, change editor_cmd in ~/.config/flow/config.json", cfg.EditorCmd[0])
-	}
-	if err != nil {
-		return err
-	}
-	if err := os.Chmod(path, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return a.showState(ctx, e)
+	fmt.Fprintln(a.out, strings.TrimSpace(text))
+	return nil
 }
 
 func (a *app) review(ctx context.Context, _ []string) error {

@@ -4,7 +4,7 @@ A terminal tool in Go that takes Claude Code through a plan, implementation, tes
 
 ## Status
 
-The whole path works from the full-screen interface (`flow tui`) and from single commands: plan, implementation, tests, review, fixes, human approval, merge and push. The tests use a fake `sbx`, a fake `gh` and a fake Claude. Two tasks at once on one repository were also checked in a real Docker Sandbox with a fake Claude. A whole task with the real Claude has not been checked yet.
+The whole path works from the full-screen interface (`flow tui`) and from single commands: plan, implementation, tests, review, fixes, human approval, merge and push. The tests use a fake `sbx`, a fake `gh` and a fake Claude. Two tasks at once on one repository, and two tasks that change the same requirement, were also checked in a real Docker Sandbox with a fake Claude. A whole task with the real Claude has not been checked yet.
 
 | Package | What it does |
 |---|---|
@@ -64,7 +64,7 @@ flow clean
 
 Claude Haiku first reads the description and gives the task a short English title, shown in `flow tui` and `flow status`, and a branch name, which also names the directory of the worktree. `--branch` sets your own branch name. When the name is taken, also on GitHub, it gets the next number. This call has no tools and uses little of the subscription limit. When it fails or takes longer than 90 seconds, or when the sandbox does not exist yet, flow uses the first words of the description instead and goes on.
 
-`flow replan "<notes>"` sends the plan back, `flow rework "<notes>"` the code, and `flow resume "<hint>"` resumes stopped work with a hint. `flow shell` opens a shell in the sandbox, and `--port 3000` publishes a port of the sandbox on 127.0.0.1 while the shell is open. After you change something there, `flow verify` commits it and repeats tests and review.
+`flow show-plan` prints the plan with the code it refers to, and `--json` prints the data. `flow replan "<notes>"` sends the plan back, `flow rework "<notes>"` the code, and `flow resume "<hint>"` resumes stopped work with a hint. `flow shell` opens a shell in the sandbox, and `--port 3000` publishes a port of the sandbox on 127.0.0.1 while the shell is open. After you change something there, `flow verify` commits it and repeats tests and review.
 
 `flow merge` merges into the base branch and sends it to GitHub. `flow push` sends only the task branch and prints a link that opens a pull request. Both, and `flow done`, work only in an interactive terminal and ask first. On a merge conflict flow says what to run in `flow shell`.
 
@@ -73,6 +73,14 @@ A task can cover several repositories: `flow plan "..." --repo api --repo web`. 
 When there are several unfinished tasks, choose one with `--task <name>`. `flow status --all` shows them all. The current directory never matters.
 
 `flow clean` removes the task from the sandbox after a merge, a push or `flow reset`, never on its own: its worktree, processes, containers and volumes. It refuses when the task has uncommitted changes. The branch in flow's clone and the task archive stay.
+
+### The plan
+
+flow is for work you can already describe: the plan writes your description down as steps, evidence from the code, tests and changed requirements. Choices that you did not make are listed under Questions and decisions.
+
+The plan is an [OpenSpec](https://github.com/Fission-AI/OpenSpec) change. After you approve it, flow commits it to the task branch in `openspec/changes/<name>/`. The agent carries it out with the OpenSpec skills and may only mark tasks as done: flow restores everything else. When something is unclear, the agent leaves the task open, the work stops with its question, and `flow resume "<answer>"` continues it. After a review with the verdict PASS flow archives the change, which updates the requirements in `openspec/specs/`. The merge brings both to the base branch. Two tasks that change the same requirement end in a merge conflict in its spec file. You resolve it in `flow shell`, like a conflict in the code, and run `flow verify`.
+
+The repository does not need OpenSpec before. flow installs its own version in the sandbox, uses `context` and `rules` from `openspec/config.yaml`, and refuses projects that keep changes in a separate store. It does not run lifecycle actions for creating and archiving changes, and says so in the log.
 
 ### The sandbox
 
@@ -108,14 +116,15 @@ flow files set --repo name .env < .env
 | `o` | new task; Tab switches between the prompt and the repositories |
 | arrows, Space, letters | among the repositories: move, select, filter |
 | `a` | approve the plan, or accept the code and merge it on GitHub after one question; code that changed after the last check has to pass tests and review again |
-| `i`, `dd` | add or change a note on a line, delete it |
-| `s` | send the plan or the code back with your notes |
+| `i`, `dd` | add or change a comment on a part of the plan or a line of the code, delete it |
+| `e`, `E` | in the plan: show the code a step refers to or what changes in a requirement, show all |
+| `s` | in the plan: look at your comment drafts and send them together; in the code: send it back with your comments |
 | `J` `K` | next, previous file |
 | `r`, `i` | retry stopped work, or retry it with a hint |
 | `x`, `L` | interrupt the work, show its log |
 | `?`, `q` | shortcuts, back or quit |
 
-Work runs in the process that started it, so quitting interrupts it. flow asks first, saves the state, and `r` resumes the task later. Notes on lines are saved in the task at once.
+Work runs in the process that started it, so quitting interrupts it. flow asks first, saves the state, and `r` resumes the task later. Comments are saved in the task at once and wait there until you send them. A comment sent earlier stays next to the part of the plan it concerns.
 
 ### Configuration
 
@@ -139,7 +148,6 @@ Work runs in the process that started it, so quitting interrupts it. flow asks f
 |---|---|
 | `max_parallel_tasks` | how many tasks may work at once, 2 by default; the others wait in a queue |
 | `sandbox` | size of the sandbox, `{"memory": "8g", "cpus": 6, "disk": "30g", "docker_disk": "15g"}` by default; a change needs `flow sandbox reset` |
-| `editor_cmd` | the program for `flow edit-plan`, `["nvim"]` by default |
 | `claude_extra_args` | extra arguments for Claude Code |
 | `timeouts` | time limits: `setup`, `plan`, `implement`, `tests`, `review`, `fix` |
 

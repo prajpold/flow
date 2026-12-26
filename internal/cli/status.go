@@ -154,7 +154,7 @@ func progress(st state.State, running bool) string {
 		return "Preparing the sandbox. Interrupt it with: flow cancel"
 	case running:
 		return "Work in progress. Interrupt it with: flow cancel"
-	case st.Phase.Working():
+	case st.Phase.Working() && !st.Legacy():
 		return "The previous flow process was killed. Next: flow resume"
 	}
 	return "Next: " + next(st)
@@ -176,6 +176,10 @@ func next(st state.State) string {
 			return "flow login, then " + cmd
 		case state.EnvError:
 			return "flow doctor, then " + cmd
+		case state.AgentPaused:
+			return cmd + ` "<answer>"`
+		case state.PlanInvalid:
+			return cmd + ` "<hint>"`
 		}
 	}
 	return cmd

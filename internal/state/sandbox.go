@@ -14,6 +14,7 @@ import (
 const (
 	sandboxFile = "sandbox.json"
 	claudeHome  = "claude-home.tar"
+	skillsFile  = "openspec-skills.json"
 
 	firstPort    = 20000
 	lastPort     = 30000
@@ -61,6 +62,34 @@ func (s Store) SaveSandbox(sb Sandbox) error {
 func (s Store) ClaudeHome() ([]byte, error) { return os.ReadFile(s.root().Path(claudeHome)) }
 
 func (s Store) SaveClaudeHome(data []byte) error { return s.root().Write(claudeHome, data) }
+
+type skills struct {
+	Version string            `json:"version"`
+	Files   map[string]string `json:"files"`
+}
+
+func (s Store) Skills(version string) (map[string]string, error) {
+	text, err := s.root().Read(skillsFile)
+	if err != nil || text == "" {
+		return nil, err
+	}
+	var saved skills
+	if err := json.Unmarshal([]byte(text), &saved); err != nil {
+		return nil, fmt.Errorf("corrupted file %s: %w", s.root().Path(skillsFile), err)
+	}
+	if saved.Version != version {
+		return nil, nil
+	}
+	return saved.Files, nil
+}
+
+func (s Store) SaveSkills(version string, files map[string]string) error {
+	data, err := json.MarshalIndent(skills{version, files}, "", "  ")
+	if err != nil {
+		return err
+	}
+	return s.root().Write(skillsFile, append(data, '\n'))
+}
 
 func (s Store) UseSandbox(ctx context.Context) (*Lock, error) {
 	return waitLock(ctx, filepath.Join(s.Root, "sandbox.lock"), syscall.LOCK_SH)

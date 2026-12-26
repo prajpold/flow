@@ -10,6 +10,7 @@ import (
 
 	"github.com/prajpold/flow/internal/auth"
 	"github.com/prajpold/flow/internal/gitx"
+	"github.com/prajpold/flow/internal/openspec"
 	"github.com/prajpold/flow/internal/sandbox"
 )
 
@@ -45,6 +46,12 @@ func (h Host) Doctor(ctx context.Context) (list []sandbox.Result) {
 		}
 	}
 	add("sandbox "+h.sandboxName(), err)
+	skills, err := h.Store().Skills(openspec.Version)
+	name := "OpenSpec " + openspec.Version
+	if err == nil && skills == nil {
+		name += " (installed with the next new task)"
+	}
+	add(name, err)
 	return list
 }
 

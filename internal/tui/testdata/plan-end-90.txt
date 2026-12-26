@@ -1,0 +1,30 @@
+  Reset a forgotten password by email
+  aml-service  feat/reset
+
+  2. Add POST /password/reset, answer the same way for                ▸ login.go:23 +1 !
+     unknown addresses.
+     │ Do not say which addresses exist.                                            sent
+  aml-panel
+  3. Link to the form from the login page.                              ▸ Login.tsx:15 !
+
+  Behavior
+  No requirement changes
+
+  Database and API
+  -  New table reset_tokens and a new endpoint.
+
+  Tests
+  -  A link works once.
+  -  Unknown addresses get the same answer.
+  -  The login page has the link.
+
+  Out of scope
+  -  Changing the password of a logged in user.
+
+  General comments
+     Write a mailer.
+     │ We already have a mailer.                                                    sent
+
+   a  approve    s  send back    i  comment    h  back
+
+  flow shell --task reset       12/12  sandbox ●  waiting 3  running 1  queued 1  done 1

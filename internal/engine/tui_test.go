@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -15,25 +16,41 @@ func TestReplanKeepsNotesAcrossInterruption(t *testing.T) {
 	w.planned(e)
 	task := e.Store.Task(slug)
 	wantCode(t, e.Replan(ctx, " "), 2)
-	must(t, task.SaveNotes([]state.Note{{Line: 3, Quote: "2. Step", Text: "use the old API"}}))
+	comments, err := e.Draft("step-1", "use the old API")
+	must(t, err)
+	if len(comments.Drafts) != 1 || comments.Drafts[0].Quote != "Change project." {
+		t.Fatalf("%+v", comments)
+	}
 	w.onPlan = func(context.Context) (string, error) {
 		return "", &ClaudeFailure{Reason: state.UsageLimit, Message: "limit"}
 	}
 	w.wantBlocked(e, e.Replan(ctx, "shorter"), state.UsageLimit)
-	if notes, err := task.Notes(); len(notes) != 0 || err != nil {
-		t.Fatal(notes, err)
+	_, err = e.Draft("step-1", "too late")
+	wantCode(t, err, 2)
+	if c, err := task.Comments(); len(c.Drafts) != 0 || len(c.SentFor(1)) != 2 || err != nil {
+		t.Fatal(c, err)
 	}
-	w.onPlan = func(context.Context) (string, error) { return "# Better", nil }
+	w.onPlan = func(context.Context) (string, error) {
+		return w.answer(`"goal"`, `"goal"`, `"ref":null,"repo":"project","change"`, `"ref":"step-1","repo":"project","change"`), nil
+	}
 	must(t, e.Resume(ctx, "mind the tests"))
 	w.wantPhase(e, state.PlanReview)
 	last := w.plans[len(w.plans)-1]
-	for _, want := range []string{"Line 3", "> 2. Step", "use the old API", "shorter"} {
-		if !strings.Contains(last.Notes, want) {
-			t.Fatalf("missing %q in %q", want, last.Notes)
+	for _, want := range []string{"step-1:", "> Change project.", "use the old API", "shorter"} {
+		if !strings.Contains(last.Comments, want) {
+			t.Fatalf("missing %q in %q", want, last.Comments)
 		}
 	}
-	if last.Previous != "# Plan" || last.Task != "task" || !strings.Contains(last.Hint, "mind the tests") {
+	if !strings.Contains(last.Previous, `"ref": "step-1"`) || last.Task != "task" || !strings.Contains(last.Hint, "mind the tests") {
 		t.Fatalf("%+v", last)
+	}
+	next, _, _, err := task.Plan()
+	must(t, err)
+	if next.Steps[0].ID != "step-1" || next.Tests[0].ID != "test-2" || next.Revision != 2 || w.state(e).PlanRevision != 2 {
+		t.Fatalf("%+v", next)
+	}
+	if old, _ := filepath.Glob(filepath.Join(task.Dir, "archive", "*", state.PlanFile)); len(old) != 1 {
+		t.Fatal("the previous plan is not in the archive:", old)
 	}
 }
 

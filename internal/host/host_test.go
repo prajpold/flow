@@ -38,11 +38,18 @@ say '{"type":"system","subtype":"init","apiKeySource":"none","claude_code_versio
 seen=$HOME/seen/$FLOW_TASK
 mkdir -p "$seen" && : >"$CLAUDE_CONFIG_DIR/planted"
 case "$*" in
-*plan_markdown*)
+*out_of_scope*)
 	cat >"$seen/plan"
-	result ',"structured_output":{"plan_markdown":"# Plan\n\nAdd the change."}' ;;
+	steps= tests= n=0 behavior=$(sed -n "s/^BEHAVIOR=//p" "$seen/plan" | head -1)
+	for d in ../*/; do
+		repo=$(basename "$d") n=$((n + 1)) first=$(head -1 "$d/file")
+		steps="$steps${steps:+,}"'{"ref":null,"repo":"'$repo'","change":"modify","text":"Add the change to '$repo'","new_files":[],"evidence":[{"file":"file","start":1,"end":1,"focus_start":1,"focus_end":1,"focus_text":"'$first'","reason":"It starts here"}]}'
+		tests="$tests${tests:+,}"'{"ref":null,"repo":"'$repo'","step":'$n',"text":"the file has the change"}'
+	done
+	result ',"structured_output":{"goal":"Add the change.","questions":[],"decisions":[],"steps":['"$steps"'],"api_db":[],"tests":['"$tests"'],"out_of_scope":[],"behavior":'"${behavior:-[]}"'}' ;;
 *verdict*)
 	cat >"$seen/review"
+	cp "$CLAUDE_CONFIG_DIR/skills/openspec-verify-change/SKILL.md" "$seen/skill" 2>/dev/null
 	if grep -q fix file; then
 		result ',"structured_output":{"verdict":"PASS","summary":"good","findings":[]}'
 	else
@@ -50,9 +57,14 @@ case "$*" in
 	fi ;;
 *)
 	cat >"$seen/work"
-	if grep -q '^Fix the changes' "$seen/work"; then line=fix; else line=change; fi
+	if grep -q '^Fix the changes' "$seen/work"; then
+		line=fix
+	else
+		line=change
+		[ -e "$CLAUDE_CONFIG_DIR/skills/openspec-apply-change/SKILL.md" ] || exit 1
+	fi
 	for d in ../*/; do
-		(cd "$d" && echo $line >>file && git commit -qam "agent work" && echo more >>"$line.txt") || exit 1
+		(cd "$d" && for f in openspec/changes/*/tasks.md; do [ ! -e "$f" ] || { sed "s/^- \[ \]/- [x]/" "$f" >"$seen/tasks" && cat "$seen/tasks" >"$f"; }; done; echo $line >>file && git commit -qam "agent work" && echo more >>"$line.txt") || exit 1
 	done
 	result ;;
 esac
@@ -179,7 +191,7 @@ func (l *lab) nothingLeft() {
 	for _, dir := range []string{"tasks", ".flow"} {
 		files, _ := os.ReadDir(filepath.Join(home, dir))
 		for _, f := range files {
-			if f.IsDir() && f.Name() != "mise" && f.Name() != loginTask {
+			if f.IsDir() && f.Name() != "mise" && f.Name() != "tools" && f.Name() != loginTask {
 				l.t.Fatal("left in the sandbox:", dir, f.Name())
 			}
 		}

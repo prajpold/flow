@@ -12,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/prajpold/flow/internal/openspec"
 	"github.com/prajpold/flow/internal/state"
 )
 
@@ -21,13 +22,16 @@ func TestHappyPathToMerge(t *testing.T) {
 
 	w.planned(e)
 	w.wantPhase(e, state.PlanReview)
-	if got := w.read(e, state.PlanFile); got != "# Plan" {
-		t.Fatalf("plan.md: %q", got)
+	if got := w.read(e, state.PlanFile); !strings.Contains(got, `"goal": "Make it work."`) || !strings.Contains(got, `"confirmed": true`) {
+		t.Fatalf("plan.json: %s", got)
+	}
+	if len(w.agent) != 0 || w.head[branch] != "c0" {
+		t.Fatal("the plan left a commit before its approval")
 	}
 	must(t, e.Approve(ctx))
 	w.wantCalls("plan", "implement", "tests", "review")
 	st := w.wantPhase(e, state.HumanReview)
-	if st.LoopCount != 1 || st.LastVerdict != state.Pass || st.Main().VerifiedTree != "impl-2" || st.Step != "" {
+	if st.LoopCount != 1 || st.LastVerdict != state.Pass || st.Main().VerifiedTree != "impl-2+archive" || st.Step != "" {
 		t.Fatalf("state: %+v", st)
 	}
 	if !strings.HasSuffix(w.read(e, state.ReviewFile), "VERDICT: PASS\n") {
@@ -42,7 +46,7 @@ func TestHappyPathToMerge(t *testing.T) {
 	must(t, e.Done(ctx, false))
 	info, err := e.MergePreview(ctx)
 	must(t, err)
-	if m := info.Repos[0]; m.Commits != 2 || m.Base != "main" || m.BaseMoved || m.AlreadyMerged {
+	if m := info.Repos[0]; m.Commits != 4 || m.Base != "main" || m.BaseMoved || m.AlreadyMerged {
 		t.Fatalf("info: %+v", info)
 	}
 	merged, err := e.Merge(ctx, info)
@@ -126,7 +130,7 @@ func TestIsolationIsCheckedBeforeEveryPhase(t *testing.T) {
 	w, e := newWorld(t)
 	w.planned(e)
 	must(t, e.Approve(t.Context()))
-	if w.checks != 4 || w.stops < 5 {
+	if w.checks != 5 || w.stops < 6 {
 		t.Fatalf("%d checks, %d stops", w.checks, w.stops)
 	}
 	w.checkErr, w.calls = errors.New("ssh forwarding is on"), nil
@@ -233,7 +237,7 @@ func TestTestsFailThenFixed(t *testing.T) {
 	w.reviewed(e)
 	w.wantCalls("plan", "implement", "tests", "review", "fix", "tests", "review")
 	if fix := w.fixes[0]; !strings.Contains(fix.TestsTail, "test output") ||
-		!strings.Contains(fix.Review, "failed (code 1)") || fix.Plan != "# Plan" || fix.HumanNotes != "" {
+		!strings.Contains(fix.Review, "failed (code 1)") || !strings.Contains(fix.Plan.Files, "- [x] 1.1 Change project - verify: it runs.") || !strings.Contains(fix.Plan.Evidence, "main.go:3-3") || fix.HumanNotes != "" {
 		t.Fatalf("fix input: %+v", fix)
 	}
 }
@@ -333,7 +337,7 @@ func TestWorkspaceModified(t *testing.T) {
 			t.Fatal(st.Blocked.Message)
 		}
 		must(t, e.Verify(t.Context()))
-		if w.trees[w.head[branch]] != "report" {
+		if w.trees[w.head[branch]] != "report+archive" {
 			t.Fatal("verify did not commit the changes")
 		}
 	})
@@ -361,7 +365,7 @@ func TestPlanMissingAndNoChanges(t *testing.T) {
 	w.onPlan = nil
 	must(t, e.Resume(t.Context(), ""))
 	w.wantPhase(e, state.PlanReview)
-	w.onImplement = func(context.Context) error { return nil }
+	w.onImplement = func(context.Context) error { w.tick(); return nil }
 	w.wantBlocked(e, e.Approve(t.Context()), state.NoChanges)
 }
 
@@ -376,7 +380,7 @@ func TestLeftoversAreCommitted(t *testing.T) {
 	w, e := newWorld(t)
 	w.onImplement = func(context.Context) error { w.agentCommits("a"); w.work = "b"; return nil }
 	w.reviewed(e)
-	if !slices.Equal(w.leftoverMsg, []string{"flow: remaining changes after implement"}) || w.trees[w.head[branch]] != "b" {
+	if !slices.Equal(w.leftoverMsg, []string{"flow: remaining changes after implement"}) || w.trees[w.head[branch]] != "b+archive" {
 		t.Fatalf("commits: %v", w.leftoverMsg)
 	}
 }
@@ -596,13 +600,13 @@ func TestTimeout(t *testing.T) {
 		if d := time.Since(begin); d != time.Hour {
 			t.Fatalf("took %s", d)
 		}
-		if !st.ImportPending() || w.head[branch] != "c0" {
+		if !st.ImportPending() || w.head[branch] != "c1" {
 			t.Fatalf("state: %+v", st)
 		}
 		w.onImplement, w.importErr = nil, nil
 		must(t, e.Resume(t.Context(), ""))
 		w.wantPhase(e, state.HumanReview)
-		if n, _ := (fakeRepo{w.gitWorld}).CountCommits(t.Context(), "c0", w.head[branch]); n != 3 {
+		if n, _ := (fakeRepo{w.gitWorld}).CountCommits(t.Context(), "c0", w.head[branch]); n != 5 {
 			t.Fatalf("commits on the host: %d", n)
 		}
 	})
@@ -654,9 +658,13 @@ func TestRecoveryAfterKill(t *testing.T) {
 	if err := cmd.Run(); err == nil || !strings.Contains(err.Error(), "killed") {
 		t.Fatalf("the process was not killed: %v", err)
 	}
-	w.commit(branch, "impl-1")
-	w.commit(branch, "impl-2")
-	w.work, w.up = "impl-2", true
+	p, _, _, err := e.Store.Task(slug).Plan()
+	must(t, err)
+	agent := fakeAgentRepo{w, w.gitWorld}
+	must(t, agent.WriteFiles(t.Context(), openspec.ChangeDir(w.state(e).Change), openspec.Files(p, "project"), ""))
+	w.agentCommits("impl-1", "impl-2")
+	_, err = agent.Import(t.Context(), "c0")
+	must(t, err)
 
 	if st, running, err := e.Status(t.Context()); err != nil || running || st.Phase != state.AutoReview || !st.Run.Active {
 		t.Fatalf("status: %+v %v %v", st, running, err)
@@ -677,7 +685,7 @@ func TestResetKeepsCodeAndArchives(t *testing.T) {
 	head := w.head[branch]
 	must(t, e.Reset(t.Context(), false))
 	w.wantPhase(e, state.Idle)
-	if w.head[branch] != head || w.work != "impl-2" {
+	if w.head[branch] != head || w.work != "impl-2+archive" {
 		t.Fatal("reset changed the code")
 	}
 	w.work = "mine"
@@ -697,7 +705,11 @@ func TestResetSavesPendingCommits(t *testing.T) {
 	setup := func(t *testing.T) (*world, *Engine) {
 		w, e := newWorld(t)
 		w.planned(e)
-		w.importErr = errors.New("rejected")
+		w.onImplement = func(context.Context) error {
+			w.agentCommits("impl-1", "impl-2")
+			w.importErr = errors.New("rejected")
+			return nil
+		}
 		w.wantBlocked(e, e.Approve(t.Context()), state.GitImportFailed)
 		return w, e
 	}
@@ -741,13 +753,13 @@ func TestPush(t *testing.T) {
 	must(t, e.Approve(ctx))
 	info, err := e.PushPreview(ctx)
 	must(t, err)
-	if p := info.Repos[0]; !p.Verified || p.Pushed || p.Commits != 2 || p.URL == "" || p.Commit != w.head[branch] {
+	if p := info.Repos[0]; !p.Verified || p.Pushed || p.Commits != 4 || p.URL == "" || p.Commit != w.head[branch] {
 		t.Fatalf("%+v", info)
 	}
 	w.work = "dirty"
 	_, err = e.Push(ctx, info)
 	wantCode(t, err, 2)
-	w.work = "impl-2"
+	w.work = "impl-2+archive"
 	w.pushErr = ErrBaseMoved
 	_, err = e.Push(ctx, info)
 	wantCode(t, err, 2)

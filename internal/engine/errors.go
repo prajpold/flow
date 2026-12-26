@@ -26,6 +26,9 @@ func needsVerify(format string, args ...any) error {
 }
 
 func notAllowed(st state.State, a state.Action) error {
+	if st.Legacy() {
+		return usage("task %s was made by an older flow, which kept plans in another format; you can only look at it with flow show-plan and flow review, and close it with flow reset and flow clean", st.Slug)
+	}
 	var names []string
 	for _, x := range st.Allowed() {
 		names = append(names, "flow "+string(x))

@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/prajpold/flow/internal/openspec"
 	"github.com/prajpold/flow/internal/sandbox"
 )
 
@@ -23,6 +24,28 @@ type Fake struct {
 	t   testing.TB
 	Dir string
 }
+
+const openSpec = `#!/bin/sh
+change=$2
+case $1 in
+validate) echo '{"items":[{"id":"x","type":"change","valid":true,"issues":[]}]}' ;;
+archive)
+	to=openspec/changes/archive/2026-12-26-$change
+	mkdir -p openspec/changes/archive && mv "openspec/changes/$change" "$to" || exit 1
+	for f in "$to"/specs/*/spec.md; do
+		[ ! -e "$f" ] || { d=openspec/specs/$(basename "$(dirname "$f")") && mkdir -p "$d" && cp "$f" "$d/spec.md"; }
+	done
+	echo '{"archive":{"archivedAs":"2026-12-26-'"$change"'"}}' ;;
+new) mkdir -p "openspec/changes/$3" && echo '{}' ;;
+instructions) echo '{"artifactId":"'"$2"'","instruction":"Official text for '"$2"'"}' ;;
+config) ;;
+init)
+	for name in openspec-apply-change openspec-verify-change; do
+		mkdir -p ".claude/skills/$name" && printf -- '---\nname: %s\nallowed-tools: Bash(openspec:*)\n---\nDo it\n' "$name" >".claude/skills/$name/SKILL.md"
+	done ;;
+*) echo "unknown command $1" >&2; exit 1 ;;
+esac
+`
 
 func Main(m *testing.M) {
 	dir, program := os.Getenv(variable), filepath.Base(os.Args[0])
@@ -227,6 +250,10 @@ func sbx(dir string, args []string) int {
 		for _, d := range []string{"home", "pids"} {
 			os.MkdirAll(filepath.Join(box(name), d), 0o700)
 		}
+		tool := filepath.Join(box(name), "home/.flow/tools/openspec")
+		os.MkdirAll(filepath.Join(tool, "bin"), 0o700)
+		os.WriteFile(filepath.Join(tool, "bin/openspec"), []byte(openSpec), 0o700)
+		os.WriteFile(filepath.Join(tool, "version"), []byte(openspec.Version+" "+openspec.NodeVersion+"\n"), 0o600)
 		status(name, "running")
 		fmt.Fprintln(os.Stderr, "Created sandbox", name)
 	case "stop":

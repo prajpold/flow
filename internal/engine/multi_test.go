@@ -63,13 +63,13 @@ func TestTwoReposToMerge(t *testing.T) {
 
 func TestNoChangesNeedsAllRepos(t *testing.T) {
 	w, _, e := twoRepos(t)
-	w.onImplement = func(context.Context) error { return nil }
+	w.onImplement = func(context.Context) error { w.tick(); w.others[0].tick(); return nil }
 	w.planned(e)
 	err := e.Approve(t.Context())
 	w.wantBlocked(e, err, state.NoChanges)
 
 	w, panel, e := twoRepos(t)
-	w.onImplement = func(context.Context) error { panel.agentCommits("x"); return nil }
+	w.onImplement = func(context.Context) error { panel.agentCommits("x"); w.tick(); return nil }
 	w.planned(e)
 	must(t, e.Approve(t.Context()))
 }
@@ -77,7 +77,12 @@ func TestNoChangesNeedsAllRepos(t *testing.T) {
 func TestImportErrorInOneRepo(t *testing.T) {
 	w, panel, e := twoRepos(t)
 	w.planned(e)
-	panel.importErr = errors.New("bad bundle")
+	w.onImplement = func(context.Context) error {
+		w.agentCommits("impl")
+		panel.agentCommits("panel-impl")
+		panel.importErr = errors.New("bad bundle")
+		return nil
+	}
 	err := e.Approve(t.Context())
 	st := w.wantBlocked(e, err, state.GitImportFailed)
 	if !strings.HasPrefix(st.Blocked.Message, "panel: ") {
@@ -89,7 +94,7 @@ func TestImportErrorInOneRepo(t *testing.T) {
 	panel.importErr = nil
 	w.onImplement = func(context.Context) error { return nil }
 	must(t, e.Resume(t.Context(), ""))
-	if panel.trees[panel.head[branch]] != "panel-impl" {
+	if panel.trees[panel.head[branch]] != "panel-impl+archive" {
 		t.Fatal("the panel commits were lost")
 	}
 }

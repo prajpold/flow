@@ -16,6 +16,7 @@ import (
 
 	"github.com/prajpold/flow/internal/config"
 	"github.com/prajpold/flow/internal/engine"
+	"github.com/prajpold/flow/internal/openspec"
 	"github.com/prajpold/flow/internal/sandbox"
 	"github.com/prajpold/flow/internal/state"
 	"github.com/prajpold/flow/internal/tools"
@@ -100,6 +101,9 @@ func (b *box) fill(ctx context.Context, info state.Sandbox, cfg []config.Repo, l
 		}
 	}
 	if err := b.installTools(ctx, cfg, log); err != nil {
+		return err
+	}
+	if err := b.installOpenSpec(ctx, log); err != nil {
 		return err
 	}
 	for i, r := range b.st.Repos {
@@ -188,6 +192,21 @@ func (b *box) installTools(ctx context.Context, cfg []config.Repo, log io.Writer
 	}
 	b.env = env
 	return b.task.Write(state.ToolsFile, append(data, '\n'))
+}
+
+func (b *box) installOpenSpec(ctx context.Context, log io.Writer) error {
+	if err := b.InstallOpenSpec(ctx, log); err != nil {
+		return err
+	}
+	saved, err := b.host.Store().Skills(openspec.Version)
+	if err != nil || saved != nil {
+		return err
+	}
+	skills, err := b.OpenSpecSkills(ctx)
+	if err != nil {
+		return err
+	}
+	return b.host.Store().SaveSkills(openspec.Version, skills)
 }
 
 func hint(vars []string, home string) string {

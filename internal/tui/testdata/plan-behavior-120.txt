@@ -1,0 +1,30 @@
+  Reset a forgotten password by email
+  aml-service  feat/reset
+
+     Unknown address       - when a user logs in with an unknown address
+                           + when a user logs in or asks for a link with an unknown address
+                           then the answer is the same
+     Wrong password        when a user gives a wrong password
+                           then the answer is 401
+
+  +  Link works once                                                                                      ▾ 1 scenario
+     openspec/specs/password-reset/spec.md
+     Purpose: Lets users who forgot the password back in without help.
+     The system SHALL accept each link once.
+     A link used for the second time by the same user
+                           when a user opens a used link
+                           then the password stays the same and the page offers a new link
+
+  aml-panel
+  -  Phone number for resets                                                                                  ▾ reason
+     openspec/specs/help-page/spec.md  the file disappears
+     - The panel SHALL show the phone number.
+     Reason: Users no longer call.
+     Migration: The link on the login page.
+     Help                  - when a user opens help
+                           - then the number is there
+
+
+   a  approve    s  send back    i  comment    e  hide details    h  back
+
+  flow shell --task reset                                      9/14  sandbox ●  waiting 3  running 1  queued 1  done 1

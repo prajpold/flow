@@ -8,17 +8,17 @@
   h esc     back
   o         new task
   q         back or quit
+  L         log
   ?         shortcuts
   a         approve plan, accept code
-  i enter   add or change note
-  dd        delete note
-  s         send back
+  i enter   add or change comment
+  dd        delete comment
+  e         show or hide details
+  E         show or hide all
+  s         comment drafts, send back
   J K       next, previous file
   r         retry
   x         interrupt
-  L         log
-
-
 
 
 

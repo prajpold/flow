@@ -27,7 +27,7 @@ func (s State) Stage() Stage {
 		switch s.Step {
 		case StepTests:
 			return StageTests
-		case StepReview:
+		case StepReview, StepArchive:
 			return StageReview
 		}
 		return StageCode

@@ -13,7 +13,7 @@ import (
 type palette struct {
 	text, grey, off, blue, peach, red, green, purple, yellow, turquoise color.Color
 
-	added, removed, cursor, field color.Color
+	added, removed, cursor, field, code, focus color.Color
 }
 
 func newPalette(dark bool) palette {
@@ -30,6 +30,7 @@ func newPalette(dark bool) palette {
 		turquoise: c("#0b6f80", "#7fd9e0"),
 		added:     c("#e2f3e7", "#20302a"), removed: c("#fbe4e7", "#3a232c"),
 		cursor: c("#dcd5e6", "#3b3446"), field: c("#ece8f1", "#2d2835"),
+		code: c("#f1eef5", "#26222d"), focus: c("#f8e9bd", "#4a4028"),
 	}
 }
 

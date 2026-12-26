@@ -14,23 +14,48 @@ import (
 
 	"github.com/prajpold/flow/internal/engine"
 	"github.com/prajpold/flow/internal/github"
+	"github.com/prajpold/flow/internal/plan"
 	"github.com/prajpold/flow/internal/repos"
 	"github.com/prajpold/flow/internal/state"
 )
 
 var clock = time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)
 
-const planText = `# Password reset
+func samplePlan() plan.Plan {
+	evidence := func(file string, start, focus int, reason, code string) plan.Evidence {
+		lines := strings.Split(code, "\n")
+		return plan.Evidence{File: file, Start: start, End: start + len(lines) - 1, FocusStart: focus, FocusEnd: focus,
+			FocusText: strings.TrimSpace(lines[focus-start]), Reason: reason, Confirmed: true, Code: lines}
+	}
+	guess := evidence("internal/web/routes.go", 9, 9, "New routes go here.", "")
+	guess.Confirmed, guess.Code, guess.End, guess.FocusText = false, nil, 9, "func Routes() {"
+	return plan.Plan{
+		Revision: 2, Created: "2026-03-10",
+		Goal:      "Users reset a forgotten password with a link sent by email. The link works once and stops working after an hour, so an old message never opens the account.",
+		Questions: []plan.Question{{ID: "question-1", Text: "How long does the link work?", Assumption: "One hour."}},
+		Decisions: []plan.Item{{ID: "decision-1", Text: "Only the hash of the token is stored, so a leaked database opens no account."}},
+		Steps: []plan.Step{
+			{ID: "step-1", Repo: "aml-service", Change: plan.Add, Text: "Add a table for reset tokens.", NewFiles: []string{"migrations/002.sql"}},
+			{ID: "step-2", Repo: "aml-service", Change: plan.Modify, Text: "Add POST /password/reset, answer the same way for unknown addresses.", Evidence: []plan.Evidence{
+				evidence("internal/auth/login.go", 21, 23, "The answer tells unknown addresses apart.", "func (h Handler) Login(w http.ResponseWriter, r *http.Request) {\n\tif _, err := h.users.Find(r.FormValue(\"email\")); err != nil {\n\t\thttp.Error(w, \"unknown address\", 404) // a very long comment that does not fit into a narrow terminal\n\t}"),
+				guess,
+			}},
+			{ID: "step-4", Repo: "aml-panel", Change: plan.Modify, Text: "Link to the form from the login page.", Evidence: []plan.Evidence{
+				evidence("src/Login.tsx", 14, 15, "Nothing on this page helps a user without a password.", "return (\n  <LoginForm onSubmit={login} />\n);"),
+			}},
+		},
+		APIDB:      []plan.Item{{ID: "api-1", Text: "New table reset_tokens and a new endpoint."}},
+		Tests:      []plan.Test{{ID: "test-1", Repo: "aml-service", Step: "step-1", Text: "A link works once."}, {ID: "test-2", Repo: "aml-service", Step: "step-2", Text: "Unknown addresses get the same answer."}, {ID: "test-3", Repo: "aml-panel", Step: "step-4", Text: "The login page has the link."}},
+		OutOfScope: []plan.Item{{ID: "scope-1", Text: "Changing the password of a logged in user."}},
+	}
+}
 
-## Goal
-Users reset a forgotten password with a link sent by email. The link works once and stops working after an hour, so an old message never opens the account.
-
-## Steps
-1. Add a table for reset tokens, store only the hash of the token.
-2. Add POST /password/reset, answer the same way for unknown addresses.
-   - limit requests per address
-3. Send the message with the existing mailer.
-`
+func sampleView() plan.View {
+	return plan.View{Plan: samplePlan(), Moved: map[string]bool{"aml-panel/src/Login.tsx": true}, Comments: plan.Comments{Sent: []plan.Round{{Revision: 1, Comments: []plan.Comment{
+		{ID: "step-2", Revision: 1, Text: "Do not say which addresses exist.", Quote: "Add POST /password/reset."},
+		{ID: "step-3", Revision: 1, Text: "We already have a mailer.", Quote: "Write a mailer."},
+	}}}}}
+}
 
 const diffText = `diff --git a/internal/mail/send.go b/internal/mail/send.go
 index 1..2 100644
@@ -52,11 +77,34 @@ index 0..3
 +-- expires after an hour
 `
 
+func behaviorPlan() PlanData {
+	v := sampleView()
+	v.Comments = plan.Comments{}
+	v.Plan.Behavior = []plan.Requirement{
+		{ID: "req-1", Repo: "aml-service", Capability: "login", Operation: plan.Modified, Name: "Failed login",
+			Text: "The system SHALL give the same answer to every failed login and reset.",
+			Before: []string{"The system SHALL give the same answer to every failed login.",
+				"#### Scenario: Unknown address", "- **WHEN** a user logs in with an unknown address", "- **THEN** the answer is the same",
+				"#### Scenario: Wrong password", "- **WHEN** a user gives a wrong password", "- **THEN** the answer is 401"},
+			Scenarios: []plan.Scenario{
+				{Name: "Unknown address", When: "a user logs in or asks for a link with an unknown address", Then: "the answer is the same"},
+				{Name: "Wrong password", When: "a user gives a wrong password", Then: "the answer is 401"}}},
+		{ID: "req-2", Repo: "aml-service", Capability: "password-reset", Purpose: "Lets users who forgot the password back in without help.", Operation: plan.Added, Name: "Link works once",
+			Text: "The system SHALL accept each link once.",
+			Scenarios: []plan.Scenario{
+				{Name: "A link used for the second time by the same user", When: "a user opens a used link", Then: "the password stays the same and the page offers a new link"}}},
+		{ID: "req-3", Repo: "aml-panel", Capability: "help-page", Operation: plan.Removed, Name: "Phone number for resets", Retires: true,
+			Reason: "Users no longer call.", Migration: "The link on the login page.",
+			Before: []string{"The panel SHALL show the phone number.", "#### Scenario: Help", "- **WHEN** a user opens help", "- **THEN** the number is there"}},
+	}
+	return PlanData{View: v}
+}
+
 type fakeBackend struct {
 	mu      sync.Mutex
 	over    Overview
 	notes   map[string][]state.Note
-	plans   map[string]string
+	plans   map[string]PlanData
 	code    []engine.RepoCode
 	info    engine.MergeInfo
 	err     error
@@ -135,7 +183,20 @@ func (f *fakeBackend) Act(ctx context.Context, slug string, a state.Action, text
 
 func (f *fakeBackend) Cancel(slug string) error { f.call("cancel", slug); return nil }
 
-func (f *fakeBackend) Plan(slug string) (string, error) { return f.plans[slug], nil }
+func (f *fakeBackend) Plan(_ context.Context, slug string) (PlanData, error) {
+	return f.plans[slug], nil
+}
+
+func (f *fakeBackend) Draft(slug, id, text string) (plan.Comments, error) {
+	if f.err != nil {
+		return plan.Comments{}, f.err
+	}
+	d := f.plans[slug]
+	d.View.Comments.Drafts = slices.Clone(d.View.Comments.Drafts)
+	d.View.Comments.Draft(d.View.Plan, id, text)
+	f.plans[slug] = d
+	return d.View.Comments, nil
+}
 
 func (f *fakeBackend) Notes(slug string) ([]state.Note, error) { return f.notes[slug], nil }
 
@@ -198,6 +259,7 @@ func samples() []Item {
 			it.Running = true
 			it.State.Step, it.State.Run.Active = state.StepTests, true
 			it.State.StageSince = clock.Add(-3 * time.Minute)
+			it.Done, it.All = 3, 7
 			it.State.StageTimes = map[state.Stage]int{state.StagePlan: 130, state.StageCode: 720}
 		}),
 		task("limits", "Rate limits", state.Implement, func(it *Item) {
@@ -227,7 +289,7 @@ func newUI(t *testing.T, w, h int, items ...Item) *ui {
 		items = samples()
 	}
 	b := &fakeBackend{
-		notes: map[string][]state.Note{}, plans: map[string]string{"reset": planText}, started: make(chan string, 9),
+		notes: map[string][]state.Note{}, plans: map[string]PlanData{"reset": {View: sampleView()}}, started: make(chan string, 9),
 		code: []engine.RepoCode{
 			{Name: "aml-service", Head: "s1", Diff: diffText, Critical: []string{"migrations/002.sql"}},
 			{Name: "aml-panel", Head: "p1", Diff: strings.ReplaceAll(diffText[:strings.Index(diffText, "diff --git a/migr")], "send", "form")},
