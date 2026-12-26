@@ -19,7 +19,7 @@ func example() plan.Plan {
 			{ID: "step-7", Repo: "api", Text: "Lock."}, {ID: "step-3", Repo: "web", Text: "Show it."},
 		},
 		APIDB: []plan.Item{{ID: "api-1", Text: "New column."}},
-		Tests: []plan.Test{{ID: "test-1", Repo: "api", Text: "Test the lock."}},
+		Tests: []plan.Test{{ID: "test-1", Repo: "api", Step: "step-7", Text: "the lock test passes"}, {ID: "test-2", Repo: "api", Step: "step-7", Text: "It unlocks."}, {ID: "test-3", Repo: "api", Text: "Test it all."}},
 		Behavior: []plan.Requirement{
 			{ID: "req-1", Repo: "api", Capability: "login", Purpose: "Protects accounts.", Operation: plan.Added, Name: "Lockout", Text: "The system SHALL lock.",
 				Scenarios: []plan.Scenario{{Name: "Last failure", When: "it fails", Then: "it locks"}}},
@@ -33,9 +33,9 @@ func TestFiles(t *testing.T) {
 	files := Files(p, "api")
 	want := map[string]string{
 		".openspec.yaml": "schema: spec-driven\ncreated: 2026-12-26\n",
-		"proposal.md":    "# Proposal\n\n## Why\n\nLock accounts.\n\n## What Changes\n\n- Count failures.\n- Lock.\n\n## Impact\n\n- New column.\n",
+		"proposal.md":    "# Proposal\n\n## Why\n\nLock accounts.\n\n## What Changes\n\n- Count failures.\n- Lock.\n\n## Capabilities\n\n### New Capabilities\n\n- `login`: Protects accounts.\n\n## Impact\n\n- New column.\n",
 		"design.md":      "# Design\n\n## Decisions\n\n- Count in Redis.\n\n## Open Questions\n\n- Notify the user? Assumption: No.\n",
-		"tasks.md":       "# Tasks\n\n## 1. Implementation\n\n- [ ] 1.1 Count failures.\n- [ ] 1.2 Lock.\n\n## 2. Verification\n\n- [ ] 2.1 Test the lock.\n",
+		"tasks.md":       "# Tasks\n\n## 1. Implementation\n\n- [ ] 1.1 Count failures.\n- [ ] 1.2 Lock - verify: the lock test passes; It unlocks.\n\n## 2. Verification\n\n- [ ] 2.1 Test it all.\n",
 		"specs/login/spec.md": "# Spec Delta\n\n## Purpose\n\nProtects accounts.\n\n## ADDED Requirements\n\n### Requirement: Lockout\n\nThe system SHALL lock.\n\n" +
 			"#### Scenario: Last failure\n\n- **WHEN** it fails\n- **THEN** it locks\n\n## REMOVED Requirements\n\n### Requirement: Old\n\n**Reason**: Unused.\n\n**Migration**: None.\n",
 	}
@@ -102,8 +102,11 @@ func TestCompare(t *testing.T) {
 	}
 	p.Behavior = p.Behavior[1:]
 	Compare(&p, "api", map[string]string{"login": spec})
-	if !p.Behavior[0].Retires || !strings.HasSuffix(Files(p, "api")[".openspec.yaml"], "retire_capabilities: true\n") {
+	if !p.Behavior[0].Retires || !strings.HasSuffix(Files(p, "api")[".openspec.yaml"], "retire_capabilities: true\n") || !strings.Contains(Files(p, "api")["proposal.md"], "### Modified Capabilities\n\n- `login`: removed Old\n") {
 		t.Errorf("%+v", p.Behavior[0])
+	}
+	if got := Compare(&p, "api", nil); len(got) != 1 || !strings.Contains(got[0], "needs a purpose") {
+		t.Errorf("%q", got)
 	}
 }
 

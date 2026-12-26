@@ -88,13 +88,6 @@ func (a *app) page(ctx context.Context, text string) error {
 	return err
 }
 
-func (a *app) runChild(ctx context.Context, dir string, argv []string) error {
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.Dir = dir
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = a.Stdin, a.Stdout, a.Stderr
-	return a.runCmd(ctx, cmd)
-}
-
 func (a *app) runCmd(ctx context.Context, cmd *exec.Cmd) error {
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 5 * time.Second

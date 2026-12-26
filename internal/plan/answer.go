@@ -66,6 +66,7 @@ type answerEvidence struct {
 type answerTest struct {
 	Ref  *string `json:"ref"`
 	Repo string  `json:"repo"`
+	Step *int    `json:"step"`
 	Text string  `json:"text"`
 }
 
@@ -113,14 +114,28 @@ type builder struct {
 	previous *Plan
 	last     map[string]int
 	used     map[string]bool
+	seen     map[string]int
+	place    map[string]string
 	problems []string
 }
 
 func (b *builder) problem(format string, args ...any) {
-	b.problems = append(b.problems, fmt.Sprintf(format, args...))
+	text := fmt.Sprintf(format, args...)
+	id := text[:strings.IndexAny(text+" ", " :")]
+	if place := b.place[id]; place != "" {
+		text = place + text[len(id):]
+	}
+	b.problems = append(b.problems, text)
 }
 
 func (b *builder) id(kind string, ref *string) string {
+	id := b.choose(kind, ref)
+	b.seen[kind]++
+	b.place[id] = fmt.Sprintf("%s-%d", kind, b.seen[kind])
+	return id
+}
+
+func (b *builder) choose(kind string, ref *string) string {
 	if ref != nil && b.previous != nil && !b.used[*ref] && strings.HasPrefix(*ref, kind+"-") {
 		if _, known := b.previous.Quote(*ref); known {
 			b.used[*ref] = true
@@ -170,7 +185,7 @@ func Build(data []byte, previous *Plan, revision int, created string, repos []st
 	if err := strict(data, &a); err != nil {
 		return Plan{}, []string{"the answer does not match the schema: " + err.Error()}
 	}
-	b := &builder{repos: repos, previous: previous, last: map[string]int{}, used: map[string]bool{}}
+	b := &builder{repos: repos, previous: previous, last: map[string]int{}, used: map[string]bool{}, seen: map[string]int{}, place: map[string]string{}}
 	if previous != nil {
 		for kind, n := range previous.LastIDs {
 			b.last[kind] = n
@@ -193,6 +208,15 @@ func Build(data []byte, previous *Plan, revision int, created string, repos []st
 		x := Test{ID: b.id("test", t.Ref), Repo: t.Repo, Text: line(t.Text)}
 		b.repo(x.ID, x.Repo)
 		b.limit(x.ID, x.Text, maxText)
+		if t.Step != nil {
+			if n := *t.Step; n < 1 || n > len(p.Steps) {
+				b.problem("%s: there is no step %d", x.ID, n)
+			} else if step := p.Steps[n-1]; step.Repo != x.Repo {
+				b.problem("%s is in %s, but its step %d is in %s", x.ID, x.Repo, n, step.Repo)
+			} else {
+				x.Step = step.ID
+			}
+		}
 		p.Tests = append(p.Tests, x)
 	}
 	p.OutOfScope = b.items("scope", "out_of_scope", a.OutOfScope)
@@ -328,7 +352,11 @@ func (p Plan) Answer() string {
 		a.Steps = append(a.Steps, x)
 	}
 	for _, t := range p.Tests {
-		a.Tests = append(a.Tests, answerTest{ref(t.ID), t.Repo, t.Text})
+		x := answerTest{ref(t.ID), t.Repo, nil, t.Text}
+		if n := slices.IndexFunc(p.Steps, func(s Step) bool { return s.ID == t.Step }) + 1; n > 0 {
+			x.Step = &n
+		}
+		a.Tests = append(a.Tests, x)
 	}
 	for _, r := range p.Behavior {
 		a.Behavior = append(a.Behavior, answerReq{

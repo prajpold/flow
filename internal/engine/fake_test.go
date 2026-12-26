@@ -5,13 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/prajpold/flow/internal/config"
+	"github.com/prajpold/flow/internal/openspec"
 	"github.com/prajpold/flow/internal/state"
 )
 
@@ -45,6 +49,11 @@ type gitWorld struct {
 	config      string
 	foreign     string
 	detached    bool
+	spec        map[string]map[string]string
+	source      map[string]string
+	lazy        bool
+	refused     string
+	skewed      string
 }
 
 type world struct {
@@ -69,6 +78,10 @@ type world struct {
 
 	calls       []string
 	onPlan      func(ctx context.Context) (string, error)
+	message     string
+	problems    [][]string
+	checked     []map[string]string
+	guided      int
 	onImplement func(ctx context.Context) error
 	onFix       func(ctx context.Context) error
 	onReview    func(ctx context.Context) (Review, error)
@@ -94,6 +107,8 @@ func newGit(t *testing.T, name, id string) *gitWorld {
 		work:     "start",
 		testCode: []int{0},
 		config:   `{"test_cmd": "make test"}`,
+		spec:     map[string]map[string]string{"start": {}},
+		source:   map[string]string{"main.go": "package main\n\nfunc main() {}\n"},
 	}
 }
 
@@ -152,6 +167,9 @@ func (f fakeHost) Setup(context.Context) (func(), error) {
 }
 
 func (w *gitWorld) commit(on, tree string) string {
+	if w.spec[tree] == nil {
+		w.spec[tree] = maps.Clone(w.spec[w.trees[w.head[on]]])
+	}
 	w.n++
 	c := fmt.Sprintf("%sc%d", w.id, w.n)
 	w.parents[c] = []string{w.head[on]}
@@ -161,9 +179,20 @@ func (w *gitWorld) commit(on, tree string) string {
 }
 
 func (w *gitWorld) agentCommits(trees ...string) {
+	for _, tree := range trees {
+		files := maps.Clone(w.spec[w.last()])
+		for name, text := range files {
+			if path.Base(name) == openspec.TasksFile && !w.lazy {
+				files[name] = openspec.MarkAll(text)
+			}
+		}
+		w.spec[tree] = files
+	}
 	w.agent = append(w.agent, trees...)
 	w.work = trees[len(trees)-1]
 }
+
+func (w *gitWorld) tick() { w.agentCommits(w.last() + "+plan") }
 
 func (w *gitWorld) last() string {
 	if n := len(w.agent); n > 0 {
@@ -185,6 +214,23 @@ func pop[T any](q *[]T) T {
 }
 
 type fakeSandbox struct{ w *world }
+
+func (f fakeSandbox) Guides(_ context.Context, change string, files map[string]string) ([]openspec.Guide, error) {
+	f.w.up = true
+	f.w.guided++
+	return []openspec.Guide{{Artifact: "proposal", Instruction: "Write " + change, Context: files[openspec.Config]}}, nil
+}
+
+func (f fakeSandbox) CheckChange(_ context.Context, _ string, files map[string]string) ([]string, error) {
+	f.w.up = true
+	f.w.checked = append(f.w.checked, files)
+	if len(f.w.problems) == 0 {
+		return nil, nil
+	}
+	problems := f.w.problems[0]
+	f.w.problems = f.w.problems[1:]
+	return problems, nil
+}
 
 func (f fakeSandbox) Prepare(ctx context.Context, cfg []config.Repo, log io.Writer) (string, error) {
 	f.w.up = true
@@ -264,6 +310,47 @@ func (f fakeAgentRepo) State(_ context.Context, since string) (Work, error) {
 	return work, nil
 }
 
+func (f fakeAgentRepo) change(suffix string, edit func(files map[string]string)) {
+	f.w.up = true
+	tree := f.g.last() + suffix
+	files := maps.Clone(f.g.spec[f.g.last()])
+	edit(files)
+	f.g.spec[tree] = files
+	f.g.agent, f.g.work = append(f.g.agent, tree), tree
+}
+
+func (f fakeAgentRepo) WriteFiles(_ context.Context, dir string, files map[string]string, _ string) error {
+	f.change("+plan", func(all map[string]string) {
+		maps.DeleteFunc(all, func(name, _ string) bool { return strings.HasPrefix(name, dir+"/") })
+		for name, text := range files {
+			all[dir+"/"+name] = text
+		}
+	})
+	return nil
+}
+
+func (f fakeAgentRepo) ArchiveChange(_ context.Context, change, _ string) (string, error) {
+	if f.g.refused != "" {
+		return f.g.refused, nil
+	}
+	f.change("+archive", func(all map[string]string) {
+		for name, text := range maps.Clone(all) {
+			if rest, ok := strings.CutPrefix(name, openspec.ChangeDir(change)+"/"); ok {
+				delete(all, name)
+				all[openspec.ArchiveDir+"/2026-12-26-"+change+"/"+rest] = text
+			}
+		}
+		if f.g.skewed != "" {
+			all[f.g.skewed] = "surprise"
+		}
+	})
+	return "", nil
+}
+
+func (f fakeAgentRepo) ReadFile(_ context.Context, name string) (string, error) {
+	return f.g.spec[f.g.last()][name], nil
+}
+
 func (f fakeAgentRepo) UpdateBase(context.Context, string) error {
 	f.g.sentBase++
 	return nil
@@ -272,6 +359,9 @@ func (f fakeAgentRepo) UpdateBase(context.Context, string) error {
 func (f fakeAgentRepo) CommitLeftovers(_ context.Context, msg string) error {
 	f.w.up = true
 	if f.g.work != f.g.last() {
+		if f.g.spec[f.g.work] == nil {
+			f.g.spec[f.g.work] = maps.Clone(f.g.spec[f.g.last()])
+		}
 		f.g.leftoverMsg = append(f.g.leftoverMsg, msg)
 		f.g.agent = append(f.g.agent, f.g.work)
 	}
@@ -327,6 +417,48 @@ func (f fakeRepo) MergeBase(_ context.Context, a, b string) (string, error) {
 		}
 	}
 }
+func (f fakeRepo) Files(_ context.Context, commit, dir string) (map[string]string, error) {
+	out := map[string]string{}
+	for name, text := range f.w.spec[f.w.trees[commit]] {
+		if strings.HasPrefix(name, dir+"/") {
+			out[name] = text
+		}
+	}
+	return out, nil
+}
+func (f fakeRepo) File(_ context.Context, commit, name string) (string, bool, error) {
+	text, found := f.w.spec[f.w.trees[commit]][name]
+	if !found {
+		text, found = f.w.source[name]
+	}
+	return text, found, nil
+}
+func (f fakeRepo) Changed(_ context.Context, from, to string) (out []string, err error) {
+	tree := func(name string) string {
+		if t := f.w.trees[name]; t != "" {
+			return t
+		}
+		return name
+	}
+	a, b := tree(from), tree(to)
+	code := func(tree string) string { return strings.NewReplacer("+plan", "", "+archive", "").Replace(tree) }
+	if code(a) != code(b) {
+		out = append(out, "main.go")
+	}
+	old, now := f.w.spec[a], f.w.spec[b]
+	for name, text := range now {
+		if was, found := old[name]; !found || was != text {
+			out = append(out, name)
+		}
+	}
+	for name := range old {
+		if _, found := now[name]; !found {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
 func (f fakeRepo) CommitTree(_ context.Context, c string) (string, error) {
 	return f.w.trees[c], nil
 }
@@ -361,23 +493,36 @@ func (f fakeRepo) Merge(_ context.Context, base, baseHead, commit, _ string) (st
 
 type fakeClaude struct{ w *world }
 
-func (f fakeClaude) Plan(ctx context.Context, r PlanRequest) (string, error) {
+func (w *world) answer(edit ...string) string {
+	var steps, tests []string
+	for i, g := range w.all()[:min(2, len(w.all()))] {
+		steps = append(steps, fmt.Sprintf(`{"ref":null,"repo":%q,"change":"modify","text":"Change %s.","new_files":[],"evidence":[{"file":"main.go","start":1,"end":3,"focus_start":3,"focus_end":3,"focus_text":"func main() {}","reason":"It starts here."}]}`, g.repo.Name, g.repo.Name))
+		tests = append(tests, fmt.Sprintf(`{"ref":null,"repo":%q,"step":%d,"text":"it runs"}`, g.repo.Name, i+1))
+	}
+	text := `{"goal":"Make it work.","questions":[],"decisions":[],"steps":[` + strings.Join(steps, ",") + `],"api_db":[],"tests":[` + strings.Join(tests, ",") + `],"out_of_scope":[],"behavior":[]}`
+	return strings.NewReplacer(edit...).Replace(text)
+}
+
+func (f fakeClaude) Plan(ctx context.Context, r PlanRequest) ([]byte, error) {
 	f.w.plans = append(f.w.plans, r)
 	f.w.calls = append(f.w.calls, "plan")
 	if f.w.onPlan != nil {
-		return f.w.onPlan(ctx)
+		text, err := f.w.onPlan(ctx)
+		return []byte(text), err
 	}
-	return "# Plan", nil
+	return []byte(f.w.answer()), nil
 }
 
-func (f fakeClaude) Implement(ctx context.Context, r ImplementRequest) error {
+func (f fakeClaude) Implement(ctx context.Context, r ImplementRequest) (string, error) {
 	f.w.calls = append(f.w.calls, "implement")
 	f.w.impls = append(f.w.impls, r)
 	if f.w.onImplement != nil {
-		return f.w.onImplement(ctx)
+		return f.w.message, f.w.onImplement(ctx)
 	}
-	f.w.agentCommits("impl-1", "impl-2")
-	return nil
+	for _, g := range f.w.all() {
+		g.agentCommits("impl-1", "impl-2")
+	}
+	return f.w.message, nil
 }
 
 func (f fakeClaude) Review(ctx context.Context, r ReviewRequest) (Review, error) {

@@ -154,7 +154,17 @@ func (r Real) Cancel(slug string) error {
 	return e.Cancel()
 }
 
-func (r Real) Plan(slug string) (string, error) { return r.task(slug).Read(state.PlanFile) }
+func (r Real) Plan(slug string) (string, error) {
+	e, err := r.Host.Task(slug)
+	if err != nil {
+		return "", err
+	}
+	v, found, err := e.PlanView(context.Background())
+	if err != nil || found {
+		return v.Text(), err
+	}
+	return r.task(slug).Read(state.LegacyPlanFile)
+}
 
 func (r Real) Notes(slug string) ([]state.Note, error) { return r.task(slug).Notes() }
 

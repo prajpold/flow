@@ -5,14 +5,15 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/prajpold/flow/internal/config"
 	"github.com/prajpold/flow/internal/engine"
 	"github.com/prajpold/flow/internal/host"
+	"github.com/prajpold/flow/internal/openspec"
 	"github.com/prajpold/flow/internal/state"
 )
 
@@ -21,6 +22,7 @@ type world struct {
 	home string
 
 	head     string
+	files    map[string]map[string]string
 	main     string
 	diff     engine.Diff
 	conflict bool
@@ -42,7 +44,7 @@ type world struct {
 const slug = "feat-x-1"
 
 func newHost(t *testing.T) *world {
-	h := &world{t: t, home: t.TempDir(), head: "c0", main: "c0", verdict: state.Pass, user: config.DefaultUser()}
+	h := &world{t: t, home: t.TempDir(), files: map[string]map[string]string{}, head: "c0", main: "c0", verdict: state.Pass, user: config.DefaultUser()}
 	h.env = Env{
 		Interactive: true,
 		Host:        host.Host{Home: h.home, Config: func() (config.User, error) { return h.user, nil }},
@@ -53,6 +55,14 @@ func newHost(t *testing.T) *world {
 		},
 	}
 	return h
+}
+
+func (h *world) commit(name string, edit func(files map[string]string)) {
+	files := map[string]string{}
+	maps.Copy(files, h.files[h.head])
+	edit(files)
+	h.head = name
+	h.files[name] = files
 }
 
 func (h *world) store() state.Store { return h.env.Host.Store() }
@@ -103,15 +113,6 @@ func (h *world) contains(out *bytes.Buffer, want ...string) {
 	}
 }
 
-func (h *world) script(body string) string {
-	h.t.Helper()
-	path := filepath.Join(h.t.TempDir(), "program")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o700); err != nil {
-		h.t.Fatal(err)
-	}
-	return path
-}
-
 type box struct{ h *world }
 
 func (b box) Prepare(context.Context, []config.Repo, io.Writer) (string, error) {
@@ -129,7 +130,37 @@ func (b box) Remove(context.Context) error                                     {
 func (h *world) Use(context.Context) (func() error, error) { return func() error { return nil }, nil }
 func (h *world) Setup(context.Context) (func(), error)     { return func() {}, nil }
 
+func (b box) Guides(context.Context, string, map[string]string) ([]openspec.Guide, error) {
+	return nil, nil
+}
+func (b box) CheckChange(context.Context, string, map[string]string) ([]string, error) {
+	return nil, nil
+}
+
 type agent struct{ h *world }
+
+func (a agent) WriteFiles(_ context.Context, dir string, files map[string]string, _ string) error {
+	a.h.commit(a.h.head+"+plan", func(all map[string]string) {
+		for name, text := range files {
+			all[dir+"/"+name] = text
+		}
+	})
+	return nil
+}
+func (a agent) ArchiveChange(_ context.Context, change, _ string) (string, error) {
+	a.h.commit(a.h.head+"+archive", func(all map[string]string) {
+		for name, text := range maps.Clone(all) {
+			if rest, ok := strings.CutPrefix(name, openspec.ChangeDir(change)+"/"); ok {
+				delete(all, name)
+				all[openspec.ArchiveDir+"/2026-12-26-"+change+"/"+rest] = text
+			}
+		}
+	})
+	return "", nil
+}
+func (a agent) ReadFile(_ context.Context, name string) (string, error) {
+	return a.h.files[a.h.head][name], nil
+}
 
 func (a agent) State(context.Context, string) (engine.Work, error) {
 	return engine.Work{Head: a.h.head, OnBranch: true}, nil
@@ -139,6 +170,24 @@ func (a agent) Import(context.Context, string) (string, error) { return a.h.head
 func (a agent) UpdateBase(context.Context, string) error       { return nil }
 
 type repo struct{ h *world }
+
+func (r repo) Files(_ context.Context, commit, dir string) (map[string]string, error) {
+	files := map[string]string{}
+	maps.Copy(files, r.h.files[commit])
+	maps.DeleteFunc(files, func(name, _ string) bool { return !strings.HasPrefix(name, dir+"/") })
+	return files, nil
+}
+func (r repo) File(_ context.Context, _, name string) (string, bool, error) {
+	return "package main\n", name == "main.go", nil
+}
+func (r repo) Changed(_ context.Context, from, to string) (out []string, err error) {
+	for name, text := range r.h.files[to] {
+		if r.h.files[from][name] != text {
+			out = append(out, name)
+		}
+	}
+	return out, nil
+}
 
 func (r repo) Resolve(context.Context, string) (string, error)           { return r.h.head, nil }
 func (r repo) OriginHead(context.Context, string) (string, error)        { return r.h.main, nil }
@@ -177,19 +226,26 @@ type fakeClaude struct{ h *world }
 
 func (fakeClaude) Preflight(context.Context) error { return nil }
 
-func (c fakeClaude) Plan(ctx context.Context, r engine.PlanRequest) (string, error) {
+func (c fakeClaude) Plan(ctx context.Context, r engine.PlanRequest) ([]byte, error) {
 	fmt.Fprint(r.Log, c.h.log)
 	if c.h.onPlan != nil {
-		return "", c.h.onPlan(ctx)
+		return nil, c.h.onPlan(ctx)
 	}
-	return "# Task\x1b]0;swapped title\x07 plan", nil
+	return []byte(`{"goal":"Make the\u001b]0;swapped title\u0007 task work","questions":[],"decisions":[],"steps":[{"ref":null,"repo":"project","change":"modify",
+		"text":"Start it","new_files":[],"evidence":[{"file":"main.go","start":1,"end":1,"focus_start":1,"focus_end":1,"focus_text":"package main","reason":"Here"}]}],
+		"api_db":[],"tests":[{"ref":null,"repo":"project","step":1,"text":"it runs"}],"out_of_scope":[],"behavior":[]}`), nil
 }
-func (c fakeClaude) Implement(context.Context, engine.ImplementRequest) error {
-	c.h.head = "c1"
-	return nil
+func (c fakeClaude) Implement(context.Context, engine.ImplementRequest) (string, error) {
+	c.h.commit("c1", func(files map[string]string) {
+		for name, text := range files {
+			files[name] = openspec.MarkAll(text)
+		}
+		files["main.go"] = "changed"
+	})
+	return "", nil
 }
 func (c fakeClaude) Fix(context.Context, engine.FixRequest) error {
-	c.h.head += "+fix"
+	c.h.commit(c.h.head+"+fix", func(map[string]string) {})
 	return nil
 }
 func (c fakeClaude) Review(context.Context, engine.ReviewRequest) (engine.Review, error) {

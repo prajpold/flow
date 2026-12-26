@@ -12,7 +12,7 @@ const valid = `{"goal":"Lock\n# accounts","questions":[{"ref":null,"text":"Notif
 "steps":[
  {"ref":null,"repo":"web","change":"add","text":"Show a message.","new_files":["src/Lock.tsx"],"evidence":[]},
  {"ref":null,"repo":"api","change":"modify","text":"Count\nfailures.","new_files":[],"evidence":[{"file":"a.go","start":1,"end":3,"focus_start":2,"focus_end":2,"focus_text":"two","reason":"here"}]}],
-"api_db":[],"tests":[{"ref":null,"repo":"api","text":"Test it."}],"out_of_scope":[],
+"api_db":[],"tests":[{"ref":null,"repo":"api","step":2,"text":"Test it."}],"out_of_scope":[],
 "behavior":[{"ref":null,"repo":"api","capability":"login-limit","purpose":"Limits.","operation":"added","name":"Lockout","text":"The system SHALL lock.","reason":null,"migration":null,"scenarios":[{"name":"Last","when":"it fails","then":"it locks"}]}]}`
 
 var both = []string{"api", "web"}
@@ -39,7 +39,7 @@ func edit(t *testing.T, change func(a *answer)) string {
 
 func TestBuildCleansAndOrders(t *testing.T) {
 	p := build(t, valid, nil)
-	if p.Goal != "Lock # accounts" || p.Steps[0].Repo != "api" || p.Steps[0].ID != "step-2" || p.Steps[0].Text != "Count failures." {
+	if p.Goal != "Lock # accounts" || p.Steps[0].Repo != "api" || p.Steps[0].ID != "step-2" || p.Steps[0].Text != "Count failures." || p.Tests[0].Step != "step-2" {
 		t.Errorf("%+v", p)
 	}
 	if paragraph("# Injected\n## Heading") != "Injected ## Heading" || paragraph("- item") != "item" || line("a <!-- b") != "a &lt;!-- b" {
@@ -87,6 +87,8 @@ func TestProblems(t *testing.T) {
 		"operation must be":     func(a *answer) { a.Behavior[0].Operation = "renamed" },
 		"reason is empty":       func(a *answer) { a.Behavior[0].Operation = Removed },
 		"but no steps":          func(a *answer) { a.Tests[0].Repo = "web"; a.Steps = a.Steps[1:] },
+		"there is no step 3":    func(a *answer) { *a.Tests[0].Step = 3 },
+		"its step 1 is in web":  func(a *answer) { *a.Tests[0].Step = 1 },
 		"evidence reason has":   func(a *answer) { a.Steps[1].Evidence[0].Reason = long },
 	} {
 		_, problems := Build([]byte(edit(t, change)), nil, 1, "2026-01-01", both)
@@ -117,8 +119,20 @@ func TestRefs(t *testing.T) {
 	if again := build(t, edit(t, func(a *answer) { a.Decisions[0].Ref = s("decision-1") }), &empty); again.Decisions[0].ID != "decision-2" {
 		t.Errorf("an old id was used again: %+v", again.Decisions)
 	}
-	if again := build(t, first.Answer(), &first); again.Steps[0].ID != first.Steps[0].ID || again.Behavior[0].ID != first.Behavior[0].ID {
+	if again := build(t, first.Answer(), &first); again.Steps[0].ID != first.Steps[0].ID || again.Behavior[0].ID != first.Behavior[0].ID || again.Tests[0].Step != "step-2" {
 		t.Errorf("the previous plan lost its ids: %+v", again)
+	}
+}
+
+func TestDoubts(t *testing.T) {
+	doubts := strings.Join(build(t, valid, nil).Doubts(), "\n")
+	if !strings.Contains(doubts, `no test says how to check the step "Show a message."`) || !strings.Contains(doubts, "a.go does not have this text") || strings.Contains(doubts, `check the step "Count failures."`) {
+		t.Error(doubts)
+	}
+	first := build(t, valid, nil)
+	_, problems := Build([]byte(edit(t, func(a *answer) { a.Steps[1].Text = "" })), &first, 2, "", both)
+	if !slices.Equal(problems, []string{"step-2 is empty"}) {
+		t.Errorf("a problem does not name the place in the answer: %q", problems)
 	}
 }
 

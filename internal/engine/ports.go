@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/prajpold/flow/internal/config"
+	"github.com/prajpold/flow/internal/openspec"
 	"github.com/prajpold/flow/internal/state"
 )
 
@@ -24,6 +25,8 @@ type Sandbox interface {
 	Prepare(ctx context.Context, cfg []config.Repo, log io.Writer) (claudeVersion string, err error)
 	Check(ctx context.Context) error
 	RunTests(ctx context.Context, runID string, repo int, cmd string, out io.Writer) (exitCode int, err error)
+	Guides(ctx context.Context, change string, files map[string]string) ([]openspec.Guide, error)
+	CheckChange(ctx context.Context, change string, files map[string]string) (problems []string, err error)
 	Shell(ctx context.Context, ports []int, in, out, errOut *os.File) error
 	End(ctx context.Context) error
 	Remove(ctx context.Context) error
@@ -58,6 +61,9 @@ type AgentRepo interface {
 	CommitLeftovers(ctx context.Context, message string) error
 	Import(ctx context.Context, since string) (head string, err error)
 	UpdateBase(ctx context.Context, base string) error
+	WriteFiles(ctx context.Context, dir string, files map[string]string, message string) error
+	ArchiveChange(ctx context.Context, change, message string) (problem string, err error)
+	ReadFile(ctx context.Context, name string) (string, error)
 }
 
 type Repo interface {
@@ -68,6 +74,9 @@ type Repo interface {
 	MergeBase(ctx context.Context, a, b string) (string, error)
 	CommitTree(ctx context.Context, commit string) (string, error)
 	Diff(ctx context.Context, from, to, prefix string) (Diff, error)
+	Files(ctx context.Context, commit, dir string) (map[string]string, error)
+	File(ctx context.Context, commit, name string) (content string, found bool, err error)
+	Changed(ctx context.Context, from, to string) ([]string, error)
 	CountCommits(ctx context.Context, from, to string) (int, error)
 	CheckMerge(ctx context.Context, baseHead, commit string) error
 	Merge(ctx context.Context, base, baseHead, commit, message string) (mergeCommit string, err error)
@@ -83,8 +92,8 @@ type Diff struct {
 
 type Claude interface {
 	Preflight(ctx context.Context) error
-	Plan(ctx context.Context, req PlanRequest) (planMarkdown string, err error)
-	Implement(ctx context.Context, req ImplementRequest) error
+	Plan(ctx context.Context, req PlanRequest) (answer []byte, err error)
+	Implement(ctx context.Context, req ImplementRequest) (message string, err error)
 	Review(ctx context.Context, req ReviewRequest) (Review, error)
 	Fix(ctx context.Context, req FixRequest) error
 }
@@ -99,20 +108,36 @@ type Call struct {
 type PlanRequest struct {
 	Call
 	Task     string
+	Guides   []RepoGuides
 	Previous string
-	Notes    string
+	Comments string
 	Hint     string
+	Rejected string
+	Problems []string
+}
+
+type RepoGuides struct {
+	Name   string
+	Guides []openspec.Guide
+}
+
+type PlanText struct {
+	Change   string
+	Repos    []string
+	Files    string
+	Evidence string
+	Archived bool
 }
 
 type ImplementRequest struct {
 	Call
-	Plan string
+	Plan PlanText
 	Hint string
 }
 
 type ReviewRequest struct {
 	Call
-	Plan      string
+	Plan      PlanText
 	Files     []string
 	TestFiles []string
 	Diff      string
@@ -142,7 +167,7 @@ func (r TestResult) String() string {
 
 type FixRequest struct {
 	Call
-	Plan       string
+	Plan       PlanText
 	Review     string
 	TestsTail  string
 	HumanNotes string

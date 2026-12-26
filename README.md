@@ -62,7 +62,7 @@ flow clean
 
 `flow plan` takes the newest code from GitHub into flow's own clone. It does not look at your own copies of the repository and does not change them. The task gets a branch and a worktree in the sandbox, in a repository without a remote, and commits come back to flow after every step. The branch name comes from the first words of the description or from `--branch`; when it is taken, also on GitHub, it gets the next number.
 
-`flow replan "<notes>"` sends the plan back, `flow rework "<notes>"` the code, and `flow resume "<hint>"` resumes stopped work with a hint. `flow shell` opens a shell in the sandbox, and `--port 3000` publishes a port of the sandbox on 127.0.0.1 while the shell is open. After you change something there, `flow verify` commits it and repeats tests and review.
+`flow show-plan` prints the plan with the code it refers to, and `--json` prints the data. `flow replan "<notes>"` sends the plan back, `flow rework "<notes>"` the code, and `flow resume "<hint>"` resumes stopped work with a hint. `flow shell` opens a shell in the sandbox, and `--port 3000` publishes a port of the sandbox on 127.0.0.1 while the shell is open. After you change something there, `flow verify` commits it and repeats tests and review.
 
 `flow merge` merges into the base branch and sends it to GitHub. `flow push` sends only the task branch and prints a link that opens a pull request. Both, and `flow done`, work only in an interactive terminal and ask first. On a merge conflict flow says what to run in `flow shell`.
 
@@ -71,6 +71,14 @@ A task can cover several repositories: `flow plan "..." --repo api --repo web`. 
 When there are several unfinished tasks, choose one with `--task <name>`. `flow status --all` shows them all. The current directory never matters.
 
 `flow clean` removes the task from the sandbox after a merge, a push or `flow reset`, never on its own: its worktree, processes, containers and volumes. It refuses when the task has uncommitted changes. The branch in flow's clone and the task archive stay.
+
+### The plan
+
+flow is for work you can already describe: the plan writes your description down as steps, evidence from the code, tests and changed requirements. Choices that you did not make are listed under Questions and decisions.
+
+The plan is an [OpenSpec](https://github.com/Fission-AI/OpenSpec) change. After you approve it, flow commits it to the task branch in `openspec/changes/<name>/`. The agent carries it out with the OpenSpec skills and may only mark tasks as done: flow restores everything else. When something is unclear, the agent leaves the task open, the work stops with its question, and `flow resume "<answer>"` continues it. After a review with the verdict PASS flow archives the change, which updates the requirements in `openspec/specs/`. The merge brings both to the base branch.
+
+The repository does not need OpenSpec before. flow installs its own version in the sandbox, uses `context` and `rules` from `openspec/config.yaml`, and refuses projects that keep changes in a separate store. It does not run lifecycle actions for creating and archiving changes, and says so in the log.
 
 ### The sandbox
 
@@ -137,7 +145,6 @@ Work runs in the process that started it, so quitting interrupts it. flow asks f
 |---|---|
 | `max_parallel_tasks` | how many tasks may work at once, 2 by default; the others wait in a queue |
 | `sandbox` | size of the sandbox, `{"memory": "8g", "cpus": 6, "disk": "30g", "docker_disk": "15g"}` by default; a change needs `flow sandbox reset` |
-| `editor_cmd` | the program for `flow edit-plan`, `["nvim"]` by default |
 | `claude_extra_args` | extra arguments for Claude Code |
 | `timeouts` | time limits: `setup`, `plan`, `implement`, `tests`, `review`, `fix` |
 

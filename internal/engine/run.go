@@ -120,6 +120,8 @@ func (s *session) next(ctx context.Context) error {
 		return s.tests(ctx)
 	case state.StepReview:
 		return s.review(ctx)
+	case state.StepArchive:
+		return s.archive(ctx)
 	case state.StepFix:
 		return s.fix(ctx)
 	}
@@ -277,7 +279,10 @@ func (s *session) commitAndImport(ctx context.Context, message string) error {
 	if err != nil {
 		return err
 	}
-	return s.importCommits(ctx)
+	if err := s.importCommits(ctx); err != nil {
+		return err
+	}
+	return s.protect(ctx)
 }
 
 func (s *session) expectCommits() error {
@@ -288,6 +293,23 @@ func (s *session) expectCommits() error {
 	})
 }
 
+func (s *session) flowCommit(ctx context.Context, i int, fn func(agent AgentRepo) error) error {
+	if err := s.update(func(st *state.State) { st.Repos[i].ImportPending = true }); err != nil {
+		return err
+	}
+	agent, err := s.agent(ctx, i)
+	if err != nil {
+		return err
+	}
+	if err := fn(agent); err != nil {
+		return envErr(ctx, err)
+	}
+	if err := s.importRepo(ctx, i, s.st.Repos[i]); ctx.Err() == nil {
+		return err
+	}
+	return ctx.Err()
+}
+
 func (s *session) agentWork(ctx context.Context, name string, limit config.Duration, fn func(context.Context, Call) error) error {
 	if err := s.sameBranch(ctx); err != nil {
 		return err
@@ -295,11 +317,26 @@ func (s *session) agentWork(ctx context.Context, name string, limit config.Durat
 	if err := s.expectCommits(); err != nil {
 		return err
 	}
-	if err := s.claude(ctx, limit, fn); err != nil {
+	stopWatching, err := s.watchTasks(ctx)
+	if err != nil {
+		return err
+	}
+	err = s.claude(ctx, limit, fn)
+	stopWatching()
+	if err != nil {
 		_ = s.importCommits(context.WithoutCancel(ctx))
 		return err
 	}
 	return s.commitAndImport(ctx, "flow: remaining changes after "+name)
+}
+
+func (s *session) note(format string, args ...any) {
+	file, err := s.task.OpenLog(state.AgentLog)
+	if err != nil {
+		return
+	}
+	defer file.Close()
+	fmt.Fprintf(s.tee(file), "Note: "+format+"\n", args...)
 }
 
 func (e *Engine) tee(log io.Writer) io.Writer {

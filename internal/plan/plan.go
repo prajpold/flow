@@ -75,6 +75,7 @@ type Evidence struct {
 type Test struct {
 	ID   string `json:"id"`
 	Repo string `json:"repo"`
+	Step string `json:"step"`
 	Text string `json:"text"`
 }
 
@@ -147,11 +148,23 @@ func (p Plan) RequirementsOf(repo string) (out []Requirement) {
 	return out
 }
 
-func (p Plan) Unconfirmed() (out []string) {
+func (p Plan) TestsOf(step string) (out []Test) {
+	for _, t := range p.Tests {
+		if t.Step == step {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func (p Plan) Doubts() (out []string) {
 	for _, s := range p.Steps {
+		if len(p.TestsOf(s.ID)) == 0 {
+			out = append(out, fmt.Sprintf("no test says how to check the step %q", s.Text))
+		}
 		for _, e := range s.Evidence {
 			if !e.Confirmed {
-				out = append(out, fmt.Sprintf("%s: %s does not have this text near line %d: %s", s.ID, e.File, e.FocusStart, e.FocusText))
+				out = append(out, fmt.Sprintf("evidence of the step %q: %s does not have this text near line %d: %s", s.Text, e.File, e.FocusStart, e.FocusText))
 			}
 		}
 	}

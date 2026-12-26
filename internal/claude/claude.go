@@ -13,6 +13,7 @@ import (
 
 	"github.com/prajpold/flow/internal/auth"
 	"github.com/prajpold/flow/internal/engine"
+	"github.com/prajpold/flow/internal/plan"
 	"github.com/prajpold/flow/internal/state"
 )
 
@@ -20,6 +21,7 @@ type Box interface {
 	Exec(ctx context.Context, runID, script string, args []string, in io.Reader, out, errOut io.Writer) (exitCode int, err error)
 	Script(ctx context.Context, in io.Reader, out io.Writer, script string, args ...string) error
 	RestoreClaudeHome(ctx context.Context, saved []byte) error
+	WithSkills(home []byte, skills map[string]string) ([]byte, error)
 }
 
 type Repo struct {
@@ -35,6 +37,7 @@ type Claude struct {
 	Repos     []Repo
 	Port      int
 	Home      func() ([]byte, error)
+	Skills    func() (map[string]string, error)
 }
 
 func (c *Claude) context() place { return place{c.Repos, c.Port} }
@@ -94,8 +97,6 @@ var commonArgs = []string{
 }
 
 const (
-	planSchema = `{"type":"object","properties":{"plan_markdown":{"type":"string"}},` +
-		`"required":["plan_markdown"],"additionalProperties":false}`
 	reviewSchema = `{"type":"object","properties":{` +
 		`"verdict":{"type":"string","enum":["PASS","FAIL"]},` +
 		`"summary":{"type":"string"},` +
@@ -108,26 +109,26 @@ const (
 		`"required":["severity","repo","file","line","message"],"additionalProperties":false}}},` +
 		`"required":["verdict","summary","findings"],"additionalProperties":false}`
 	reviewTools = "Read,Grep,Glob"
+	specReads   = "Bash(openspec list *),Bash(openspec show *)"
+	verifyReads = specReads + ",Bash(openspec status *),Bash(openspec instructions *)"
 	workTools   = "Bash,Read,Edit,Write,Glob,Grep,NotebookEdit,Task,TaskStop,Skill,WebFetch,WebSearch"
 )
 
-func (c *Claude) Plan(ctx context.Context, req engine.PlanRequest) (string, error) {
-	out, err := c.run(ctx, req.Call, planPrompt(req, c.context()), workTools+",StructuredOutput", "--permission-mode", "plan", "--tools", workTools, "--json-schema", planSchema)
+func (c *Claude) Plan(ctx context.Context, req engine.PlanRequest) ([]byte, error) {
+	out, err := c.run(ctx, req.Call, planPrompt(req, c.context()), workTools+",StructuredOutput", "--permission-mode", "plan", "--tools", workTools, "--allowedTools", specReads, "--json-schema", plan.Schema())
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	var res struct {
-		Plan string `json:"plan_markdown"`
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(out, &fields) != nil || len(fields) == 0 {
+		return nil, engine.ErrNoOutput
 	}
-	if json.Unmarshal(out, &res) != nil || strings.TrimSpace(res.Plan) == "" {
-		return "", engine.ErrNoOutput
-	}
-	return res.Plan, nil
+	return out, nil
 }
 
-func (c *Claude) Implement(ctx context.Context, req engine.ImplementRequest) error {
-	_, err := c.run(ctx, req.Call, implementPrompt(req, c.context()), workTools, "--dangerously-skip-permissions", "--tools", workTools)
-	return err
+func (c *Claude) Implement(ctx context.Context, req engine.ImplementRequest) (string, error) {
+	_, message, err := c.talk(ctx, req.Call, true, implementPrompt(req, c.context()), workTools, "--dangerously-skip-permissions", "--tools", workTools)
+	return message, err
 }
 
 func (c *Claude) Fix(ctx context.Context, req engine.FixRequest) error {
@@ -136,8 +137,12 @@ func (c *Claude) Fix(ctx context.Context, req engine.FixRequest) error {
 }
 
 func (c *Claude) Review(ctx context.Context, req engine.ReviewRequest) (engine.Review, error) {
-	out, err := c.run(ctx, req.Call, reviewPrompt(req, c.context()), reviewTools+",StructuredOutput",
-		"--permission-mode", "dontAsk", "--tools", reviewTools, "--allowedTools", reviewTools,
+	tools, allowed := reviewTools, reviewTools
+	if !req.Plan.Archived {
+		tools, allowed = tools+",Bash", allowed+","+verifyReads
+	}
+	out, _, err := c.talk(ctx, req.Call, !req.Plan.Archived, reviewPrompt(req, c.context()), tools+",StructuredOutput",
+		"--permission-mode", "dontAsk", "--tools", tools, "--allowedTools", allowed,
 		"--json-schema", reviewSchema)
 	if err != nil {
 		return engine.Review{}, err
@@ -162,21 +167,43 @@ func parseReview(data []byte) (engine.Review, error) {
 const runScript = `
 cd "$1" || exit 1
 shift
+PATH=$HOME/.flow/tools/openspec/bin:$PATH
+export PATH
 [ "$1" = 1 ] || export CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1
 shift
 exec claude "$@"
 `
 
 func (c *Claude) run(ctx context.Context, call engine.Call, prompt, tools string, args ...string) (json.RawMessage, error) {
+	out, _, err := c.talk(ctx, call, false, prompt, tools, args...)
+	return out, err
+}
+
+func (c *Claude) home(skills bool) ([]byte, error) {
 	home, err := c.Home()
+	if err != nil || !skills {
+		return home, err
+	}
+	files, err := c.Skills()
+	if err == nil && len(files) == 0 {
+		err = fmt.Errorf("%w: the OpenSpec skills are missing, run: flow sandbox reset", engine.ErrSandbox)
+	}
 	if err != nil {
 		return nil, err
 	}
+	return c.Box.WithSkills(home, files)
+}
+
+func (c *Claude) talk(ctx context.Context, call engine.Call, skills bool, prompt, tools string, args ...string) (_ json.RawMessage, message string, _ error) {
+	home, err := c.home(skills)
+	if err != nil {
+		return nil, "", err
+	}
 	if err := c.Box.RestoreClaudeHome(ctx, home); err != nil {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, "", ctx.Err()
 		}
-		return nil, fmt.Errorf("%w: restoring the Claude configuration: %v", engine.ErrSandbox, err)
+		return nil, "", fmt.Errorf("%w: restoring the Claude configuration: %v", engine.ErrSandbox, err)
 	}
 	argv := append([]string{c.Repos[0].Dir, strconv.Itoa(len(c.Repos))}, c.ExtraArgs...)
 	for _, r := range c.Repos[1:] {
@@ -202,18 +229,22 @@ func (c *Claude) run(ctx context.Context, call engine.Call, prompt, tools string
 
 	var failure *engine.ClaudeFailure
 	if errors.As(context.Cause(runCtx), &failure) {
-		return nil, failure
+		return nil, "", failure
 	}
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, "", ctx.Err()
 	}
 	if err != nil {
 		if text := stderr.String(); text != "" {
 			err = fmt.Errorf("%w: %s", err, text)
 		}
-		return nil, err
+		return nil, "", err
 	}
-	return events.result(code, stderr.String())
+	out, err := events.result(code, stderr.String())
+	if err == nil {
+		message = events.last.Result
+	}
+	return out, message, err
 }
 
 func checkTools(e event, allowed []string) error {

@@ -52,22 +52,19 @@ func (t Task) Remove(name string) error {
 	return nil
 }
 
-func NotesText(notes []Note, code bool) string {
+func NotesText(notes []Note) string {
 	var parts []string
 	for _, n := range notes {
-		if (n.File != "") != code {
+		if n.File == "" {
 			continue
 		}
-		where := fmt.Sprintf("Line %d", n.Line)
-		if code {
-			where = n.File
-			if n.Repo != "" {
-				where = n.Repo + "/" + where
-			}
-			where = fmt.Sprintf("%s, line %d", where, n.Line)
-			if n.Old {
-				where += " before the change"
-			}
+		where := n.File
+		if n.Repo != "" {
+			where = n.Repo + "/" + where
+		}
+		where = fmt.Sprintf("%s, line %d", where, n.Line)
+		if n.Old {
+			where += " before the change"
 		}
 		parts = append(parts, fmt.Sprintf("%s:\n> %s\n\n%s", where, n.Quote, strings.TrimSpace(n.Text)))
 	}

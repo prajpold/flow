@@ -53,7 +53,6 @@ type Sandbox struct {
 }
 
 type User struct {
-	EditorCmd        []string `json:"editor_cmd"`
 	AuthMode         string   `json:"auth_mode"`
 	MaxParallelTasks int      `json:"max_parallel_tasks"`
 	Sandbox          Sandbox  `json:"sandbox"`
@@ -64,7 +63,6 @@ type User struct {
 func DefaultUser() User {
 	min := func(n int) Duration { return Duration(time.Duration(n) * time.Minute) }
 	return User{
-		EditorCmd:        []string{"nvim"},
 		AuthMode:         Subscription,
 		MaxParallelTasks: 2,
 		Sandbox:          Sandbox{Memory: "8g", CPUs: 6, Disk: "30g", DockerDisk: "15g"},
@@ -99,9 +97,6 @@ func ParseUser(data []byte) (User, error) {
 	u := DefaultUser()
 	if err := decodeStrict(data, &u); err != nil {
 		return User{}, err
-	}
-	if len(u.EditorCmd) == 0 || u.EditorCmd[0] == "" {
-		return User{}, errors.New("editor_cmd must not be empty")
 	}
 	if u.AuthMode != Subscription {
 		return User{}, fmt.Errorf("auth_mode %q is not supported, the only value is %q", u.AuthMode, Subscription)

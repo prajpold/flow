@@ -80,16 +80,22 @@ exit 0
 
 func pack(files map[string]string) (io.Reader, error) {
 	out := &bytes.Buffer{}
+	err := packTo(out, files)
+	_, _ = out.Write(make([]byte, 1024))
+	return out, err
+}
+
+func packTo(out io.Writer, files map[string]string) error {
 	w := tar.NewWriter(out)
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		if err := w.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(files[name]))}); err != nil {
-			return nil, err
+			return err
 		}
 		if _, err := io.WriteString(w, files[name]); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return out, w.Close()
+	return w.Flush()
 }
 
 func (b Box) CheckChange(ctx context.Context, change string, files map[string]string) ([]string, error) {
@@ -109,6 +115,87 @@ func (b Box) CheckChange(ctx context.Context, change string, files map[string]st
 		return nil, fmt.Errorf("%w: %v", engine.ErrSandbox, err)
 	}
 	return problems, nil
+}
+
+const guideScript = useOpenSpec + `
+d=$t/plan-check
+rm -rf "$d" && mkdir -p "$d" && cd "$d" && tar -xf - && mkdir -p openspec || fail "cannot prepare the instructions for the plan"
+"$openspec" new change "$1" --json </dev/null >"$d/out" || { cat "$d/out" >&2; fail "OpenSpec cannot start the change $1"; }
+change=$1
+shift
+for name in "$@"; do
+	"$openspec" instructions "$name" --change "$change" --json </dev/null
+	printf '\0'
+done
+cd "$HOME" && rm -rf "$d"
+`
+
+func (b Box) Guides(ctx context.Context, change string, files map[string]string) ([]openspec.Guide, error) {
+	in, err := pack(files)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, openspecWait)
+	defer cancel()
+	var out bytes.Buffer
+	if err := b.Script(ctx, in, &capped{w: &out, left: maxResult}, guideScript, append([]string{change}, openspec.Artifacts...)...); err != nil {
+		return nil, err
+	}
+	guides, err := openspec.Guides(bytes.Split(out.Bytes(), []byte{0}))
+	if err != nil {
+		err = fmt.Errorf("%w: %v", engine.ErrSandbox, err)
+	}
+	return guides, err
+}
+
+const skillsScript = useOpenSpec + `
+d=$t/skills
+rm -rf "$d" && mkdir -p "$d/home" "$d/project" && cd "$d/project" || fail "cannot prepare the OpenSpec skills"
+export HOME="$d/home" XDG_CONFIG_HOME="$d/home/.config" XDG_DATA_HOME="$d/home/.local"
+{
+	"$openspec" config set profile custom && "$openspec" config set workflows '["apply","verify"]' &&
+		"$openspec" init --tools claude --scope project --profile custom .
+} </dev/null >"$d/log" 2>&1 || { tail -c 1000 "$d/log" >&2; fail "OpenSpec cannot create its skills"; }
+for name in "$@"; do
+	cat ".claude/skills/$name/SKILL.md" || fail "OpenSpec did not create the skill $name"
+	printf '\0'
+done
+rm -rf "$d"
+`
+
+func (b Box) OpenSpecSkills(ctx context.Context) (map[string]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, openspecWait)
+	defer cancel()
+	names := []string{openspec.ApplySkill, openspec.VerifySkill}
+	var out bytes.Buffer
+	if err := b.Script(ctx, nil, &capped{w: &out, left: maxResult}, skillsScript, names...); err != nil {
+		return nil, err
+	}
+	parts := strings.Split(out.String(), "\x00")
+	skills := map[string]string{}
+	for i, name := range names {
+		if i >= len(parts) {
+			return nil, fmt.Errorf("%w: OpenSpec did not create the skill %s", engine.ErrSandbox, name)
+		}
+		text, err := openspec.Skill(name, parts[i])
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", engine.ErrSandbox, err)
+		}
+		skills[name] = text
+	}
+	return skills, nil
+}
+
+func (b Box) WithSkills(home []byte, skills map[string]string) ([]byte, error) {
+	files := map[string]string{}
+	for name, text := range skills {
+		files["skills/"+name+"/SKILL.md"] = text
+	}
+	var out bytes.Buffer
+	if err := packTo(&out, files); err != nil {
+		return nil, err
+	}
+	return append(out.Bytes(), home...), nil
 }
 
 const enterChange = `

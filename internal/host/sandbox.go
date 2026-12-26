@@ -16,7 +16,10 @@ import (
 	"github.com/prajpold/flow/internal/tools"
 )
 
-const loginTask = "login"
+const (
+	loginTask = "login"
+	ownHosts  = "flow"
+)
 
 func (h Host) sandboxName() string {
 	if h.Sandbox != "" {
@@ -141,9 +144,8 @@ func (h Host) allow(ctx context.Context, info state.Sandbox, repos []state.Repo,
 		}
 	}
 	var fresh []string
-	for i, c := range cfg {
-		id := repos[i].ID
-		for _, host := range append(slices.Clone(c.AllowHosts), tools.Hosts(c.Tools)...) {
+	need := func(id string, hosts []string) {
+		for _, host := range hosts {
 			if !slices.Contains(info.AllowHosts[id], host) {
 				info.AllowHosts[id] = append(info.AllowHosts[id], host)
 			}
@@ -151,6 +153,10 @@ func (h Host) allow(ctx context.Context, info state.Sandbox, repos []state.Repo,
 				allowed[host], fresh = true, append(fresh, host)
 			}
 		}
+	}
+	need(ownHosts, sandbox.OpenSpecHosts())
+	for i, c := range cfg {
+		need(repos[i].ID, append(slices.Clone(c.AllowHosts), tools.Hosts(c.Tools)...))
 	}
 	slices.Sort(fresh)
 	if err := h.box("", 0).Allow(ctx, fresh); err != nil {

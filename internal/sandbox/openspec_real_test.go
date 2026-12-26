@@ -87,4 +87,12 @@ The system SHALL lock.
 			t.Logf("%v %.3000s", err, out.String())
 		}
 	}
+	guides, err := b.Guides(ctx, "trial", map[string]string{openspec.Config: "schema: spec-driven\ncontext: Our stack\nrules:\n  tasks:\n    - Keep it short\n", openspec.SpecPath("login"): spec})
+	if err != nil || len(guides) != 4 || guides[0].Context != "Our stack" || len(guides[3].Rules) != 1 {
+		t.Fatal(guides, err)
+	}
+	skills, err := b.OpenSpecSkills(ctx)
+	if err != nil || len(skills) != 2 || strings.Contains(skills[openspec.VerifySkill], "allowed-tools") {
+		t.Fatal(skills, err)
+	}
 }

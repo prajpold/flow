@@ -18,10 +18,15 @@ const (
 
 	Root       = "openspec"
 	Config     = Root + "/config.yaml"
+	OldConfig  = Root + "/config.yml"
 	SpecsDir   = Root + "/specs"
 	ChangesDir = Root + "/changes"
 	ArchiveDir = ChangesDir + "/archive"
 	TasksFile  = "tasks.md"
+
+	ApplySkill  = "openspec-apply-change"
+	VerifySkill = "openspec-verify-change"
+
 	schemaName = "spec-driven"
 )
 
@@ -98,6 +103,20 @@ func CheckConfig(text string) error {
 	return nil
 }
 
+var skipped = regexp.MustCompile(`\bchange\.(?:create|archive)\.(?:before|completed)\b`)
+
+func SkippedActions(text string) (out []string) {
+	for _, l := range strings.Split(text, "\n") {
+		l, _, _ = strings.Cut(l, "#")
+		for _, hook := range skipped.FindAllString(l, -1) {
+			if !slices.Contains(out, hook) {
+				out = append(out, hook)
+			}
+		}
+	}
+	return out
+}
+
 func Files(p plan.Plan, repo string) map[string]string {
 	if !p.HasRepo(repo) {
 		return nil
@@ -135,9 +154,11 @@ type document struct{ parts []string }
 
 func (d *document) add(part string) { d.parts = append(d.parts, part) }
 
-func (d *document) bullets(title string, lines []string) {
+func (d *document) bullets(title string, lines []string) { d.list("## "+title, lines) }
+
+func (d *document) list(title string, lines []string) {
 	if len(lines) > 0 {
-		d.add("## " + title)
+		d.add(title)
 		d.add("- " + strings.Join(lines, "\n- "))
 	}
 }
@@ -163,9 +184,42 @@ func proposal(p plan.Plan, repo string) string {
 		}
 	}
 	d.bullets("What Changes", steps)
+	d.capabilities(p.RequirementsOf(repo))
 	d.bullets("Impact", texts(p.APIDB))
 	d.bullets("Out of Scope", texts(p.OutOfScope))
 	return d.String()
+}
+
+func (d *document) capabilities(reqs []plan.Requirement) {
+	if len(reqs) == 0 {
+		return
+	}
+	var fresh, changed, order []string
+	seen := map[string][]plan.Requirement{}
+	for _, r := range reqs {
+		if seen[r.Capability] == nil {
+			order = append(order, r.Capability)
+		}
+		seen[r.Capability] = append(seen[r.Capability], r)
+	}
+	for _, name := range order {
+		var changes []string
+		purpose := ""
+		for _, r := range seen[name] {
+			if purpose == "" {
+				purpose = r.Purpose
+			}
+			changes = append(changes, r.Operation+" "+r.Name)
+		}
+		if purpose != "" {
+			fresh = append(fresh, "`"+name+"`: "+purpose)
+		} else {
+			changed = append(changed, "`"+name+"`: "+strings.Join(changes, "; "))
+		}
+	}
+	d.add("## Capabilities")
+	d.list("### New Capabilities", fresh)
+	d.list("### Modified Capabilities", changed)
 }
 
 func design(p plan.Plan) string {
@@ -196,17 +250,28 @@ func tasks(p plan.Plan, repo string) string {
 	var steps, tests []string
 	for _, s := range p.Steps {
 		if s.Repo == repo {
-			steps = append(steps, s.Text)
+			steps = append(steps, task(s.Text, p.TestsOf(s.ID)))
 		}
 	}
 	for _, t := range p.Tests {
-		if t.Repo == repo {
+		if t.Repo == repo && t.Step == "" {
 			tests = append(tests, t.Text)
 		}
 	}
 	section(1, "Implementation", steps)
 	section(2, "Verification", tests)
 	return d.String()
+}
+
+func task(text string, tests []plan.Test) string {
+	if len(tests) == 0 {
+		return text
+	}
+	var checks []string
+	for _, t := range tests {
+		checks = append(checks, strings.TrimRight(t.Text, ". "))
+	}
+	return strings.TrimRight(text, ". ") + " - verify: " + strings.Join(checks, "; ") + "."
 }
 
 func delta(reqs []plan.Requirement, capability string) string {
@@ -295,6 +360,10 @@ func KeepMarks(approved, current string) string {
 	return strings.Join(lines, "\n")
 }
 
+func MarkAll(approved string) string {
+	return KeepMarks(approved, strings.ReplaceAll(approved, "- [ ] ", "- [x] "))
+}
+
 func Requirements(spec string) map[string][]string {
 	out := map[string][]string{}
 	name := ""
@@ -318,7 +387,8 @@ func Requirements(spec string) map[string][]string {
 	return out
 }
 
-func Compare(p *plan.Plan, repo string, specs map[string]string) {
+func Compare(p *plan.Plan, repo string, specs map[string]string) (problems []string) {
+	purpose := map[string]bool{}
 	left := map[string]map[string][]string{}
 	for i := range p.Behavior {
 		r := &p.Behavior[i]
@@ -327,6 +397,11 @@ func Compare(p *plan.Plan, repo string, specs map[string]string) {
 		}
 		if left[r.Capability] == nil {
 			left[r.Capability] = Requirements(specs[r.Capability])
+		}
+		if _, known := specs[r.Capability]; known {
+			r.Purpose = ""
+		} else if r.Purpose != "" {
+			purpose[r.Capability] = true
 		}
 		if before := left[r.Capability][r.Name]; before != nil && r.Operation != plan.Added {
 			r.Before = before
@@ -349,7 +424,12 @@ func Compare(p *plan.Plan, repo string, specs map[string]string) {
 		if r.Repo == repo && r.Operation == plan.Removed {
 			r.Retires = len(left[r.Capability]) == 0
 		}
+		if _, known := specs[r.Capability]; r.Repo == repo && !known && !purpose[r.Capability] {
+			problems = append(problems, fmt.Sprintf("the capability %s is new in %s, so one of its requirements needs a purpose", r.Capability, repo))
+			purpose[r.Capability] = true
+		}
 	}
+	return problems
 }
 
 func Describe(files map[string]string, dir string) string {

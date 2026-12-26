@@ -15,7 +15,10 @@ const (
 	StateFile       = "state.json"
 	ConfigDir       = "config"
 	TaskFile        = "task.txt"
-	PlanFile        = "plan.md"
+	PlanFile        = "plan.json"
+	LegacyPlanFile  = "plan.md"
+	CommentsFile    = "plan-comments.json"
+	ProgressFile    = "progress.txt"
 	ReviewFile      = "review.md"
 	HumanReviewFile = "human-review.md"
 	TestsLog        = "tests.log"
@@ -23,15 +26,15 @@ const (
 	AgentLog        = "agent.log"
 	AgentJSONL      = "agent.jsonl"
 	NotesFile       = "notes.json"
-	PlanNotesFile   = "plan-notes.md"
+	legacyNotesFile = "plan-notes.md"
 	HintFile        = "hint.md"
 	ToolsFile       = "tools.json"
 )
 
 var artifacts = []string{
-	StateFile, ConfigDir, TaskFile, PlanFile, ReviewFile,
+	StateFile, ConfigDir, TaskFile, PlanFile, LegacyPlanFile, CommentsFile, ProgressFile, ReviewFile,
 	HumanReviewFile, TestsLog, TestsTail, AgentLog, AgentJSONL,
-	NotesFile, PlanNotesFile, HintFile,
+	NotesFile, legacyNotesFile, HintFile,
 }
 
 type Store struct{ Root string }
@@ -97,10 +100,10 @@ func (t Task) Load() (State, error) {
 	if err := json.Unmarshal(data, &st); err != nil {
 		return State{}, fmt.Errorf("corrupted file %s: %w", t.Path(StateFile), err)
 	}
-	if st.SchemaVersion > 0 && st.SchemaVersion < SchemaVersion {
+	if st.SchemaVersion > 0 && st.SchemaVersion < legacyVersion {
 		return State{}, fmt.Errorf("task %s was made by an older flow and cannot be continued, its files are in %s", filepath.Base(t.Dir), t.Dir)
 	}
-	if st.SchemaVersion != SchemaVersion {
+	if st.SchemaVersion != SchemaVersion && !st.Legacy() {
 		return State{}, fmt.Errorf("file %s has version %d, but this flow supports %d",
 			t.Path(StateFile), st.SchemaVersion, SchemaVersion)
 	}
@@ -222,6 +225,18 @@ func (t Task) Archive(now time.Time, names ...string) error {
 		return nil
 	}
 	return errors.Join(syncDir(dir), syncDir(t.Dir))
+}
+
+func (t Task) Keep(now time.Time, name string) error {
+	text, err := t.Read(name)
+	if err != nil || text == "" {
+		return err
+	}
+	dir, err := t.newArchiveDir(now)
+	if err != nil {
+		return err
+	}
+	return Task{Dir: dir}.Write(name, []byte(text))
 }
 
 func (t Task) newArchiveDir(now time.Time) (string, error) {

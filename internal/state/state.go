@@ -12,7 +12,10 @@ import (
 	"time"
 )
 
-const SchemaVersion = 4
+const (
+	SchemaVersion = 5
+	legacyVersion = 4
+)
 
 type Phase string
 
@@ -34,9 +37,10 @@ func (p Phase) Working() bool {
 type Step string
 
 const (
-	StepTests  Step = "tests"
-	StepReview Step = "review"
-	StepFix    Step = "fix"
+	StepTests   Step = "tests"
+	StepReview  Step = "review"
+	StepFix     Step = "fix"
+	StepArchive Step = "archive"
 )
 
 func (s Step) MarshalJSON() ([]byte, error) {
@@ -65,6 +69,9 @@ const (
 	EnvError          Reason = "env_error"
 	TestCmdError      Reason = "test_cmd_error"
 	PlanMissing       Reason = "plan_missing"
+	PlanInvalid       Reason = "plan_invalid"
+	OpenSpecFailed    Reason = "openspec_failed"
+	AgentPaused       Reason = "agent_paused"
 	NoChanges         Reason = "no_changes"
 	ReviewUnreadable  Reason = "review_unreadable"
 	WorkspaceModified Reason = "workspace_modified"
@@ -84,6 +91,9 @@ type State struct {
 	Round         int     `json:"round"`
 	LoopCount     int     `json:"loop_count"`
 	MaxLoops      int     `json:"max_loops"`
+	PlanRevision  int     `json:"plan_revision"`
+	PlanSHA       string  `json:"plan_sha256"`
+	Change        string  `json:"change"`
 	LastVerdict   Verdict `json:"last_verdict"`
 	LastTests     Verdict `json:"last_tests,omitempty"`
 	LastReview    Verdict `json:"last_review,omitempty"`
@@ -111,6 +121,7 @@ type Repo struct {
 	BaseCommit     string `json:"base_commit"`
 	ImportedCommit string `json:"imported_commit"`
 	ImportPending  bool   `json:"import_pending"`
+	ChangeArchived string `json:"change_archived"`
 	VerifiedTree   string `json:"verified_tree"`
 	ApprovedCommit string `json:"approved_commit"`
 	MergeCommit    string `json:"merge_commit"`
@@ -214,7 +225,7 @@ type Action string
 
 const (
 	ActPlan       Action = "plan"
-	ActEditPlan   Action = "edit-plan"
+	ActShowPlan   Action = "show-plan"
 	ActApprove    Action = "approve"
 	ActVerify     Action = "verify"
 	ActReview     Action = "review"
@@ -230,7 +241,20 @@ const (
 	ActShell      Action = "shell"
 )
 
+func (s State) Legacy() bool { return s.SchemaVersion == legacyVersion }
+
 func (s State) Allowed() []Action {
+	list := s.allowed()
+	if s.Legacy() {
+		if s.Phase.Working() {
+			return []Action{ActReset, ActReview, ActShowPlan}
+		}
+		return slices.DeleteFunc(list, func(a Action) bool { return a != ActClean && a != ActReset && a != ActReview && a != ActShowPlan })
+	}
+	return list
+}
+
+func (s State) allowed() []Action {
 	switch s.Phase {
 	case Idle:
 		if s.PortBase == 0 {
@@ -238,9 +262,9 @@ func (s State) Allowed() []Action {
 		}
 		return []Action{ActClean, ActShell, ActReset}
 	case PlanReview:
-		return []Action{ActApprove, ActEditPlan, ActReplan, ActShell, ActReset}
+		return []Action{ActApprove, ActShowPlan, ActReplan, ActShell, ActReset}
 	case HumanReview:
-		return []Action{ActReview, ActRework, ActVerify, ActDone, ActPush, ActShell, ActReset}
+		return []Action{ActReview, ActRework, ActVerify, ActDone, ActPush, ActShowPlan, ActShell, ActReset}
 	case Done:
 		switch {
 		case s.Merged():
@@ -265,7 +289,7 @@ func (s State) Allowed() []Action {
 				out = append(out, ActVerify)
 			}
 		}
-		return append(out, ActReview, ActEditPlan, ActShell, ActReset)
+		return append(out, ActReview, ActShowPlan, ActShell, ActReset)
 	}
 	return nil
 }
