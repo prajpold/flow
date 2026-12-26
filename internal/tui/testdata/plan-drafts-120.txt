@@ -1,0 +1,30 @@
+  Reset a forgotten password by email
+  aml-service  feat/reset
+
+  Goal  Users reset a forgotten password with a link sent by email. The link works once and stops working after an ho…
+     │ shorter
+
+  Out of scope  Changing the password of a logged in user.
+     │ why not?
+
+  General
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+   s  send    i  change comment    dd  delete    l  in the plan    h  back
+
+  flow shell --task reset                                  2 drafts  sandbox ●  waiting 3  running 1  queued 1  done 1

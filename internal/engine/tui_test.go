@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/prajpold/flow/internal/plan"
 	"github.com/prajpold/flow/internal/state"
 )
 
@@ -17,15 +16,17 @@ func TestReplanKeepsNotesAcrossInterruption(t *testing.T) {
 	w.planned(e)
 	task := e.Store.Task(slug)
 	wantCode(t, e.Replan(ctx, " "), 2)
-	p, _, _, err := task.Plan()
+	comments, err := e.Draft("step-1", "use the old API")
 	must(t, err)
-	var comments plan.Comments
-	comments.Draft(p, "step-1", "use the old API")
-	must(t, task.SaveComments(comments))
+	if len(comments.Drafts) != 1 || comments.Drafts[0].Quote != "Change project." {
+		t.Fatalf("%+v", comments)
+	}
 	w.onPlan = func(context.Context) (string, error) {
 		return "", &ClaudeFailure{Reason: state.UsageLimit, Message: "limit"}
 	}
 	w.wantBlocked(e, e.Replan(ctx, "shorter"), state.UsageLimit)
+	_, err = e.Draft("step-1", "too late")
+	wantCode(t, err, 2)
 	if c, err := task.Comments(); len(c.Drafts) != 0 || len(c.SentFor(1)) != 2 || err != nil {
 		t.Fatal(c, err)
 	}

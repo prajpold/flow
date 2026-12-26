@@ -16,6 +16,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/prajpold/flow/internal/engine"
+	"github.com/prajpold/flow/internal/plan"
 	"github.com/prajpold/flow/internal/state"
 )
 
@@ -36,9 +37,35 @@ var scenes = []struct {
 	}},
 	{"plan", func(u *ui) {
 		u.open("reset")
-		u.keys("j", "j", "i")
+		u.keys("j", "j", "j", "j", "i")
 		u.typed("limit it also per address")
 		u.keys("enter")
+	}},
+	{"plan-code", func(u *ui) {
+		u.open("reset")
+		u.keys("j", "j", "j", "j", "e")
+	}},
+	{"plan-end", func(u *ui) {
+		u.open("reset")
+		u.keys("G")
+	}},
+	{"plan-drafts", func(u *ui) {
+		u.open("reset")
+		u.keys("G", "i")
+		u.typed("why not?")
+		u.keys("enter", "g", "g", "i")
+		u.typed("shorter")
+		u.keys("enter", "s")
+	}},
+	{"question", func(u *ui) {
+		u.b.change("export", func(it *Item) {
+			it.State.Blocked = &state.Block{Reason: state.AgentPaused, ResumePhase: state.Implement,
+				Message: "the agent left 2 of its tasks not done and says: Which separator should the file use?\n\n- a comma\n- a semicolon, as in the other reports"}
+		})
+		u.sync()
+		u.open("export")
+		u.keys("i")
+		u.typed("a semicolon")
 	}},
 	{"plan-note", func(u *ui) {
 		u.open("reset")
@@ -267,56 +294,145 @@ func TestNewTaskNeedsRepository(t *testing.T) {
 	}
 }
 
-func TestPlanNotes(t *testing.T) {
+func (u *ui) drafts() []plan.Comment { return u.b.plans["reset"].View.Comments.Drafts }
+
+func TestPlanComments(t *testing.T) {
 	u := newUI(t, 120, 30)
 	u.open("reset")
+	u.shows("1/12", "?  How long does the link work?", "Assumed: One hour.", "▸ login.go:23 +1 !", "+ 002.sql", "aml-panel", "│ Do not say which addresses exist.", "sent", "Behavior", "No requirement changes")
 	u.keys("i")
 	u.typed("drop h j k")
 	u.keys("esc")
-	if len(u.b.notes["reset"]) != 0 {
-		t.Fatal("a cancelled note was saved")
+	if len(u.drafts()) != 0 {
+		t.Fatal("a cancelled comment was saved")
 	}
 	u.keys("j", "enter")
-	u.typed("hash with sha256")
+	u.typed("two hours")
 	u.keys("enter")
-	notes := u.b.notes["reset"]
-	if len(notes) != 1 || notes[0].Line != 7 || !strings.HasPrefix(notes[0].Quote, "1. Add a table") {
-		t.Fatalf("%+v", notes)
+	if d := u.drafts(); len(d) != 1 || d[0].ID != "question-1" || d[0].Quote != "How long does the link work?" || d[0].Revision != 2 {
+		t.Fatalf("%+v", d)
 	}
-	u.shows("│ hash with sha256", "send back (1)")
-	u.keys("h", "l")
-	u.shows("│ hash with sha256")
+	u.shows("│ two hours", "draft", "1 draft", "2/12", "change comment")
+	u.keys("h")
+	u.b.change("reset", func(it *Item) { it.Drafts = 1 })
+	u.sync()
+	u.shows("review plan, 1 draft")
+	u.keys("l")
+	u.shows("│ two hours")
 	u.keys("j", "i")
 	u.typed("!")
 	u.keys("enter")
-	if got := u.b.notes["reset"][0].Text; got != "hash with sha256!" {
+	if got := u.drafts()[0].Text; got != "two hours!" {
 		t.Fatal(got)
 	}
 	u.keys("a")
-	u.shows("approve plan? y/n", "1 note not sent")
+	u.shows("Approve without sending 1 comment? y/n")
 	u.keys("n", "s")
+	u.shows("Question  How long does the link work?", "│ two hours!", "General", "delete", "in the plan")
+	u.keys("j", "i")
+	u.typed("fewer steps")
+	u.keys("enter")
+	u.shows("│ fewer steps", "2 drafts")
+	u.keys("g", "g", "l")
+	u.shows("2/12", "approve")
+	u.keys("s", "s")
 	if got := u.b.called(); got != "act reset replan " {
 		t.Fatal(got)
 	}
-	u.keys("d", "d")
-	if len(u.b.notes["reset"]) != 0 {
-		t.Fatal(u.b.notes)
+}
+
+func TestPlanWithoutDrafts(t *testing.T) {
+	u := newUI(t, 120, 30)
+	u.open("reset")
+	u.keys("i")
+	u.typed("x")
+	u.keys("enter", "s", "d", "d")
+	if len(u.drafts()) != 0 {
+		t.Fatal(u.drafts())
 	}
+	u.shows("approve")
+	u.b.err = errBusy
+	u.keys("i")
+	u.typed("x")
+	u.keys("enter")
+	u.shows("busy")
+	u.b.err = nil
 	u.keys("s")
-	u.shows("Notes")
+	u.shows("Comments", "send")
 	u.typed("shorter")
 	u.keys("enter", "a")
-	if got := u.b.called(); !strings.HasSuffix(got, "act reset replan shorter\nact reset approve ") {
+	if got := u.b.called(); got != "act reset replan shorter\nact reset approve " {
+		t.Fatal(got)
+	}
+}
+
+func TestPlanEvidence(t *testing.T) {
+	u := newUI(t, 120, 50)
+	u.open("reset")
+	u.keys("e")
+	u.shows("Nothing to show here")
+	u.keys("j", "j", "j", "j", "e")
+	u.shows("▾ login.go:23 +1 !", "internal/auth/login.go:21–24", "The answer tells unknown addresses apart.", "  23          http.Error(w", "Not confirmed: this text is not in the file.", "func Routes() {", "hide code")
+	u.hides("internal/auth/login.go:21–24\n\n", "This file changed on the base branch")
+	u.keys("E")
+	u.shows("This file changed on the base branch since the plan.", "  15    <LoginForm")
+	u.keys("E")
+	u.hides("The answer tells", "LoginForm")
+	u.keys("G")
+	u.shows("12/12", "Write a mailer.", "│ We already have a mailer.")
+}
+
+func TestLongEvidenceScrolls(t *testing.T) {
+	u := newUI(t, 100, 20)
+	d := u.b.plans["reset"]
+	var code []string
+	for i := range 40 {
+		code = append(code, fmt.Sprintf("line%02d", i))
+	}
+	d.View.Plan.Steps[1].Evidence[0].Code = code
+	u.b.plans["reset"] = d
+	u.open("reset")
+	u.keys("j", "j", "j", "j", "e")
+	seen := map[string]bool{}
+	for range 60 {
+		for _, l := range code {
+			if strings.Contains(u.text(), l) {
+				seen[l] = true
+			}
+		}
+		if u.m.steps.current().id != "step-2" {
+			break
+		}
+		u.keys("j")
+	}
+	if len(seen) != 40 || u.m.steps.current().id != "step-4" {
+		t.Fatal(len(seen), u.m.steps.current().id)
+	}
+	u.keys("k")
+	u.shows("Do not say which addresses exist.")
+	for range 60 {
+		u.keys("k")
+	}
+	u.shows("1/12", "Goal")
+}
+
+func TestPlanOfAnOlderFlow(t *testing.T) {
+	u := newUI(t, 90, 30)
+	u.b.plans["reset"] = PlanData{Old: "# Password reset\n\n1. Add a table\n"}
+	u.b.change("reset", func(it *Item) { it.State.SchemaVersion = 4 })
+	u.sync()
+	u.open("reset")
+	u.shows("An older flow made this task", "# Password reset", "1. Add a table")
+	u.hides("approve", "send back", "comment")
+	u.keys("i", "a", "s", "e", "d", "d")
+	if got := u.b.called(); got != "" {
 		t.Fatal(got)
 	}
 }
 
 func TestOutdatedNote(t *testing.T) {
 	u := newUI(t, 120, 30)
-	u.b.notes["reset"] = []state.Note{{Line: 7, Quote: "1. Old step", Text: "why?"}}
 	u.b.notes["mail"] = []state.Note{{Repo: "aml-service", File: "gone.go", Line: 3, Quote: "x", Text: "keep"}}
-	u.open("reset")
-	u.shows("│ outdated: 1. Old step", "│ why?")
 	u.open("mail")
 	u.shows("outdated, gone.go: x", "│ keep")
 }

@@ -2,8 +2,6 @@ package tui
 
 import (
 	"image/color"
-	"regexp"
-	"strings"
 
 	"charm.land/lipgloss/v2"
 
@@ -96,43 +94,6 @@ func (r *rows) view(height, width int, cursor color.Color) []string {
 				out = append(out, l.render(width, bg))
 			}
 		}
-	}
-	return out
-}
-
-var (
-	heading = regexp.MustCompile(`^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$`)
-	bullet  = regexp.MustCompile(`^(\s*)([-*+]|\d+[.)])(\s+)`)
-	fence   = regexp.MustCompile("^\\s*(```|~~~)")
-)
-
-func planRows(text string, notes []state.Note, width int, p palette) []row {
-	var out []row
-	code := false
-	lines := cleanLines(text)
-	at := attach(notes, len(lines), func(n state.Note) (int, bool) {
-		i := n.Line - 1
-		return i, i >= 0 && i < len(lines) && lines[i] == n.Quote
-	}, func(n state.Note) bool { return n.File == "" })
-	for i, s := range lines {
-		r := row{line: i + 1, quote: s, pick: strings.TrimSpace(s) != "", notes: at[i]}
-		marker := bullet.FindStringSubmatch(s)
-		title := heading.FindStringSubmatch(s)
-		switch {
-		case fence.MatchString(s):
-			code = !code
-			r.lines = wrap(line{{text: s, fg: p.grey}}, width, 0)
-		case !code && title != nil:
-			r.pick = len(r.notes) > 0
-			r.lines = wrap(line{{text: title[1], fg: p.purple, bold: true}}, width, 0)
-		case !code && marker != nil:
-			r.lines = wrap(line{{text: marker[1]}, {text: marker[2], fg: p.yellow}, {text: marker[3]},
-				{text: s[len(marker[0]):], fg: p.text}}, width, line{{text: marker[0]}}.width())
-		default:
-			r.lines = wrap(line{{text: s, fg: p.text}}, width, len(s)-len(strings.TrimLeft(s, " ")))
-		}
-		out = append(out, r)
-		out = append(out, noteRows(notes, at[i], func(n state.Note) bool { return n.Quote != s || n.Line != i+1 }, width, p)...)
 	}
 	return out
 }

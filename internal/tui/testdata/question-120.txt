@@ -1,0 +1,30 @@
+  Export the report to CSV
+  aml-service  feat/export
+
+  ✗ the agent left 2 of its tasks not done and says: Which separator should the file
+    use?
+
+    - a comma
+    - a semicolon, as in the other reports
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Answer
+  a semicolon
+
+
+   enter  send    esc  cancel
+
+  flow shell --task export                                           sandbox ●  waiting 3  running 1  queued 1  done 1

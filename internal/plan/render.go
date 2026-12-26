@@ -7,11 +7,11 @@ import (
 )
 
 type View struct {
-	Plan     Plan
-	Comments Comments
-	Moved    map[string]bool
-	Done     int
-	All      int
+	Plan     Plan            `json:"plan"`
+	Comments Comments        `json:"comments"`
+	Moved    map[string]bool `json:"moved"`
+	Done     int             `json:"done"`
+	All      int             `json:"all"`
 }
 
 func (v View) HasMoved(repo, file string) bool { return v.Moved[repo+"/"+file] }

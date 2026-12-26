@@ -226,3 +226,31 @@ func (p Plan) Label(id string) string {
 	}
 	return "General"
 }
+
+func (p Plan) Order() []string {
+	out := []string{GoalID}
+	for _, q := range p.Questions {
+		out = append(out, q.ID)
+	}
+	items := func(list []Item) {
+		for _, i := range list {
+			out = append(out, i.ID)
+		}
+	}
+	items(p.Decisions)
+	for _, s := range p.Steps {
+		out = append(out, s.ID)
+	}
+	if len(p.Behavior) == 0 {
+		out = append(out, NoBehavior)
+	}
+	for _, r := range p.Behavior {
+		out = append(out, r.ID)
+	}
+	items(p.APIDB)
+	for _, t := range p.Tests {
+		out = append(out, t.ID)
+	}
+	items(p.OutOfScope)
+	return append(out, General)
+}

@@ -55,3 +55,29 @@ func moved(ctx context.Context, git Repo, r state.Repo, v plan.View) error {
 	}
 	return err
 }
+
+func (e *Engine) Draft(id, text string) (plan.Comments, error) {
+	lock, err := e.Store.Lock(e.Slug)
+	if err != nil {
+		return plan.Comments{}, err
+	}
+	defer lock.Release()
+	st, err := e.current()
+	if err != nil {
+		return plan.Comments{}, err
+	}
+	if !st.Allows(state.ActReplan) {
+		return plan.Comments{}, notAllowed(st, state.ActReplan)
+	}
+	task := e.Store.Task(e.Slug)
+	p, _, _, err := task.Plan()
+	if err != nil {
+		return plan.Comments{}, err
+	}
+	comments, err := task.Comments()
+	if err != nil {
+		return comments, err
+	}
+	comments.Draft(p, id, text)
+	return comments, task.SaveComments(comments)
+}

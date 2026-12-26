@@ -116,14 +116,15 @@ flow files set --repo name .env < .env
 | `o` | new task; Tab switches between the prompt and the repositories |
 | arrows, Space, letters | among the repositories: move, select, filter |
 | `a` | approve the plan, or accept the code and merge it on GitHub after one question; code that changed after the last check has to pass tests and review again |
-| `i`, `dd` | add or change a note on a line, delete it |
-| `s` | send the plan or the code back with your notes |
+| `i`, `dd` | add or change a comment on a part of the plan or a line of the code, delete it |
+| `e`, `E` | in the plan: show the code a step refers to, show all of it |
+| `s` | in the plan: look at your comment drafts and send them together; in the code: send it back with your comments |
 | `J` `K` | next, previous file |
 | `r`, `i` | retry stopped work, or retry it with a hint |
 | `x`, `L` | interrupt the work, show its log |
 | `?`, `q` | shortcuts, back or quit |
 
-Work runs in the process that started it, so quitting interrupts it. flow asks first, saves the state, and `r` resumes the task later. Notes on lines are saved in the task at once.
+Work runs in the process that started it, so quitting interrupts it. flow asks first, saves the state, and `r` resumes the task later. Comments are saved in the task at once and wait there until you send them. A comment sent earlier stays next to the part of the plan it concerns.
 
 ### Configuration
 

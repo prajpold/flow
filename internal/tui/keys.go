@@ -252,6 +252,10 @@ func (m *Model) taskKey(k, double string) tea.Cmd {
 	on := m.screen()
 	switch k {
 	case "h", "esc", "left", "q":
+		if on == screenDrafts {
+			m.onDrafts = false
+			return nil
+		}
 		if on == screenCode && m.peek {
 			m.peek = false
 			return nil
@@ -274,7 +278,11 @@ func (m *Model) taskKey(k, double string) tea.Cmd {
 			return m.start(it, state.ActResume, "")
 		case "i":
 			if m.canHint(it) {
-				return m.edit("Hint", "", func(text string) tea.Cmd {
+				label := "Hint"
+				if b := it.State.Blocked; b != nil && b.Reason == state.AgentPaused {
+					label = "Answer"
+				}
+				return m.edit(label, "", func(text string) tea.Cmd {
 					if text == "" {
 						return nil
 					}
@@ -288,7 +296,15 @@ func (m *Model) taskKey(k, double string) tea.Cmd {
 			m.peek = true
 			return m.load(false)
 		}
-	case screenPlan, screenCode:
+	case screenPlan, screenDrafts:
+		if !m.data.loaded || m.data.slug != m.open {
+			return nil
+		}
+		if on == screenDrafts {
+			return m.draftsKey(it, k, double)
+		}
+		return m.planKey(it, k, double)
+	case screenCode:
 		if !m.data.loaded || m.data.slug != m.open || m.motion(&m.body, k, double) {
 			return nil
 		}
@@ -313,13 +329,6 @@ func (m *Model) interrupt(it Item) tea.Cmd {
 	return nil
 }
 
-func (m *Model) sendAction() state.Action {
-	if m.screen() == screenPlan {
-		return state.ActReplan
-	}
-	return state.ActRework
-}
-
 func (m *Model) canAccept(it Item) bool {
 	if m.screen() == screenPlan {
 		return m.can(it, state.ActApprove)
@@ -328,11 +337,10 @@ func (m *Model) canAccept(it Item) bool {
 }
 
 func (m *Model) reviewKey(it Item, k, double string) tea.Cmd {
-	onCode := m.screen() == screenCode
-	back := m.sendAction()
+	const back = state.ActRework
 	switch k {
 	case "J", "K":
-		if onCode && m.data.code != nil {
+		if m.data.code != nil {
 			step := 1
 			if k == "K" {
 				step = -1
@@ -348,20 +356,12 @@ func (m *Model) reviewKey(it Item, k, double string) tea.Cmd {
 		if !m.canAccept(it) || m.data.problem != "" {
 			return nil
 		}
-		if onCode {
-			return m.preview(it)
-		}
-		if n := m.noteCount(false); n > 0 {
-			m.ask = &question{text: "approve plan?", warnings: []string{plural(n, "note") + " not sent"},
-				yes: func() tea.Cmd { return m.start(it, state.ActApprove, "") }}
-			return nil
-		}
-		return m.start(it, state.ActApprove, "")
+		return m.preview(it)
 	case "s":
 		if !m.can(it, back) {
 			return nil
 		}
-		if m.noteCount(onCode) > 0 {
+		if len(m.data.notes) > 0 {
 			return m.start(it, back, "")
 		}
 		return m.edit("Notes", "", func(text string) tea.Cmd {
@@ -401,12 +401,10 @@ func (m *Model) editNote() tea.Cmd {
 	}
 	if target.line > 0 {
 		note.Line, note.Quote, note.Old = target.line, target.quote, target.old
-		if m.screen() == screenCode {
-			f := m.data.code.files[m.file]
-			note.Repo, note.File = m.data.code.repo(f), f.name
-		}
+		f := m.data.code.files[m.file]
+		note.Repo, note.File = m.data.code.repo(f), f.name
 	}
-	return m.edit("Note", note.Text, func(text string) tea.Cmd {
+	return m.edit("Comment", note.Text, func(text string) tea.Cmd {
 		notes := slices.Clone(m.data.notes)
 		note.Text = text
 		switch {

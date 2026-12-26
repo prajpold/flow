@@ -25,6 +25,7 @@ const (
 	screenList screen = iota
 	screenNew
 	screenPlan
+	screenDrafts
 	screenProgress
 	screenCode
 	screenStuck
@@ -46,6 +47,8 @@ type field struct {
 	label string
 	area  textarea.Model
 	send  func(string) tea.Cmd
+
+	inline bool
 }
 
 type question struct {
@@ -98,6 +101,11 @@ type Model struct {
 	file    int
 	fileCur map[string]pager
 
+	steps    blocks
+	drafts   blocks
+	onDrafts bool
+	shown    map[string]bool
+
 	field  *field
 	ask    *question
 	notice string
@@ -120,7 +128,7 @@ type taskData struct {
 	stamp   time.Time
 	phase   state.Phase
 	loaded  bool
-	plan    string
+	plan    PlanData
 	notes   []state.Note
 	code    *codeView
 	problem string
@@ -170,7 +178,7 @@ type (
 func New(ctx context.Context, b Backend) *Model {
 	m := &Model{
 		ctx: ctx, b: b, now: time.Now, w: 80, h: 24, dark: true,
-		jobs: map[string]job{}, wg: &sync.WaitGroup{}, fileCur: map[string]pager{},
+		jobs: map[string]job{}, wg: &sync.WaitGroup{}, fileCur: map[string]pager{}, shown: map[string]bool{},
 	}
 	m.p = newPalette(m.dark)
 	m.draft = m.newArea()
@@ -345,6 +353,8 @@ func (m *Model) screen() screen {
 		return screenProgress
 	case it.State.Phase == state.Idle, (m.dead(it) || it.State.Phase == state.Blocked) && !m.peek:
 		return screenStuck
+	case it.State.Phase == state.PlanReview && m.onDrafts:
+		return screenDrafts
 	case it.State.Phase == state.PlanReview:
 		return screenPlan
 	}
@@ -398,7 +408,7 @@ func (m *Model) apply(msg overviewMsg) tea.Cmd {
 		if !ok {
 			m.back()
 		} else if m.phase != it.State.Phase {
-			m.phase, m.peek, m.field, m.ask, m.notice = it.State.Phase, false, nil, nil, ""
+			m.phase, m.peek, m.onDrafts, m.field, m.ask, m.notice = it.State.Phase, false, false, nil, nil, ""
 		}
 	}
 	if m.screen() != was {
@@ -447,6 +457,7 @@ func (m *Model) load(force bool) tea.Cmd {
 		m.data.plan, m.data.code, m.data.notes, m.data.loaded = old.plan, old.code, old.notes, old.loaded
 	} else {
 		m.body, m.file, m.fileCur = rows{}, 0, map[string]pager{}
+		m.steps, m.drafts, m.onDrafts, m.shown = blocks{}, blocks{}, false, map[string]bool{}
 	}
 	m.bodyKey = ""
 	m.dataSeq++
@@ -456,7 +467,7 @@ func (m *Model) load(force bool) tea.Cmd {
 		var err error
 		if data.notes, err = b.Notes(data.slug); err == nil {
 			if data.phase == state.PlanReview {
-				data.plan, err = b.Plan(data.slug)
+				data.plan, err = b.Plan(ctx, data.slug)
 			} else {
 				var list []engine.RepoCode
 				if list, err = b.Code(ctx, data.slug); err == nil {
@@ -630,8 +641,8 @@ func (m *Model) previewed(msg previewMsg) tea.Cmd {
 	if critical > 0 {
 		warnings = append(warnings, plural(critical, "critical file"))
 	}
-	if n := m.noteCount(true); n > 0 {
-		warnings = append(warnings, plural(n, "note")+" not sent")
+	if n := len(m.data.notes); n > 0 {
+		warnings = append(warnings, plural(n, "comment")+" not sent")
 	}
 	text := "merge and send to GitHub: " + strings.Join(parts, ", ")
 	if len(parts) == 0 {
@@ -667,7 +678,7 @@ func (m *Model) merged(msg mergedMsg) {
 }
 
 func (m *Model) back() {
-	m.open, m.peek, m.log, m.logText = "", false, false, ""
+	m.open, m.peek, m.onDrafts, m.log, m.logText = "", false, false, false, ""
 	m.field, m.ask, m.notice, m.prev = nil, nil, "", ""
 	m.data = taskData{}
 	m.dataSeq++
@@ -685,16 +696,6 @@ func (m *Model) quit() tea.Cmd {
 		return tea.Quit
 	}
 	return nil
-}
-
-func (m *Model) noteCount(code bool) int {
-	n := 0
-	for _, note := range m.data.notes {
-		if (note.File != "") == code {
-			n++
-		}
-	}
-	return n
 }
 
 func plural(n int, word string) string {
