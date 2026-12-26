@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/prajpold/flow/internal/engine"
@@ -187,10 +188,10 @@ func TestCredentialsFromGH(t *testing.T) {
 		Path: filepath.Join(execPath, "git-http-backend"),
 		Env:  []string{"GIT_PROJECT_ROOT=" + filepath.Dir(h.remote), "GIT_HTTP_EXPORT_ALL=1", "REMOTE_USER=me"},
 	}
-	refused := 0
+	var refused atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, password, _ := r.BasicAuth(); password != "gh-secret" {
-			refused++
+			refused.Add(1)
 			w.Header().Set("WWW-Authenticate", "Basic")
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -211,8 +212,8 @@ func TestCredentialsFromGH(t *testing.T) {
 
 	remote := Remote{URL: server.URL + "/hub.git", Helper: "!gh auth git-credential"}
 	repo, base, err := Clone(t.Context(), filepath.Join(t.TempDir(), "clone"), remote)
-	if err != nil || base != "main" || refused == 0 {
-		t.Fatal(base, refused, err)
+	if err != nil || base != "main" || refused.Load() == 0 {
+		t.Fatal(base, refused.Load(), err)
 	}
 	if err := repo.Push(t.Context(), h.base, "feat/http"); err != nil {
 		t.Fatal(err)
