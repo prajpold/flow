@@ -27,4 +27,4 @@
 
    y  yes    n  no
 
-  ~/worktrees/reset/aml-service              ! 3  ~ 1  ✓ 1
+  reset                                      ! 3  ~ 1  ✓ 1

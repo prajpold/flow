@@ -5,24 +5,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/prajpold/flow/internal/state"
 )
 
-func (r Repo) WriteBundle(ctx context.Context, branch string, out io.Writer) error {
-	shallow, err := r.line(ctx, "rev-parse", "--is-shallow-repository")
-	if err != nil {
-		return err
-	}
-	if shallow == "true" {
-		return errors.New("the repository is a shallow clone, fetch the rest of the history: git fetch --unshallow")
-	}
-	return pipe(ctx, r.Command(ctx, "bundle", "create", "--quiet", "-", "refs/heads/"+branch), out)
+func (r Repo) Bundle(ctx context.Context, out io.Writer, revs ...string) error {
+	return pipe(ctx, r.Command(ctx, append([]string{"bundle", "create", "--quiet", "-"}, revs...)...), out)
 }
 
 func (r Repo) ImportBundle(ctx context.Context, branch, file string) (head string, err error) {
-	ref, tmp := "refs/heads/"+branch, "refs/flow/import/"+state.WorkspaceID(r.Root)
+	ref, tmp := "refs/heads/"+branch, "refs/flow/import/"+state.BranchID(branch)
 	current, err := r.Resolve(ctx, branch)
 	if err != nil {
 		return "", err
@@ -33,8 +28,7 @@ func (r Repo) ImportBundle(ctx context.Context, branch, file string) (head strin
 			head, err = "", delErr
 		}
 	}()
-	_, err = r.run(ctx, "-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true",
-		"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
+	_, err = r.run(ctx, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
 		"--no-auto-maintenance", "--no-prune", "--refmap=", "--end-of-options", file, "+"+ref+":"+tmp)
 	if err != nil {
 		return "", fmt.Errorf("Git rejected the agent bundle: %w", err)
@@ -51,13 +45,42 @@ func (r Repo) ImportBundle(ctx context.Context, branch, file string) (head strin
 	} else if !ok {
 		return "", fmt.Errorf("diverged history: agent commit %s does not descend from %s", next, current)
 	}
+	if err := r.checkObjects(ctx, current, next); err != nil {
+		return "", err
+	}
 	if err := r.noNewSubmodules(ctx, current, next); err != nil {
 		return "", err
 	}
-	if err := r.advance(ctx, branch, current, next); err != nil {
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	return next, nil
+	_, err = r.run(context.WithoutCancel(ctx), "update-ref", ref, next, current)
+	return next, err
+}
+
+func (r Repo) checkObjects(ctx context.Context, from, to string) (err error) {
+	dir, err := os.MkdirTemp("", "flow-import-")
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
+	pack := filepath.Join(dir, "new.pack")
+	file, err := os.OpenFile(pack, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	cmd := r.Command(ctx, "pack-objects", "--quiet", "--revs", "--stdout")
+	cmd.Stdin = strings.NewReader(to + "\n^" + from + "\n")
+	if err := errors.Join(pipe(ctx, cmd, file), file.Close()); err != nil {
+		return err
+	}
+	if _, err := r.run(ctx, "index-pack", "--strict", "-o", filepath.Join(dir, "new.idx"), pack); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("Git rejected objects from the agent: %w", err)
+	}
+	return nil
 }
 
 func (r Repo) noNewSubmodules(ctx context.Context, from, to string) error {
@@ -67,33 +90,8 @@ func (r Repo) noNewSubmodules(ctx context.Context, from, to string) error {
 		return err
 	}
 	for _, line := range strings.Split(out, "\n") {
-		if f := strings.Fields(line); len(f) > 1 && strings.HasPrefix(line, ":") && f[1] == gitlink {
+		if f := strings.Fields(line); len(f) > 1 && strings.HasPrefix(line, ":") && f[1] == ModeGitlink {
 			return errors.New("the agent added a submodule, which flow does not support")
-		}
-	}
-	return nil
-}
-
-func (r Repo) advance(ctx context.Context, branch, from, to string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	ctx = context.WithoutCancel(ctx)
-	ref := "refs/heads/" + branch
-	if _, err := r.run(ctx, "update-ref", "-m", "flow: agent commits", ref, to, from); err != nil {
-		return err
-	}
-	open, err := r.Branch(ctx)
-	if err == nil && open == branch {
-		_, err = r.run(ctx, "read-tree", to)
-	}
-	if err != nil {
-		_, undo := r.run(ctx, "update-ref", "-m", "flow: rolled back", ref, from, to)
-		return errors.Join(err, undo)
-	}
-	if open == branch {
-		if _, err := r.run(ctx, "update-index", "-q", "--refresh"); err != nil && exitCode(err) != 1 {
-			return err
 		}
 	}
 	return nil

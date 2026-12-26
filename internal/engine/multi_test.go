@@ -27,7 +27,8 @@ func TestTwoReposToMerge(t *testing.T) {
 	w.diff = Diff{Text: "D1\n", Stat: "s1\n", Files: []string{"a.go"}}
 	panel.diff = Diff{Text: "D2\n", Stat: "s2\n", Files: []string{"b_test.go"}}
 	w.testCode, panel.testCode = []int{0}, []int{1, 0}
-	w.repoConfig, panel.repoConfig = `{"test_cmd":"make a"}`, `{"test_cmd":"make b"}`
+	w.config, panel.config = `{"test_cmd":"make a"}`, `{"test_cmd":"make b"}`
+	e = w.engine()
 	w.onFix = func(context.Context) error { panel.agentCommits("panel-fix"); return nil }
 	w.planned(e)
 	must(t, e.Approve(ctx))
@@ -43,9 +44,6 @@ func TestTwoReposToMerge(t *testing.T) {
 	}
 	if r.Tests[1].String() != "failed (code 1) in panel" || r.Tests[0].TestsExitCode != 0 {
 		t.Fatal(r.Tests)
-	}
-	if len(r.Repos) != 3 || r.Repos[1] != (CallRepo{"panel", "/workspaces/panel"}) {
-		t.Fatal(r.Repos)
 	}
 	w.wantPhase(e, state.HumanReview)
 
@@ -89,36 +87,10 @@ func TestImportErrorInOneRepo(t *testing.T) {
 		t.Fatalf("the main repository did not get the commits: %+v", st.Repos)
 	}
 	panel.importErr = nil
-	w.importErr = errors.New("must not be called")
-	w.onImplement = func(context.Context) error { w.importErr = nil; return nil }
+	w.onImplement = func(context.Context) error { return nil }
 	must(t, e.Resume(t.Context(), ""))
 	if panel.trees[panel.head[branch]] != "panel-impl" {
 		t.Fatal("the panel commits were lost")
-	}
-}
-
-func TestTrustChangedInSecondRepo(t *testing.T) {
-	w, panel, e := twoRepos(t)
-	w.planned(e)
-	panel.trustHash = "old"
-	err := e.Approve(t.Context())
-	wantCode(t, err, 2)
-	if !strings.Contains(err.Error(), "panel") {
-		t.Fatal(err)
-	}
-	must(t, e.ApproveTrust(t.Context(), "/ws/panel", func() (string, error) { return "old", nil }))
-	must(t, e.Approve(t.Context()))
-
-	w, panel, e = twoRepos(t)
-	w.planned(e)
-	w.onImplement = func(context.Context) error {
-		w.agentCommits("impl")
-		panel.trustErr = ErrUntrusted
-		return nil
-	}
-	err = e.Approve(t.Context())
-	if st := w.wantBlocked(e, err, state.TrustChanged); !strings.Contains(st.Blocked.Message, "panel") {
-		t.Fatal(st.Blocked.Message)
 	}
 }
 
@@ -127,19 +99,15 @@ func TestTestCommandMissingInSecondRepo(t *testing.T) {
 	panel.testCode = []int{127}
 	w.planned(e)
 	err := e.Approve(t.Context())
-	if st := w.wantBlocked(e, err, state.TestCmdError); !strings.HasPrefix(st.Blocked.Message, "panel: ") || !strings.Contains(st.Blocked.Message, "container_features") {
+	if st := w.wantBlocked(e, err, state.TestCmdError); !strings.HasPrefix(st.Blocked.Message, "panel: ") || !strings.Contains(st.Blocked.Message, "add it to tools") {
 		t.Fatal(st.Blocked.Message)
 	}
 }
 
-func TestDoneAndPlanCheckEveryRepo(t *testing.T) {
+func TestDoneChecksEveryRepo(t *testing.T) {
 	w, panel, e := twoRepos(t)
-	panel.work = "dirty"
-	wantCode(t, e.Plan(t.Context(), "task"), 2)
-	w.wantCalls()
-	panel.work = "start"
 	w.reviewed(e)
-	panel.humanCommit("unchecked")
+	panel.agentCommits("unchecked")
 	wantCode(t, e.Done(t.Context(), false), 2)
 	w.wantPhase(e, state.HumanReview)
 }
@@ -159,7 +127,7 @@ func TestMergeSeveralRepos(t *testing.T) {
 		panel.conflict = true
 		done, err := e.Merge(ctx, info)
 		wantCode(t, err, 1)
-		if len(done) != 0 || !strings.HasPrefix(err.Error(), "panel: ") || w.head["main"] != "c0" {
+		if len(done) != 0 || !strings.Contains(err.Error(), "git -C ../panel merge origin/main") || w.head["main"] != "c0" {
 			t.Fatal(done, err)
 		}
 	})
@@ -193,7 +161,7 @@ func TestMergeSeveralRepos(t *testing.T) {
 		panel.mergeErr = errors.New("x")
 		_, err := e.Merge(ctx, info)
 		wantCode(t, err, 1)
-		panel.humanCommit("after the conflict")
+		panel.agentCommits("after the conflict")
 		must(t, e.Verify(ctx))
 		must(t, e.Done(ctx, false))
 		panel.mergeErr = nil
@@ -210,23 +178,6 @@ func TestMergeSeveralRepos(t *testing.T) {
 	})
 }
 
-func TestMissingDirectoryIsAUsageError(t *testing.T) {
-	w, e := newWorld(t)
-	if err := e.Plan(t.Context(), "x"); err != nil {
-		t.Fatal(err)
-	}
-	w.gone = true
-	if err := e.Approve(t.Context()); ExitCode(err) != 2 {
-		t.Fatal(err)
-	}
-	if err := e.Reset(t.Context(), false); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.Clean(t.Context()); err != nil || !w.removed || !w.agentGone {
-		t.Fatal(err, w.removed, w.agentGone)
-	}
-}
-
 func TestPlanningNeedsCleanDirectories(t *testing.T) {
 	w, panel, e := twoRepos(t)
 	w.planned(e)
@@ -241,9 +192,8 @@ func TestPlanningNeedsCleanDirectories(t *testing.T) {
 		panel.work = clean
 	}
 	refused(func() error { return e.Approve(t.Context()) }, state.PlanReview)
-	refused(func() error { return e.Plan(t.Context(), "again") }, state.PlanReview)
 	w.onPlan = func(context.Context) (string, error) { return "", nil }
-	w.wantBlocked(e, e.Plan(t.Context(), "again"), state.PlanMissing)
+	w.wantBlocked(e, e.Replan(t.Context(), "again"), state.PlanMissing)
 	refused(func() error { return e.Resume(t.Context(), "") }, state.Blocked)
 
 	w.onPlan = nil

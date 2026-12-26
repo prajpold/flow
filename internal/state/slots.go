@@ -12,17 +12,15 @@ import (
 
 const slotPoll = 200 * time.Millisecond
 
-func (s Store) Slot(ctx context.Context, limit int, wait func() error) (*Lock, error) {
+func (s Store) Slot(ctx context.Context, limit int, ports []int, wait func() error) (release func(), err error) {
 	dir := filepath.Join(s.Root, "slots")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	for first := true; ; first = false {
-		for i := range limit {
-			lock, err := trySlot(filepath.Join(dir, fmt.Sprintf("%d.lock", i)))
-			if err != nil || lock != nil {
-				return lock, err
-			}
+		release, err := takeSlot(dir, limit, ports)
+		if err != nil || release != nil {
+			return release, err
 		}
 		if first {
 			if err := wait(); err != nil {
@@ -37,7 +35,37 @@ func (s Store) Slot(ctx context.Context, limit int, wait func() error) (*Lock, e
 	}
 }
 
-func trySlot(path string) (*Lock, error) {
+func takeSlot(dir string, limit int, ports []int) (release func(), err error) {
+	var held []*Lock
+	free := func() {
+		for _, l := range held {
+			l.Release()
+		}
+	}
+	for i := 0; i < limit && len(held) == 0; i++ {
+		lock, err := tryLock(filepath.Join(dir, fmt.Sprintf("%d.lock", i)))
+		if err != nil {
+			return nil, err
+		}
+		if lock != nil {
+			held = append(held, lock)
+		}
+	}
+	if len(held) == 0 {
+		return nil, nil
+	}
+	for _, port := range ports {
+		lock, err := tryLock(filepath.Join(dir, fmt.Sprintf("port-%d.lock", port)))
+		if err != nil || lock == nil {
+			free()
+			return nil, err
+		}
+		held = append(held, lock)
+	}
+	return free, nil
+}
+
+func tryLock(path string) (*Lock, error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err

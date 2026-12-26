@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -22,7 +23,6 @@ type RepoMerge struct {
 	BaseHead      string
 	Commits       int
 	CriticalFiles []string
-	BehindOrigin  bool
 	BaseMoved     bool
 	AlreadyMerged bool
 }
@@ -130,59 +130,100 @@ func (s *session) mergeRepo(ctx context.Context, i int, m RepoMerge) (commit str
 		defer lock.Release()
 		commit, err = s.Repos[i].Git.Merge(ctx, m.Base, m.BaseHead, m.Commit, fmt.Sprintf("Merge branch '%s'", s.st.Branch))
 		if err != nil {
-			return "", s.conflict(m.Base, err)
+			return "", refusedPush(m.Base, err)
 		}
 	}
 	return commit, s.update(func(st *state.State) { st.Repos[i].MergeCommit = commit })
 }
 
-func (s *session) conflict(base string, err error) error {
-	if !errors.Is(err, ErrMergeConflict) {
+func (s *session) updateBase(ctx context.Context, r state.Repo, git Repo) (string, error) {
+	lock, err := s.Store.LockRepo(ctx, r.ID)
+	if err != nil {
+		return "", err
+	}
+	defer lock.Release()
+	return git.UpdateBase(ctx, r.BaseBranch)
+}
+
+func refusedPush(base string, err error) error {
+	switch {
+	case errors.Is(err, ErrBaseMoved):
+		return usage("branch %s changed on GitHub after confirmation, confirm the merge again", base)
+	case errors.Is(err, ErrProtected):
+		return fmt.Errorf("%w; GitHub requires a pull request, run: flow push", err)
+	}
+	return err
+}
+
+func (s *session) conflict(ctx context.Context, bases map[int]string) error {
+	release, err := s.Host.Setup(ctx)
+	if err != nil {
 		return err
 	}
-	return fmt.Errorf("%w: merge %s into %s, resolve the conflict, then run flow verify, flow done and flow merge",
-		err, base, s.st.Branch)
+	defer release()
+	var steps []string
+	for _, i := range slices.Sorted(maps.Keys(bases)) {
+		c, cancel := context.WithTimeout(ctx, shortTimeout)
+		agent, err := s.agent(c, i)
+		if err == nil {
+			err = agent.UpdateBase(c, bases[i])
+		}
+		cancel()
+		if err != nil {
+			return s.named(i, fmt.Errorf("%w; the new %s could not be sent to the sandbox: %v", ErrMergeConflict, bases[i], err))
+		}
+		git := "git"
+		if !s.st.Repos[i].Main {
+			git = "git -C ../" + s.st.Repos[i].Dir
+		}
+		steps = append(steps, git+" merge origin/"+bases[i])
+	}
+	return fmt.Errorf("%w: open flow shell, run %s, resolve the conflict and commit, then run flow verify, flow done and flow merge",
+		ErrMergeConflict, strings.Join(steps, " and "))
 }
 
 func (s *session) mergeInfo(ctx context.Context, repos []state.Repo) (MergeInfo, error) {
 	info := MergeInfo{Branch: s.st.Branch}
+	conflicts := map[int]string{}
+	if err := s.requireAllClean(ctx); err != nil {
+		return info, err
+	}
 	err := s.each(func(i int, _ state.Repo, git Repo) error {
 		r := repos[i]
 		if !r.ToMerge() {
 			return nil
 		}
 		m, err := s.repoMerge(ctx, i, r, git)
-		if err != nil {
-			return s.conflict(r.BaseBranch, err)
+		if errors.Is(err, ErrMergeConflict) {
+			conflicts[i] = r.BaseBranch
+			return nil
 		}
 		info.Repos = append(info.Repos, m)
-		return nil
+		return err
 	})
+	if err == nil && len(conflicts) > 0 {
+		err = s.conflict(ctx, conflicts)
+	}
 	return info, err
 }
 
 func (s *session) repoMerge(ctx context.Context, i int, r state.Repo, git Repo) (RepoMerge, error) {
 	m := RepoMerge{Name: r.Name, Base: r.BaseBranch, Commit: r.ApprovedCommit}
-	head, err := git.Head(ctx)
+	head, err := git.Resolve(ctx, s.st.Branch)
 	if err != nil {
 		return m, err
 	}
-	if head != m.Commit {
-		return m, errors.New("the branch changed after flow done, run: flow verify")
+	if head != m.Commit || r.ImportedCommit != m.Commit {
+		return m, usage("the branch changed after flow done, run: flow verify")
 	}
-	if clean, err := git.Clean(ctx); err != nil {
-		return m, err
-	} else if !clean {
-		return m, errors.New("the directory has uncommitted changes, commit them first")
-	}
-	if m.BaseHead, err = git.Resolve(ctx, m.Base); err != nil {
+	if m.BaseHead, err = s.updateBase(ctx, r, git); err != nil {
 		return m, err
 	}
 	if m.AlreadyMerged, err = git.IsAncestor(ctx, m.Commit, m.BaseHead); err != nil {
 		return m, err
 	}
 	if !m.AlreadyMerged {
-		if err := git.CheckMerge(ctx, m.Base, m.BaseHead, m.Commit); err != nil {
+		if err := git.CheckMerge(ctx, m.BaseHead, m.Commit); err != nil {
 			return m, err
 		}
 	}
@@ -190,9 +231,6 @@ func (s *session) repoMerge(ctx context.Context, i int, r state.Repo, git Repo) 
 		return m, err
 	}
 	if m.CriticalFiles, err = s.criticalFiles(ctx, i, m.Commit); err != nil {
-		return m, err
-	}
-	if m.BehindOrigin, err = git.BehindOrigin(ctx, m.Base); err != nil {
 		return m, err
 	}
 	contained, err := git.IsAncestor(ctx, m.BaseHead, m.Commit)

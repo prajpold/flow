@@ -14,14 +14,14 @@ import (
 )
 
 type Engine struct {
-	Store    state.Store
-	Slug     string
-	New      state.State
-	Timeouts config.Timeouts
-	Slots    int
+	Store      state.Store
+	Slug       string
+	New        state.State
+	NewConfigs []config.Repo
+	Timeouts   config.Timeouts
+	Slots      int
 
 	Host Host
-	Auth Auth
 
 	Output io.Writer
 }
@@ -29,126 +29,133 @@ type Engine struct {
 type session struct {
 	*Engine
 	*Tools
-	unlock  func()
-	task    state.Task
-	st      state.State
-	cfg     []config.Repo
-	partial bool
-	orphan  bool
-	sent    bool
+	unlock    func()
+	leave     func() error
+	task      state.Task
+	st        state.State
+	cfg       []config.Repo
+	partial   bool
+	preparing bool
+	awake     bool
+	sent      bool
 }
 
 func (e *Engine) open(ctx context.Context) (_ context.Context, _ *session, err error) {
 	task := e.Store.Task(e.Slug)
-	var release []func()
-	unlock := func() {
-		for _, fn := range slices.Backward(release) {
-			fn()
-		}
+	lock, err := e.Store.Lock(e.Slug)
+	if err != nil {
+		return ctx, nil, err
 	}
+	unlock := lock.Release
 	defer func() {
 		if err != nil {
 			unlock()
 		}
 	}()
-	lock := func(name string) error {
-		l, err := e.Store.Lock(name)
-		if err == nil {
-			release = append(release, l.Release)
-		}
-		return err
-	}
-	if err := lock(e.Slug); err != nil {
-		return ctx, nil, err
-	}
 	st, err := e.current()
 	if err != nil {
 		return ctx, nil, err
-	}
-	for _, r := range st.Repos {
-		if err := lock(state.WorktreeLock(r.Worktree)); err != nil {
-			return ctx, nil, err
-		}
 	}
 	ctx, stopWatching, err := watchCancel(ctx, task)
 	if err != nil {
 		return ctx, nil, err
 	}
-	release = append(release, stopWatching)
-	if err := e.recover(ctx, st); err != nil {
-		return ctx, nil, err
+	unlock = func() {
+		stopWatching()
+		lock.Release()
 	}
-	if st, err = e.current(); err != nil {
-		return ctx, nil, err
-	}
-	s := &session{Engine: e, unlock: unlock, task: task, st: st}
-	s.Tools = e.Host.Tools(st, e.Output)
-	if st.Phase == state.Idle {
-		return ctx, s, nil
-	}
-	for _, r := range st.Repos {
-		data, err := task.Read(state.ConfigPath(r.ID))
+	s := &session{Engine: e, unlock: unlock, task: task, st: st, Tools: e.Host.Tools(st)}
+	defer func() {
 		if err != nil {
+			err = errors.Join(err, s.leaveSandbox())
+		}
+	}()
+	if err := s.recover(ctx); err != nil {
+		return ctx, nil, err
+	}
+	if s.st.Phase != state.Idle {
+		if s.cfg, err = s.configs(); err != nil {
 			return ctx, nil, err
 		}
-		cfg, err := config.ParseRepo([]byte(data))
-		if err != nil {
-			return ctx, nil, fmt.Errorf("copy of the task configuration (%s): %w", r.Name, err)
-		}
-		s.cfg = append(s.cfg, cfg)
 	}
 	return ctx, s, nil
 }
 
-func (e *Engine) current() (state.State, error) {
-	st, err := e.Store.Task(e.Slug).Load()
-	if err != nil {
-		return st, err
+func (s *session) configs() (out []config.Repo, err error) {
+	for _, r := range s.st.Repos {
+		data, err := s.task.Read(state.ConfigPath(r.ID))
+		if err != nil {
+			return nil, err
+		}
+		cfg, err := config.ParseRepo([]byte(data))
+		if err != nil {
+			return nil, fmt.Errorf("copy of the task configuration (%s): %w", r.Name, err)
+		}
+		out = append(out, cfg)
 	}
-	if st.Phase == state.Idle && len(e.New.Repos) > 0 {
-		st.Branch, st.Repos = e.New.Branch, slices.Clone(e.New.Repos)
-	}
-	st.Slug = e.Slug
-	return st, nil
+	return out, nil
 }
 
-func (s *session) close() { s.unlock() }
+func (e *Engine) current() (state.State, error) {
+	st, err := e.Store.Task(e.Slug).Load()
+	st.Slug = e.Slug
+	return st, err
+}
 
-func (e *Engine) recover(ctx context.Context, mine state.State) error {
-	states, err := e.Store.States()
-	if err != nil {
-		return err
+func (s *session) close(ctx context.Context) error {
+	defer s.unlock()
+	return errors.Join(s.rest(ctx), s.leaveSandbox())
+}
+
+func (s *session) wake(ctx context.Context) error {
+	if s.leave == nil {
+		leave, err := s.Host.Use(ctx)
+		if err != nil {
+			return envErr(ctx, err)
+		}
+		s.leave = leave
 	}
-	for _, st := range states {
-		shares := slices.ContainsFunc(mine.Repos, func(r state.Repo) bool { return st.Uses(r.Worktree) })
-		if !shares || !(st.Run.Active || st.Phase.Working()) {
-			continue
-		}
-		s := &session{Engine: e, task: e.Store.Task(st.Slug), st: st, Tools: e.Host.Tools(st, e.Output)}
-		if st.Run.RunID != "" {
-			if err := s.terminate(ctx, st.Run.RunID); err != nil {
-				return fmt.Errorf("a process was left in the container after interrupted work: %w", err)
-			}
-		}
-		if !st.Phase.Working() {
-			if err := s.update(func(*state.State) {}); err != nil {
-				return err
-			}
-			continue
-		}
-		err := s.block(&halt{reason: state.Interrupted, message: "the previous flow process was killed"})
-		var b *BlockedError
-		if !errors.As(err, &b) {
-			return err
-		}
+	s.awake = true
+	return nil
+}
+
+func (s *session) leaveSandbox() error {
+	leave := s.leave
+	if leave == nil {
+		return nil
+	}
+	s.leave = nil
+	if err := leave(); err != nil {
+		return fmt.Errorf("could not stop the sandbox: %w", err)
 	}
 	return nil
+}
+
+func (s *session) recover(ctx context.Context) error {
+	if !s.st.Run.Active && !s.st.Phase.Working() {
+		return nil
+	}
+	if err := s.wake(ctx); err != nil {
+		return err
+	}
+	if err := s.rest(ctx); err != nil {
+		return fmt.Errorf("work was interrupted earlier: %w", err)
+	}
+	if !s.st.Phase.Working() {
+		return s.update(func(*state.State) {})
+	}
+	err := s.block(&halt{reason: state.Interrupted, message: "the previous flow process was killed"})
+	var b *BlockedError
+	if errors.As(err, &b) {
+		return nil
+	}
+	return err
 }
 
 func (s *session) update(change func(*state.State)) error {
 	next := s.st.Clone()
 	change(&next)
-	if !next.Phase.Working() && !s.orphan {
+	if !next.Phase.Working() && !s.preparing {
 		next.Run = state.Run{}
 	}
 	if next.Phase != state.AutoReview &&
@@ -191,110 +198,121 @@ func (e *Engine) Status(context.Context) (st state.State, running bool, err erro
 	return st, running, err
 }
 
-func (e *Engine) Plan(ctx context.Context, description string) error {
+func (e *Engine) Plan(ctx context.Context, description string) (err error) {
 	if strings.TrimSpace(description) == "" {
 		return usage("give a task description: flow plan \"<description>\"")
 	}
-	return e.withTask(ctx, state.ActPlan, func(ctx context.Context, s *session) error {
-		st, cfg, err := s.newTask(ctx)
+	ctx, s, err := e.open(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, s.close(ctx)) }()
+	if s.st.Exists() {
+		return usage("task %s already exists", s.st.Slug)
+	}
+	release, err := s.create(ctx, description)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := s.update(func(st *state.State) { st.Phase, st.Run = state.Plan, active() }); err != nil {
+		return err
+	}
+	return s.loop(ctx)
+}
+
+func (s *session) create(ctx context.Context, description string) (release func(), err error) {
+	setup := func() {}
+	defer func() {
+		defer setup()
+		if err == nil {
+			return
+		}
+		if release != nil {
+			defer release()
+		}
+		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), shortTimeout)
+		defer cancel()
+		if s.awake {
+			if rmErr := s.Sandbox.Remove(c); rmErr != nil {
+				err = errors.Join(err, fmt.Errorf("files of the task were left in the sandbox, run: flow clean --task %s: %w", s.Slug, rmErr))
+				s.preparing = false
+				err = errors.Join(err, s.update(func(*state.State) {}))
+				return
+			}
+		}
+		s.awake = false
+		err = errors.Join(err, s.task.Delete())
+	}()
+	if err := s.task.Write(state.TaskFile, []byte(description)); err != nil {
+		return release, err
+	}
+	for i, c := range s.NewConfigs {
+		data, err := marshal(c)
 		if err != nil {
-			return err
+			return release, err
 		}
-		if err := s.task.Archive(time.Now()); err != nil {
-			return err
+		if err := s.task.Write(state.ConfigPath(s.New.Repos[i].ID), data); err != nil {
+			return release, err
 		}
-		if err := s.task.Write(state.TaskFile, []byte(description)); err != nil {
-			return err
-		}
-		for i, c := range cfg {
-			data, err := marshal(c)
-			if err != nil {
-				return err
-			}
-			if err := s.task.Write(state.ConfigPath(st.Repos[i].ID), data); err != nil {
-				return err
-			}
-		}
-		s.st, s.cfg = st, cfg
-		s.Tools = s.Host.Tools(st, s.Output)
-		return s.start(ctx, func(st *state.State) { st.Phase = state.Plan })
+	}
+	s.preparing, s.cfg = true, s.NewConfigs
+	err = s.Store.ReservePorts(ctx, func(base int) error {
+		return s.update(func(st *state.State) {
+			slug := st.Slug
+			*st = s.New.Clone()
+			st.Slug, st.PortBase, st.Phase, st.Round, st.MaxLoops, st.Run = slug, base, state.Idle, 1, s.cfg[0].MaxLoops, active()
+		})
 	})
+	if err != nil {
+		return release, err
+	}
+	s.Tools = s.Host.Tools(s.st)
+	if release, err = s.slot(ctx); err != nil {
+		return release, err
+	}
+	if err := s.wake(ctx); err != nil {
+		return release, err
+	}
+	if setup, err = s.Host.Setup(ctx); err != nil {
+		setup = func() {}
+		return release, err
+	}
+	version, err := s.prepare(ctx)
+	if err != nil {
+		return release, err
+	}
+	if err := s.rest(ctx); err != nil {
+		return release, err
+	}
+	s.preparing = false
+	s.Tools = s.Host.Tools(s.st)
+	return release, s.update(func(st *state.State) { st.ClaudeVersion = version })
 }
 
-func (s *session) newTask(ctx context.Context) (state.State, []config.Repo, error) {
-	st := state.State{
-		Branch: s.st.Branch, Slug: s.st.Slug, Round: 1,
-		Devcontainer: state.Devcontainer{WorkspaceFolder: s.st.Main().Worktree},
-	}
-	if st.Branch == "" || len(s.st.Repos) == 0 {
-		return st, nil, usage("HEAD does not point to a branch, switch to the task branch")
-	}
-	var cfgs []config.Repo
-	for i := range s.st.Repos {
-		r, cfg, err := s.newRepo(ctx, i)
-		if err != nil {
-			return st, nil, s.named(i, err)
-		}
-		st.Repos, cfgs = append(st.Repos, r), append(cfgs, cfg)
-	}
-	st.MaxLoops = cfgs[0].MaxLoops
-	return st, cfgs, nil
-}
-
-func (s *session) newRepo(ctx context.Context, i int) (r state.Repo, cfg config.Repo, err error) {
-	old, git, trust := s.st.Repos[i], s.Repos[i].Git, s.Repos[i].Trust
-	r = old.Workspace()
-	if r.TrustHash, err = trust.Current(ctx); errors.Is(err, ErrUntrusted) {
-		return r, cfg, usage("%v", err)
-	} else if err != nil {
-		return r, cfg, err
-	}
-	data, err := trust.RepoConfig(ctx, r.TrustHash)
+func (s *session) prepare(ctx context.Context) (version string, err error) {
+	file, err := s.task.OpenLog(state.AgentLog)
 	if err != nil {
-		return r, cfg, err
+		return "", err
 	}
-	if cfg, err = config.ParseRepo(data); err != nil {
-		return r, cfg, usage("%v", err)
+	defer file.Close()
+	limit := time.Duration(s.Timeouts.Setup)
+	c, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	version, err = s.Sandbox.Prepare(c, s.cfg, s.tee(file))
+	switch {
+	case err == nil:
+		return version, nil
+	case ctx.Err() != nil:
+		return "", ctx.Err()
+	case c.Err() != nil:
+		return "", fmt.Errorf("the sandbox was not ready within %s, the limit is timeouts.setup: %w", limit, err)
 	}
-	if cfg.BaseBranch == "" {
-		if cfg.BaseBranch, err = git.DefaultBranch(ctx); err != nil {
-			return r, cfg, err
-		}
-		if cfg.BaseBranch == "" {
-			return r, cfg, usage("the main branch is unknown, add base_branch to .flow/config.json")
-		}
-	}
-	r.BaseBranch = cfg.BaseBranch
-	if s.st.Branch == r.BaseBranch {
-		return r, cfg, usage("the agent must not work on the main branch %s, create a task branch", r.BaseBranch)
-	}
-	if sub, err := git.HasSubmodules(ctx); err != nil {
-		return r, cfg, err
-	} else if sub {
-		return r, cfg, usage("repositories with submodules are not supported")
-	}
-	if err := s.requireClean(ctx, i); err != nil {
-		return r, cfg, err
-	}
-	states, err := s.Store.States()
-	if err != nil {
-		return r, cfg, err
-	}
-	for _, other := range states {
-		if slices.ContainsFunc(other.Repos, func(o state.Repo) bool { return o.ImportPending && o.Worktree == r.Worktree }) {
-			return r, cfg, usage("the task on branch %s has agent commits that were not imported; switch to it and run flow resume or flow reset", other.Branch)
-		}
-	}
-	r.BaseCommit, err = git.Head(ctx)
-	r.ImportedCommit = r.BaseCommit
-	return r, cfg, err
+	return "", err
 }
 
 func (e *Engine) Approve(ctx context.Context) error {
 	return e.withTask(ctx, state.ActApprove, func(ctx context.Context, s *session) error {
-		if err := s.checkTrust(ctx); err != nil {
-			return err
-		}
 		if plan, err := s.task.Read(state.PlanFile); err != nil {
 			return err
 		} else if strings.TrimSpace(plan) == "" {
@@ -317,9 +335,6 @@ func (e *Engine) Replan(ctx context.Context, notes string) error {
 		all := joinNotes(state.NotesText(saved, false), notes)
 		if all == "" {
 			return usage("no notes; use flow replan \"<notes>\"")
-		}
-		if err := s.checkTrust(ctx); err != nil {
-			return err
 		}
 		if err := s.requireAllClean(ctx); err != nil {
 			return err
@@ -347,12 +362,9 @@ func (e *Engine) Verify(ctx context.Context) error {
 		if err := s.beforeHumanRound(ctx); err != nil {
 			return err
 		}
-		bases, heads := make([]string, len(s.st.Repos)), make([]string, len(s.st.Repos))
+		bases := make([]string, len(s.st.Repos))
 		err := s.each(func(i int, r state.Repo, git Repo) (err error) {
-			if heads[i], err = git.Head(ctx); err != nil {
-				return err
-			}
-			bases[i], err = movedBase(ctx, git, r, heads[i])
+			bases[i], err = movedBase(ctx, git, r, r.ImportedCommit)
 			return err
 		})
 		if err != nil {
@@ -367,7 +379,7 @@ func (e *Engine) Verify(ctx context.Context) error {
 			for i := range st.Repos {
 				r := &st.Repos[i]
 				r.BaseCommit = bases[i]
-				if r.MergeCommit == "" || r.ApprovedCommit != heads[i] {
+				if r.MergeCommit == "" || r.ApprovedCommit != r.ImportedCommit {
 					r.ApprovedCommit, r.MergeCommit = "", ""
 				}
 			}
@@ -377,7 +389,7 @@ func (e *Engine) Verify(ctx context.Context) error {
 }
 
 func movedBase(ctx context.Context, git Repo, r state.Repo, head string) (string, error) {
-	tip, err := git.Resolve(ctx, r.BaseBranch)
+	tip, err := git.OriginHead(ctx, r.BaseBranch)
 	if err != nil {
 		return "", err
 	}
@@ -395,12 +407,6 @@ func movedBase(ctx context.Context, git Repo, r state.Repo, head string) (string
 	return base, nil
 }
 
-func (e *Engine) SaveHumanReview(ctx context.Context, text string) error {
-	return e.withTask(ctx, state.ActReview, func(ctx context.Context, s *session) error {
-		return s.task.Write(state.HumanReviewFile, []byte(text))
-	})
-}
-
 func (e *Engine) Rework(ctx context.Context, notes string) error {
 	return e.withTask(ctx, state.ActRework, func(ctx context.Context, s *session) error {
 		saved, err := s.task.Read(state.HumanReviewFile)
@@ -413,7 +419,7 @@ func (e *Engine) Rework(ctx context.Context, notes string) error {
 		}
 		all := joinNotes(saved, state.NotesText(lines, true), notes)
 		if all == "" {
-			return usage("no notes; use flow review or flow rework \"<notes>\"")
+			return usage("no notes; use flow rework \"<notes>\"")
 		}
 		if err := s.beforeHumanRound(ctx); err != nil {
 			return err
@@ -431,13 +437,10 @@ func (e *Engine) Rework(ctx context.Context, notes string) error {
 }
 
 func (s *session) beforeHumanRound(ctx context.Context) error {
-	if err := s.checkTrust(ctx); err != nil {
-		return err
-	}
 	if err := s.settle(ctx); err != nil {
 		return err
 	}
-	return s.requireAllClean(ctx)
+	return s.commitAndImport(ctx, "flow: changes made by hand")
 }
 
 func (e *Engine) Resume(ctx context.Context, hint string) error {
@@ -463,25 +466,25 @@ func (e *Engine) resume(ctx context.Context, action state.Action, hint string) e
 		return e.Rework(ctx, hint)
 	}
 	return e.withTask(ctx, action, func(ctx context.Context, s *session) error {
-		if err := s.checkTrust(ctx); err != nil {
-			return err
-		}
-		if err := s.settle(ctx); err != nil {
-			return err
-		}
 		if s.st.Blocked.ResumePhase == state.Plan {
 			if err := s.requireAllClean(ctx); err != nil {
 				return err
 			}
+		} else if err := s.expectCommits(); err != nil {
+			return err
+		} else if err := s.settle(ctx); err != nil {
+			return err
 		}
 		step := s.st.Step
 		if step == state.StepReview {
 			same := false
 			if s.st.Iteration != nil {
-				var err error
-				if same, err = s.sameTrees(ctx, *s.st.Iteration); err != nil {
+				trees, err := s.trees(ctx)
+				var m *modified
+				if err != nil && !errors.As(err, &m) {
 					return err
 				}
+				same = err == nil && matches(trees, *s.st.Iteration)
 			}
 			if !same || s.st.Blocked.Reason == state.WorkspaceModified {
 				step = state.StepTests
@@ -514,25 +517,25 @@ func (e *Engine) ResetLoops(ctx context.Context) error {
 func (e *Engine) Reset(ctx context.Context, force bool) error {
 	return e.withTask(ctx, state.ActReset, func(ctx context.Context, s *session) error {
 		if s.st.ImportPending() && !force {
-			err := s.up(ctx)
-			if err == nil {
-				err = s.importCommits(ctx)
-			}
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if err != nil {
+			if err := s.importCommits(ctx); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				return usage("the agent left commits that could not be imported (%v); flow reset --force drops them", err)
 			}
 		}
 		if err := s.task.Archive(time.Now()); err != nil {
 			return err
 		}
-		idle := state.State{Phase: state.Idle, Branch: s.st.Branch, Slug: s.st.Slug}
-		for _, r := range s.st.Repos {
-			idle.Repos = append(idle.Repos, r.Workspace())
-		}
-		return s.update(func(st *state.State) { *st = idle })
+		return s.update(func(st *state.State) {
+			old := *st
+			*st = state.State{Phase: state.Idle, Branch: old.Branch, Slug: old.Slug, PortBase: old.PortBase, Abandoned: force || old.Abandoned}
+			for _, r := range old.Repos {
+				st.Repos = append(st.Repos, state.Repo{
+					ID: r.ID, Name: r.Name, Main: r.Main, Dir: r.Dir, URL: r.URL, BaseBranch: r.BaseBranch, BaseCommit: r.BaseCommit, ImportedCommit: r.ImportedCommit,
+				})
+			}
+		})
 	})
 }
 
@@ -552,19 +555,15 @@ func (s *session) approved(ctx context.Context, force bool) ([]state.Repo, error
 	}
 	repos := slices.Clone(s.st.Repos)
 	err := s.each(func(i int, r state.Repo, git Repo) error {
-		head, err := git.Head(ctx)
-		if err != nil {
-			return err
-		}
-		tree, err := git.CommitTree(ctx, head)
+		tree, err := git.CommitTree(ctx, r.ImportedCommit)
 		if err != nil {
 			return err
 		}
 		if tree != r.VerifiedTree && !force {
-			return usage("the code changed after the last check, run: flow verify")
+			return needsVerify("the code changed after the last check, run: flow verify")
 		}
-		if r.ApprovedCommit != head {
-			repos[i].ApprovedCommit, repos[i].MergeCommit = head, ""
+		if r.ApprovedCommit != r.ImportedCommit {
+			repos[i].ApprovedCommit, repos[i].MergeCommit = r.ImportedCommit, ""
 		}
 		return nil
 	})
@@ -580,37 +579,23 @@ func newRound(st *state.State) {
 	st.LoopCount = 0
 }
 
-func (e *Engine) withTask(ctx context.Context, a state.Action, fn func(context.Context, *session) error) error {
+func (e *Engine) withTask(ctx context.Context, a state.Action, fn func(context.Context, *session) error) (err error) {
 	ctx, s, err := e.open(ctx)
 	if err != nil {
 		return err
 	}
-	defer s.close()
+	defer func() {
+		if closeErr := s.close(ctx); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
+	if !s.st.Exists() {
+		return usage("there is no task %s, for a list run: flow status --all", e.Slug)
+	}
 	if !s.st.Allows(a) {
 		return notAllowed(s.st, a)
 	}
-	if s.st.Phase != state.Idle && a != state.ActReset && a != state.ActClean {
-		if err := s.checkBranches(ctx); err != nil {
-			return err
-		}
-	}
 	return fn(ctx, s)
-}
-
-func (s *session) checkBranches(ctx context.Context) error {
-	for i, r := range s.st.Repos {
-		if s.Repos[i].Git.Gone() {
-			return usage("directory %s is gone; bring it back or run: flow reset", r.Worktree)
-		}
-		branch, err := s.Repos[i].Git.Branch(ctx)
-		if err != nil {
-			return s.named(i, err)
-		}
-		if branch != s.st.Branch {
-			return usage("directory %s has another branch checked out, go back to %s", r.Worktree, s.st.Branch)
-		}
-	}
-	return nil
 }
 
 func (s *session) named(i int, err error) error {
@@ -620,7 +605,7 @@ func (s *session) named(i int, err error) error {
 	name := s.st.Repos[i].Name
 	var u *UsageError
 	if errors.As(err, &u) {
-		return usage("%s: %s", name, u.Message)
+		return &UsageError{Message: name + ": " + u.Message, Verify: u.Verify}
 	}
 	return fmt.Errorf("%s: %w", name, err)
 }
@@ -634,27 +619,15 @@ func (s *session) each(fn func(i int, r state.Repo, git Repo) error) error {
 	return nil
 }
 
-func (s *session) requireClean(ctx context.Context, i int) error {
-	clean, err := s.Repos[i].Git.Clean(ctx)
-	if err != nil {
-		return err
-	}
-	if !clean {
-		return usage("the directory has uncommitted changes, commit them first")
-	}
-	return nil
-}
-
 func (s *session) requireAllClean(ctx context.Context) error {
-	return s.each(func(i int, _ state.Repo, _ Repo) error { return s.requireClean(ctx, i) })
-}
-
-func (s *session) checkTrust(ctx context.Context) error {
-	return s.each(func(i int, r state.Repo, _ Repo) error {
-		err := s.Repos[i].Trust.Check(ctx, r.TrustHash)
-		if errors.Is(err, ErrUntrusted) {
-			return usage("%v", err)
-		}
+	_, err := s.trees(ctx)
+	var m *modified
+	if !errors.As(err, &m) {
 		return err
-	})
+	}
+	text := err.Error()
+	if s.st.Allows(state.ActVerify) {
+		return needsVerify("%s; keep them with flow verify or remove them in flow shell", text)
+	}
+	return usage("%s; remove them in flow shell", text)
 }

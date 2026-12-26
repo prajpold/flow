@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/prajpold/flow/internal/engine"
+	"github.com/prajpold/flow/internal/github"
 	"github.com/prajpold/flow/internal/repos"
 	"github.com/prajpold/flow/internal/state"
 )
@@ -66,6 +67,7 @@ type fakeBackend struct {
 	block   bool
 	stopped []string
 	failAct error
+	offline error
 }
 
 func (f *fakeBackend) call(parts ...string) {
@@ -95,13 +97,10 @@ func (f *fakeBackend) change(slug string, fn func(*Item)) {
 func (f *fakeBackend) Overview() (Overview, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return Overview{Items: slices.Clone(f.over.Items), Repos: f.over.Repos, Errors: f.over.Errors}, nil
+	return Overview{Items: slices.Clone(f.over.Items), Repos: f.over.Repos, Listed: clock, Errors: f.over.Errors}, nil
 }
 
-func (f *fakeBackend) PlannedDir(r repos.Repo, text string) (string, error) {
-	name, _, _ := strings.Cut(text, " ")
-	return "/home/me/worktrees/" + name + "/" + r.Name, nil
-}
+func (f *fakeBackend) RefreshRepos(context.Context) error { return f.offline }
 
 func (f *fakeBackend) work(ctx context.Context, slug string) error {
 	if !f.block {
@@ -120,8 +119,9 @@ func (f *fakeBackend) work(ctx context.Context, slug string) error {
 	return ctx.Err()
 }
 
-func (f *fakeBackend) Create(ctx context.Context, dirs []string, text string) (string, []string, func() error, error) {
-	f.call("create", strings.Join(dirs, ","), text)
+func (f *fakeBackend) Create(ctx context.Context, names []string, text string, progress func(string)) (string, []string, func() error, error) {
+	f.call("create", strings.Join(names, ","), text)
+	progress("Cloning")
 	if f.err != nil {
 		return "", nil, nil, f.err
 	}
@@ -173,8 +173,8 @@ func task(slug, name string, phase state.Phase, change func(*Item)) Item {
 	it := Item{Name: name, Label: "aml-service", State: state.State{
 		Slug: slug, Branch: "feat/" + slug, Phase: phase, MaxLoops: 3, UpdatedAt: clock.Add(-3 * time.Minute),
 		Repos: []state.Repo{{ID: "service", Name: "aml-service", Main: true, BaseBranch: "master",
-			BaseCommit: "base", ApprovedCommit: "", Worktree: "/home/me/worktrees/" + slug + "/aml-service"}},
-		Devcontainer: state.Devcontainer{ContainerID: "box"},
+			BaseCommit: "base", Dir: "aml-service"}},
+		PortBase: 20000,
 	}}
 	if change != nil {
 		change(&it)
@@ -229,19 +229,26 @@ func newUI(t *testing.T, w, h int, items ...Item) *ui {
 	b := &fakeBackend{
 		notes: map[string][]state.Note{}, plans: map[string]string{"reset": planText}, started: make(chan string, 9),
 		code: []engine.RepoCode{
-			{Name: "aml-service", Worktree: "/home/me/worktrees/mail/aml-service", Head: "s1", Diff: diffText, Critical: []string{"migrations/002.sql"}},
-			{Name: "aml-panel", Worktree: "/home/me/worktrees/mail/aml-panel", Head: "p1", Diff: strings.ReplaceAll(diffText[:strings.Index(diffText, "diff --git a/migr")], "send", "form")},
+			{Name: "aml-service", Head: "s1", Diff: diffText, Critical: []string{"migrations/002.sql"}},
+			{Name: "aml-panel", Head: "p1", Diff: strings.ReplaceAll(diffText[:strings.Index(diffText, "diff --git a/migr")], "send", "form")},
 		},
 		info: engine.MergeInfo{Branch: "feat/mail", Repos: []engine.RepoMerge{
 			{Name: "aml-service", Base: "master", Commit: "s1", CriticalFiles: []string{"x"}, BaseMoved: true},
-			{Name: "aml-panel", Base: "main", Commit: "p1", BehindOrigin: true},
+			{Name: "aml-panel", Base: "main", Commit: "p1"},
 		}},
 	}
 	b.over.Items = items
-	for _, n := range []string{"service", "panel", "docs"} {
-		b.over.Repos = append(b.over.Repos, repos.Status{Repo: repos.Repo{ID: n, Name: "aml-" + n, Path: "/src/aml-" + n}, Label: "aml-" + n, Available: true})
+	for _, n := range []string{"service", "panel", "docs", "reports", "archive"} {
+		e := repos.Entry{ID: n, Repository: github.Repository{Owner: "me", Name: "aml-" + n}, Label: "aml-" + n, Access: repos.Local}
+		if n == "reports" || n == "archive" {
+			e.Access = repos.GitHubOnly
+		}
+		if n == "archive" {
+			e.Refusal = "the repository is archived"
+		}
+		b.over.Repos = append(b.over.Repos, e)
 	}
-	u := &ui{t: t, b: b, m: New(t.Context(), b, "/home/me")}
+	u := &ui{t: t, b: b, m: New(t.Context(), b)}
 	u.m.now = func() time.Time { return clock }
 	u.send(tea.WindowSizeMsg{Width: w, Height: h})
 	u.sync()
@@ -300,6 +307,12 @@ func press(s string) tea.KeyPressMsg {
 		return tea.KeyPressMsg{Code: tea.KeySpace, Text: " "}
 	case "down":
 		return tea.KeyPressMsg{Code: tea.KeyDown}
+	case "left":
+		return tea.KeyPressMsg{Code: tea.KeyLeft}
+	case "right":
+		return tea.KeyPressMsg{Code: tea.KeyRight}
+	case "backspace":
+		return tea.KeyPressMsg{Code: tea.KeyBackspace}
 	case "up":
 		return tea.KeyPressMsg{Code: tea.KeyUp}
 	}

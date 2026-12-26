@@ -27,4 +27,4 @@
 
    a  approve    s  send back (1)    i  note    h  back
 
-  ~/worktrees/reset/aml-service      container ●  waiting 3  running 1  queued 1  done 1
+  flow shell --task reset              sandbox ●  waiting 3  running 1  queued 1  done 1

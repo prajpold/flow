@@ -19,9 +19,11 @@ type event struct {
 	Type    string `json:"type"`
 	Subtype string `json:"subtype"`
 
-	APIKeySource string `json:"apiKeySource"`
-	Version      string `json:"claude_code_version"`
-	Model        string `json:"model"`
+	APIKeySource string                   `json:"apiKeySource"`
+	Version      string                   `json:"claude_code_version"`
+	Model        string                   `json:"model"`
+	Tools        *[]string                `json:"tools"`
+	Servers      *[]struct{ Name string } `json:"mcp_servers"`
 
 	Error   json.RawMessage `json:"error"`
 	Attempt int             `json:"attempt"`
@@ -52,9 +54,9 @@ type block struct {
 }
 
 type stream struct {
-	log         io.Writer
-	checkSource func(string)
-	logErr      error
+	log    io.Writer
+	check  func(event)
+	logErr error
 
 	line    []byte
 	tooLong bool
@@ -113,8 +115,8 @@ func (s *stream) handle(line []byte) {
 		switch e.Subtype {
 		case "init":
 			s.init = true
-			s.printf("[Claude Code %s, model %s]", e.Version, e.Model)
-			s.checkSource(e.APIKeySource)
+			s.printf("[Claude Code %s, model %s, apiKeySource %s]", e.Version, e.Model, e.APIKeySource)
+			s.check(e)
 		case "api_retry":
 			s.category = text(e.Error)
 			s.printf("[API error: %s, retry %d]", s.category, e.Attempt)
@@ -226,7 +228,7 @@ func (s *stream) result(code int, stderr string) (json.RawMessage, error) {
 		f.RetryAfter = unixTime(s.resetsAt)
 		return nil, with(f, detail)
 	case s.category == "authentication_failed":
-		return nil, with(&engine.ClaudeFailure{Reason: state.AuthError, Message: "Claude rejected the token, run again: flow login"}, detail)
+		return nil, with(&engine.ClaudeFailure{Reason: state.AuthError, Message: "Claude is not logged in to the subscription, run: flow login"}, detail)
 	case s.last == nil:
 		return nil, with(&engine.ClaudeFailure{Reason: state.ClaudeError,
 			Message: fmt.Sprintf("Claude finished without a result (code %d)", code)}, detail)

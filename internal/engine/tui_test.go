@@ -35,10 +35,6 @@ func TestReplanKeepsNotesAcrossInterruption(t *testing.T) {
 	if last.Previous != "# Plan" || last.Task != "task" || !strings.Contains(last.Hint, "mind the tests") {
 		t.Fatalf("%+v", last)
 	}
-	must(t, e.Plan(ctx, "other"))
-	if last := w.plans[len(w.plans)-1]; last.Notes+last.Previous+last.Hint != "" {
-		t.Fatalf("old notes in a new plan: %+v", last)
-	}
 }
 
 func TestHints(t *testing.T) {
@@ -152,7 +148,11 @@ func TestAcceptAndMerge(t *testing.T) {
 func TestAcceptNeedsVerifiedCode(t *testing.T) {
 	w, e := newWorld(t)
 	w.reviewed(e)
-	w.humanCommit("later")
+	w.agentCommits("later")
 	_, err := e.AcceptPreview(t.Context())
 	wantCode(t, err, 2)
+	var u *UsageError
+	if !errors.As(err, &u) || !u.Verify {
+		t.Fatalf("%#v", err)
+	}
 }

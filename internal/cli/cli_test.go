@@ -19,32 +19,101 @@ import (
 func TestFromPlanToMerge(t *testing.T) {
 	h := newHost(t)
 	h.log = "\x1b[31mreading the code\x1b[0m\n"
-	h.want(0, "", "plan", "--here", "task")
-	h.contains(&h.stdout, "reading the code", "# Task plan", "[PLAN_REVIEW] feat/x", "Next: flow approve")
+	h.want(0, "", "plan", "task", "--repo", "project", "--repo", "me/web", "--branch", "feat/x")
+	h.contains(&h.stdout, "Task "+slug, "reading the code", "# Task plan", "[PLAN_REVIEW] feat/x", "Next: flow approve")
 	if strings.ContainsAny(h.stdout.String(), "\x1b\a") {
 		t.Fatalf("control sequences on the screen: %q", &h.stdout)
+	}
+	if n := h.asked; n.Description != "task" || n.Branch != "feat/x" || !slices.Equal(n.Repos, []string{"project", "me/web"}) {
+		t.Fatalf("%+v", n)
 	}
 
 	h.want(0, "", "approve")
 	h.contains(&h.stdout, "tests: ok", "VERDICT: PASS", "[HUMAN_REVIEW]", "Next: flow review")
 
-	h.diff.Files = []string{"main.go", "CLAUDE.md"}
-	h.user.ReviewCmd = []string{h.script(`echo "args: $@"`), "{scope}", "{base}"}
+	h.diff = engine.Diff{Files: []string{"main.go", "CLAUDE.md"}, Text: "+new \x1b[31mline\n"}
 	h.want(0, "", "review")
-	h.contains(&h.stdout, "Changed critical files:\n  CLAUDE.md\n", "args: -r c0..HEAD -w c0", "flow rework")
+	h.contains(&h.stdout, "Changed critical files:\n  CLAUDE.md\n", "+new line", "flow rework")
 
 	h.want(0, "", "rework", "improve the names")
 	h.wantPhase(state.HumanReview)
 
 	h.want(0, "yes\n", "done")
-	h.contains(&h.stdout, "flow merge", "git push -u origin feat/x")
+	h.contains(&h.stdout, "flow merge", "flow push")
 	h.wantPhase(state.Done)
 
-	h.main, h.behind = "c9", true
+	h.main = "c9"
 	h.want(0, "yes\n", "merge")
-	h.contains(&h.stdout, "feat/x -> main", "Commits: 3", "CLAUDE.md", "behind origin", "nobody has tested", "git push origin main")
+	h.contains(&h.stdout, "feat/x -> main", "Commits: 3", "CLAUDE.md", "send to GitHub: project: feat/x into main?", "nobody has tested", "flow clean")
 	if st := h.wantPhase(state.Done); st.Main().MergeCommit != "merged" {
 		t.Fatalf("state: %+v", st)
+	}
+	h.want(0, "", "status")
+	h.contains(&h.stdout, "project: merged into main, merged", "Next: flow clean")
+	h.want(0, "", "clean")
+	if h.wantPhase(state.Idle); !h.removed {
+		t.Fatal("the sandbox is still there")
+	}
+}
+
+func TestPush(t *testing.T) {
+	h := reviewed(t)
+	h.want(130, "no\n", "push")
+	h.env.Interactive = false
+	h.want(2, "yes\n", "push")
+	if h.pushed != "" {
+		t.Fatal("pushed without approval")
+	}
+	h.env.Interactive = true
+	h.want(0, "yes\n", "push")
+	h.contains(&h.stdout, "Send branch feat/x to GitHub: project?", "https://github.com/me/project/compare/main...feat/x")
+	if h.pushed != h.head+" feat/x" {
+		t.Fatal(h.pushed)
+	}
+	h.want(0, "", "status")
+	h.contains(&h.stdout, "project: branch sent to GitHub")
+}
+
+func TestLocked(t *testing.T) {
+	h := reviewed(t)
+	lock, err := h.store().Lock(slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	h.want(3, "", "verify")
+	h.want(0, "", "status", "--json")
+	var got statusJSON
+	if err := json.Unmarshal(h.stdout.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.Running || got.Allowed == nil || len(got.Allowed) != 0 {
+		t.Fatalf("status: %s", &h.stdout)
+	}
+}
+
+func TestStatusAll(t *testing.T) {
+	h := newHost(t)
+	h.want(0, "", "status", "--all")
+	h.contains(&h.stdout, "There are no tasks")
+	h.want(0, "", "plan", "task")
+	h.want(0, "", "status", "--all")
+	h.contains(&h.stdout, "[PLAN_REVIEW] "+slug, "Repositories: project", "Next: flow approve")
+	h.want(2, "", "status", "--all", "--task", slug)
+	st := state.State{Phase: state.Idle, PortBase: 20000}
+	if got := progress(st, true); !strings.HasPrefix(got, "Preparing the sandbox") {
+		t.Fatal(got)
+	}
+}
+
+func TestRefusesBeforeAsking(t *testing.T) {
+	h := newHost(t)
+	h.want(0, "", "plan", "task")
+	for _, cmd := range []string{"done", "merge", "push"} {
+		h.want(2, "yes\n", cmd)
+		if h.stdout.Len() != 0 {
+			t.Fatalf("flow %s asked: %s", cmd, &h.stdout)
+		}
 	}
 }
 
@@ -61,7 +130,7 @@ func TestMergeConflict(t *testing.T) {
 func reviewed(t *testing.T) *world {
 	t.Helper()
 	h := newHost(t)
-	h.want(0, "", "plan", "--here", "task")
+	h.want(0, "", "plan", "task")
 	h.want(0, "", "approve")
 	return h
 }
@@ -92,19 +161,9 @@ func TestConfirmationNeedsHuman(t *testing.T) {
 	h.wantPhase(state.Idle)
 }
 
-func TestRefusesBeforeAsking(t *testing.T) {
-	h := newHost(t)
-	for _, cmd := range []string{"done", "merge"} {
-		h.want(2, "yes\n", cmd)
-		if h.stdout.Len() != 0 {
-			t.Fatalf("flow %s asked: %s", cmd, &h.stdout)
-		}
-	}
-}
-
 func TestDoneForce(t *testing.T) {
 	h := reviewed(t)
-	h.head = "manual change"
+	h.tree = " changed"
 	h.want(2, "yes\n", "done")
 	h.contains(&h.stderr, "flow verify")
 	h.want(0, "yes\n", "done", "--force")
@@ -114,15 +173,15 @@ func TestDoneForce(t *testing.T) {
 func TestUsageErrors(t *testing.T) {
 	h := newHost(t)
 	for _, args := range [][]string{
-		{"unknown"}, {"plan"}, {"plan", "--here", ""}, {"plan", "a", "b"}, {"status", "x"}, {"status", "--xml"},
-		{"rework", "a", "b"}, {"approve"}, {"rework", "x"}, {"edit-plan"}, {"cancel"}, {"help", "unknown"},
+		{"unknown"}, {"plan"}, {"plan", ""}, {"plan", "a", "b"}, {"status", "x"}, {"status", "--xml"},
+		{"rework", "a", "b"}, {"approve"}, {"rework", "x"}, {"edit-plan"}, {"help", "unknown"},
+		{"plan", "x", "--task", "y"}, {"repo", "x"}, {"repo", "add"}, {"files", "list"}, {"shell", "--port", "x"}, {"up"}, {"trust"},
 	} {
 		h.want(2, "", args...)
 		if !strings.HasPrefix(h.stderr.String(), "flow: ") {
 			t.Errorf("%v: %s", args, &h.stderr)
 		}
 	}
-	h.wantPhase(state.Idle)
 	reviewed(t).want(2, "", "rework")
 }
 
@@ -134,24 +193,6 @@ func TestHelp(t *testing.T) {
 	}
 	h.want(0, "", "done", "--help")
 	h.contains(&h.stdout, "flow done [--force]", "--force")
-}
-
-func TestLocked(t *testing.T) {
-	h := newHost(t)
-	lock, err := state.Store{Root: h.root}.Lock(h.slug("feat/x"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer lock.Release()
-	h.want(3, "", "plan", "--here", "task")
-	h.want(0, "", "status", "--json")
-	var got statusJSON
-	if err := json.Unmarshal(h.stdout.Bytes(), &got); err != nil {
-		t.Fatal(err)
-	}
-	if !got.Running || got.Allowed == nil || len(got.Allowed) != 0 {
-		t.Fatalf("status: %s", &h.stdout)
-	}
 }
 
 func TestStatusJSON(t *testing.T) {
@@ -210,7 +251,7 @@ func TestDescribeBlocked(t *testing.T) {
 func TestLoopLimitThenReset(t *testing.T) {
 	h := newHost(t)
 	h.verdict = state.Fail
-	h.want(0, "", "plan", "--here", "task")
+	h.want(0, "", "plan", "task")
 	h.want(1, "", "approve")
 	h.contains(&h.stderr, "max_loops")
 	h.contains(&h.stdout, "Next: flow reset-loops")
@@ -235,7 +276,7 @@ func TestInterrupt(t *testing.T) {
 				<-ctx.Done()
 				return ctx.Err()
 			}
-			h.want(130, "", "plan", "--here", "task")
+			h.want(130, "", "plan", "task")
 			if st := h.wantPhase(state.Blocked); st.Blocked.Reason != state.Interrupted {
 				t.Fatalf("state: %+v", st)
 			}
@@ -249,17 +290,17 @@ func TestInterrupt(t *testing.T) {
 
 func TestInterruptInChildIsIgnored(t *testing.T) {
 	h := newHost(t)
-	h.want(0, "", "plan", "--here", "task")
+	h.want(0, "", "plan", "task")
 	h.user.EditorCmd = []string{h.script("kill -INT $PPID; sleep 0.2")}
 	h.want(0, "", "edit-plan")
 }
 
 func TestEditPlan(t *testing.T) {
 	h := newHost(t)
-	h.want(0, "", "plan", "--here", "task")
+	h.want(0, "", "plan", "task")
 	h.user.EditorCmd = []string{h.script(`pwd -P > pwd.txt; echo "$1" > "$2"; chmod 644 "$2"`), "new plan"}
 	h.want(0, "", "edit-plan")
-	task := state.Store{Root: h.root}.Task(h.slug("feat/x"))
+	task := h.store().Task(slug)
 	if got, _ := task.Read(state.PlanFile); got != "new plan\n" {
 		t.Fatalf("plan: %q", got)
 	}
@@ -275,69 +316,11 @@ func TestEditPlan(t *testing.T) {
 	h.contains(&h.stderr, "editor_cmd")
 }
 
-func TestReviewReplacesNotes(t *testing.T) {
-	h := reviewed(t)
-	task := state.Store{Root: h.root}.Task(h.slug("feat/x"))
-	h.user.ReviewCmd = []string{h.script("echo first")}
-	h.want(0, "", "review")
-	h.user.ReviewCmd = []string{h.script("echo second; exit 3")}
-	h.want(1, "", "review")
-	if got, _ := task.Read(state.HumanReviewFile); got != "first\n" {
-		t.Fatalf("a failed review overwrote the notes: %q", got)
-	}
-	h.user.ReviewCmd = []string{"true"}
-	h.want(0, "", "review")
-	h.contains(&h.stdout, "flow done")
-	if got, _ := task.Read(state.HumanReviewFile); got != "" {
-		t.Fatalf("old notes left behind: %q", got)
-	}
-}
-
-func TestExpandReview(t *testing.T) {
-	cmd := []string{"tuicr", "--stdout", "{scope}", "--od={base}"}
-	got := expandReview(cmd, engine.ReviewInfo{Base: "a", Head: "a"})
-	if !slices.Equal(got, []string{"tuicr", "--stdout", "-w", "--od=a"}) {
-		t.Fatal(got)
-	}
-	got = expandReview(cmd, engine.ReviewInfo{Base: "a", Head: "b"})
-	if !slices.Equal(got, []string{"tuicr", "--stdout", "-r", "a..HEAD", "-w", "--od=a"}) {
-		t.Fatal(got)
-	}
-}
-
-func TestLogin(t *testing.T) {
-	h := newHost(t)
-	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
-	token := "sk-ant-oat01-secret\n"
-	h.env.ReadToken = func(context.Context) (string, error) { return token, nil }
-	h.want(0, "", "login")
-	if h.saved != "sk-ant-oat01-secret" {
-		t.Fatal(h.saved)
-	}
-	if strings.Contains(h.stdout.String()+h.stderr.String(), "secret") {
-		t.Fatal("token on the screen")
-	}
-	token = "sk-ant-api03-secret"
-	h.want(2, "", "login")
-	h.contains(&h.stderr, "subscription")
-	if strings.Contains(h.stderr.String(), "secret") || h.saved != "sk-ant-oat01-secret" {
-		t.Fatal("API key saved or shown")
-	}
-	token = "sk-ant-oat01-b"
-	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "x")
-	h.want(0, "", "login")
-	h.contains(&h.stdout, "takes precedence")
-}
-
 func TestTUINeedsTerminal(t *testing.T) {
 	h := newHost(t)
 	h.env.Interactive = false
-	h.want(2, "", "tui")
-	h.contains(&h.stderr, "interactive terminal")
-}
-
-func TestQuote(t *testing.T) {
-	if quote("feat/x-1") != "feat/x-1" || quote("a;$(x)'b") != `'a;$(x)'\''b'` {
-		t.Fatal(quote("a;$(x)'b"))
+	for _, args := range [][]string{{"tui"}, {"shell"}, {"login"}, {"login", "github"}, {"repo", "remove", "x"}} {
+		h.want(2, "", args...)
+		h.contains(&h.stderr, "interactive terminal")
 	}
 }

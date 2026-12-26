@@ -25,6 +25,7 @@ const (
 	NotesFile       = "notes.json"
 	PlanNotesFile   = "plan-notes.md"
 	HintFile        = "hint.md"
+	ToolsFile       = "tools.json"
 )
 
 var artifacts = []string{
@@ -36,6 +37,8 @@ var artifacts = []string{
 type Store struct{ Root string }
 
 func (s Store) RepoDir(repoID string) string { return filepath.Join(s.Root, "repos", repoID) }
+
+func (s Store) RepoGit(repoID string) string { return filepath.Join(s.RepoDir(repoID), "git") }
 
 func (s Store) Task(slug string) Task {
 	return Task{Dir: filepath.Join(s.Root, "tasks", slug)}
@@ -80,6 +83,8 @@ type Task struct{ Dir string }
 
 func (t Task) Path(name string) string { return filepath.Join(t.Dir, name) }
 
+func (t Task) Delete() error { return os.RemoveAll(t.Dir) }
+
 func (t Task) Load() (State, error) {
 	data, err := os.ReadFile(t.Path(StateFile))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -91,6 +96,9 @@ func (t Task) Load() (State, error) {
 	var st State
 	if err := json.Unmarshal(data, &st); err != nil {
 		return State{}, fmt.Errorf("corrupted file %s: %w", t.Path(StateFile), err)
+	}
+	if st.SchemaVersion > 0 && st.SchemaVersion < SchemaVersion {
+		return State{}, fmt.Errorf("task %s was made by an older flow and cannot be continued, its files are in %s", filepath.Base(t.Dir), t.Dir)
 	}
 	if st.SchemaVersion != SchemaVersion {
 		return State{}, fmt.Errorf("file %s has version %d, but this flow supports %d",
