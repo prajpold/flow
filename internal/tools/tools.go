@@ -133,6 +133,10 @@ func (i Installer) Install(ctx context.Context, tools map[string]string) error {
 	return nil
 }
 
+func (i Installer) Run(ctx context.Context, name, script string, args ...string) error {
+	return i.twice(ctx, name, script, args...)
+}
+
 func (i Installer) twice(ctx context.Context, name, script string, args ...string) error {
 	log := &tail{max: 4 << 10}
 	out := io.Writer(log)
