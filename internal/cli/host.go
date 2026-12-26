@@ -47,6 +47,6 @@ func Main() int {
 		Engine:      h.Engine,
 		Client:      c,
 		Daemon:      d.Run,
-		TUI:         func(ctx context.Context) error { return tui.Run(ctx, tui.Real{Host: h}, os.Stdin, os.Stdout) },
+		TUI:         func(ctx context.Context) error { return tui.Run(ctx, client.NewWindow(c), os.Stdin, os.Stdout) },
 	}, os.Args[1:])
 }

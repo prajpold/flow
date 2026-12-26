@@ -1,8 +1,8 @@
+  flow                                                                        blocked 3   working 1   idle 1   done 1
+
   Reset a forgotten password by email
   aml-service  feat/reset
 
-     Unknown address       - when a user logs in with an unknown address
-                           + when a user logs in or asks for a link with an unknown address
                            then the answer is the same
      Wrong password        when a user gives a wrong password
                            then the answer is 401
@@ -27,4 +27,4 @@
 
    a  approve    s  send back    i  comment    e  hide details    h  back
 
-  flow shell --task reset                                      9/14  sandbox ●  waiting 3  running 1  queued 1  done 1
+  ~/tasks/reset/aml-service                                                                                       9/14

@@ -1,3 +1,5 @@
+  flow            blocked 3   working 1   idle 1   done 1
+
   Reset a forgotten password by email
   aml-service  feat/reset
 
@@ -22,9 +24,7 @@
 
 
 
-
-
    s  send    i  change comment    dd  delete
    l  in the plan    h  back
 
-  flow shell --task reset          2 drafts  ! 3  ~ 1  ✓ 1
+  ~/tasks/reset/aml-service                       2 drafts

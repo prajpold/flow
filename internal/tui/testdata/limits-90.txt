@@ -1,0 +1,30 @@
+  flow                                          blocked 3   working 1   idle 1   done 1
+
+  Waiting for you
+  ● Reset a forgotten password by email
+    ━━━ ━━━ ━━━ ━━━  review plan  aml-service  feat/reset
+  ● Déjà vu crème brûlée 日本語 in message titles
+    ━━━ ━━━ ━━━ ━━━  review code  aml-service +1  feat/mail
+  ✗ Export the report to CSV
+    ━━━ ━━━ ━━━ ━━━  stuck  aml-service  feat/export
+
+  Running
+  ⠋ Audit log for logins
+    ━━━ ━━━ ━━━ ━━━  tests 3m  aml-service  feat/audit
+  ○ Rate limits
+    ━━━ ━━━ ━━━ ━━━  queued  aml-service  feat/limits
+
+  Done
+  ✓ Upgrade the linter
+    ━━━ ━━━ ━━━ ━━━  in master, Mar 8  aml-service  feat/old
+
+
+
+
+
+
+
+
+   l  open    X  delete    /  search    b w i d  filter    o  new    ?  shortcuts
+
+  ~/tasks/reset/aml-service              1/6  5h ━━━━━━━━━━ 92% 15:00  7d ━━━━━━━━━━ 31%

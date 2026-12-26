@@ -274,18 +274,27 @@ func lost(kind api.Kind) error {
 }
 
 func (c *Client) Run(ctx context.Context, kind api.Kind, args any, on func(api.Event)) (json.RawMessage, error) {
+	return c.RunAs(ctx, rand.Text(), kind, args, on)
+}
+
+func (c *Client) RunAs(ctx context.Context, id string, kind api.Kind, args any, on func(api.Event)) (json.RawMessage, error) {
 	raw, err := json.Marshal(args)
 	if err != nil {
 		return nil, err
 	}
-	start := api.Start{ID: rand.Text(), Kind: kind, Args: raw}
+	start := api.Start{ID: id, Kind: kind, Args: raw}
 	path := api.Prefix + "/ops"
-	err = c.ask(ctx, http.MethodPost, path, start, nil)
+	post := func() error {
+		sure, cancel := context.WithTimeout(context.WithoutCancel(ctx), startWithin)
+		defer cancel()
+		return c.ask(sure, http.MethodPost, path, start, nil)
+	}
+	err = post()
 	if err != nil && ctx.Err() == nil && (!Running(err) || api.CodeOf(err) == api.CodeClosing) {
 		if err := c.back(ctx); err != nil {
 			return nil, err
 		}
-		err = c.ask(ctx, http.MethodPost, path, start, nil)
+		err = post()
 	}
 	var cut *broken
 	if err != nil && !errors.As(err, &cut) {

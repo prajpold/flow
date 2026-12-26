@@ -1,8 +1,8 @@
+  flow            blocked 3   working 1   idle 1   done 1
+
   Reset a forgotten password by email
   aml-service  feat/reset
 
-  +  Link works once
-     ▾ 1 scenario
      password-reset
      Purpose: Lets users who forgot the password back in
      without help.
@@ -27,4 +27,4 @@
    a  approve    s  send back    i  comment
    e  hide details    h  back
 
-  flow shell --task reset              9/14  ! 3  ~ 1  ✓ 1
+  ~/tasks/reset/aml-service                           9/14

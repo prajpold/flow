@@ -42,6 +42,8 @@ type Item struct {
 	Group   Group  `json:"group"`
 	Making  string `json:"making,omitempty"`
 	Ending  bool   `json:"ending,omitempty"`
+	Op      string `json:"op,omitempty"`
+	Path    string `json:"path,omitempty"`
 	Name    string `json:"name"`
 	Label   string `json:"label"`
 	State   State  `json:"state"`
@@ -95,6 +97,24 @@ type Limit struct {
 type Limits struct {
 	FiveHours *Limit `json:"five_hours"`
 	SevenDays *Limit `json:"seven_days"`
+}
+
+const limitLasts = 15 * time.Minute
+
+func (l *Limits) Current(now time.Time) *Limits {
+	if l == nil {
+		return nil
+	}
+	out := *l
+	for _, w := range []**Limit{&out.FiveHours, &out.SevenDays} {
+		if v := *w; v != nil && (now.Sub(v.ReadAt) > limitLasts || !v.ResetsAt.IsZero() && !now.Before(v.ResetsAt)) {
+			*w = nil
+		}
+	}
+	if out.FiveHours == nil && out.SevenDays == nil {
+		return nil
+	}
+	return &out
 }
 
 type RepoView struct {

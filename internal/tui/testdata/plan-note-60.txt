@@ -1,3 +1,5 @@
+  flow            blocked 3   working 1   idle 1   done 1
+
   Reset a forgotten password by email
   aml-service  feat/reset
 
@@ -22,9 +24,7 @@
      ▸ login.go:23 +1 !
      │ Do not say which addresses exist.              sent
   aml-panel
-  3. Link to the form from the login page.
-     ▸ Login.tsx:15 !
 
    enter  save    esc  cancel
 
-  flow shell --task reset              2/12  ! 3  ~ 1  ✓ 1
+  ~/tasks/reset/aml-service                           2/12

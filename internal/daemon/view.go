@@ -44,6 +44,10 @@ func (s *Server) overview() (api.View, error) {
 			label = t.State.Main().Name
 		}
 		it := api.Item{ID: t.State.Slug, Name: name, Label: label, State: t.State, Running: t.Running, Group: api.GroupOf(t.State, t.Running)}
+		if len(t.State.Repos) > 0 && t.State.PortBase != 0 {
+			it.Path = "~/tasks/" + it.ID + "/" + t.State.Main().Dir
+		}
+		it.Op = s.creator(it.ID)
 		if o := s.phaseWork(it.ID, nil); it.Running && it.Group == api.GroupBlocked && o != nil {
 			it.Group, it.Ending = api.GroupWorking, true
 		}
@@ -98,6 +102,17 @@ func firstLine(text string) string {
 		name = strings.ToValidUTF8(name[:nameBytes], "")
 	}
 	return name
+}
+
+func (s *Server) creator(slug string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, o := range s.ops {
+		if _, task, making := o.item(); making && task == slug {
+			return o.id
+		}
+	}
+	return ""
 }
 
 func (s *Server) making(known []api.Item) (out []api.Item) {

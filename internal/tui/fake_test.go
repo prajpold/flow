@@ -99,7 +99,7 @@ func behaviorPlan() api.PlanData {
 
 type fakeBackend struct {
 	mu      sync.Mutex
-	over    Overview
+	over    api.Overview
 	notes   map[string][]api.Note
 	plans   map[string]api.PlanData
 	code    []api.RepoCode
@@ -111,7 +111,6 @@ type fakeBackend struct {
 	calls   []string
 	started chan string
 	block   bool
-	stopped []string
 	failAct error
 	offline error
 }
@@ -128,7 +127,7 @@ func (f *fakeBackend) called() string {
 	return strings.Join(f.calls, "\n")
 }
 
-func (f *fakeBackend) change(slug string, fn func(*Item)) {
+func (f *fakeBackend) change(slug string, fn func(*api.Item)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.over.Items = slices.Clone(f.over.Items)
@@ -136,51 +135,62 @@ func (f *fakeBackend) change(slug string, fn func(*Item)) {
 		if f.over.Items[i].State.Slug == slug {
 			fn(&f.over.Items[i])
 			f.over.Items[i].State.UpdatedAt = f.over.Items[i].State.UpdatedAt.Add(time.Second)
+			grouped(&f.over.Items[i])
 		}
 	}
 }
 
-func (f *fakeBackend) Overview() (Overview, error) {
+func grouped(it *api.Item) {
+	it.Group, it.Stamp = api.GroupOf(it.State, it.Running), it.State.UpdatedAt.String()
+}
+
+func (f *fakeBackend) now() api.Overview {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return Overview{Items: slices.Clone(f.over.Items), Repos: f.over.Repos, Listed: clock, Errors: f.over.Errors}, nil
+	over := f.over
+	over.Items, over.Listed = slices.Clone(over.Items), clock
+	return over
 }
+
+func (f *fakeBackend) Next(ctx context.Context) (api.Overview, error) {
+	<-ctx.Done()
+	return api.Overview{}, ctx.Err()
+}
+
+func (f *fakeBackend) Reconnect() { f.call("reconnect") }
 
 func (f *fakeBackend) RefreshRepos(context.Context) error { return f.offline }
 
-func (f *fakeBackend) work(ctx context.Context, slug string) error {
+func (f *fakeBackend) work(slug string) error {
 	if !f.block {
 		return f.failAct
 	}
-	f.change(slug, func(it *Item) { it.State.Phase, it.State.Blocked, it.Running = api.Implement, nil, true })
+	f.change(slug, func(it *api.Item) { it.State.Phase, it.State.Blocked, it.Running = api.Implement, nil, true })
 	f.started <- slug
-	<-ctx.Done()
-	f.change(slug, func(it *Item) {
-		it.Running, it.State.Phase = false, api.Blocked
-		it.State.Blocked = &api.Block{Reason: api.Interrupted, ResumePhase: api.Implement}
-	})
-	f.mu.Lock()
-	f.stopped = append(f.stopped, slug)
-	f.mu.Unlock()
-	return ctx.Err()
+	return nil
 }
 
-func (f *fakeBackend) Create(ctx context.Context, names []string, text string, progress func(string)) (string, []string, func() error, error) {
-	f.call("create", strings.Join(names, ","), text)
-	progress("Cloning")
+func (f *fakeBackend) Create(_ context.Context, _ string, n api.NewTask, made func(string, []string)) error {
+	f.call("create", strings.Join(n.Repos, ","), n.Description)
 	if f.err != nil {
-		return "", nil, nil, f.err
+		return f.err
 	}
-	return "new", nil, func() error { f.call("plan"); return f.work(ctx, "new") }, nil
+	made("new", nil)
+	return nil
 }
 
-func (f *fakeBackend) Act(ctx context.Context, a api.Act) error {
+func (f *fakeBackend) Act(_ context.Context, a api.Act) error {
 	f.act = a
 	f.call("act", a.Task, string(a.Action), a.Text)
-	return f.work(ctx, a.Task)
+	return f.work(a.Task)
 }
 
-func (f *fakeBackend) Cancel(slug string) error { f.call("cancel", slug); return nil }
+func (f *fakeBackend) Delete(_ context.Context, r api.DeleteRequest) error {
+	f.call("delete", r.Task, string(r.Phase), r.RunID)
+	return f.err
+}
+
+func (f *fakeBackend) Cancel(_ context.Context, id string) error { f.call("cancel", id); return nil }
 
 func (f *fakeBackend) Plan(_ context.Context, slug string) (api.PlanData, error) {
 	return f.plans[slug], nil
@@ -249,14 +259,20 @@ func (f *fakeBackend) Merge(_ context.Context, slug string, info api.MergeInfo) 
 	return out, nil
 }
 
-func (f *fakeBackend) Log(_, name string) (string, error) { return name + "\n" + f.log, nil }
+func (f *fakeBackend) Log(ctx context.Context, r api.LogRequest) (api.LogText, error) {
+	if r.Seen == "seen" {
+		<-ctx.Done()
+		return api.LogText{}, ctx.Err()
+	}
+	return api.LogText{Text: r.Name + "\n" + f.log, Stamp: "seen"}, nil
+}
 
 func (f *fakeBackend) LastRepos() []string { return f.last }
 
 func (f *fakeBackend) SaveLastRepos(ids []string) error { f.last = ids; return nil }
 
-func task(slug, name string, phase api.Phase, change func(*Item)) Item {
-	it := Item{Name: name, Label: "aml-service", State: api.State{
+func task(slug, name string, phase api.Phase, change func(*api.Item)) api.Item {
+	it := api.Item{ID: slug, Name: name, Label: "aml-service", Path: "~/tasks/" + slug + "/aml-service", State: api.State{
 		Slug: slug, Branch: "feat/" + slug, Phase: phase, MaxLoops: 3, UpdatedAt: clock.Add(-3 * time.Minute),
 		Repos: []api.Repo{{ID: "service", Name: "aml-service", Main: true, BaseBranch: "master",
 			BaseCommit: "base", Dir: "aml-service"}},
@@ -265,34 +281,35 @@ func task(slug, name string, phase api.Phase, change func(*Item)) Item {
 	if change != nil {
 		change(&it)
 	}
+	grouped(&it)
 	return it
 }
 
-func samples() []Item {
-	return []Item{
+func samples() []api.Item {
+	return []api.Item{
 		task("reset", "Reset a forgotten password by email", api.PlanReview, nil),
-		task("mail", "Déjà vu crème brûlée 日本語 in message titles", api.HumanReview, func(it *Item) {
+		task("mail", "Déjà vu crème brûlée 日本語 in message titles", api.HumanReview, func(it *api.Item) {
 			it.State.LastTests, it.State.LastReview = api.Pass, api.Fail
 			it.State.Repos = append(it.State.Repos, api.Repo{ID: "panel", Name: "aml-panel", BaseBranch: "main"})
 			it.State.UpdatedAt = clock.Add(-time.Hour)
 		}),
-		task("export", "Export the report to CSV", api.Blocked, func(it *Item) {
+		task("export", "Export the report to CSV", api.Blocked, func(it *api.Item) {
 			it.State.Blocked = &api.Block{Reason: api.UsageLimit, ResumePhase: api.Implement, RetryAfter: clock.Add(2 * time.Hour)}
 			it.State.UpdatedAt = clock.Add(-2 * time.Hour)
 		}),
-		task("audit", "Audit log for logins", api.AutoReview, func(it *Item) {
+		task("audit", "Audit log for logins", api.AutoReview, func(it *api.Item) {
 			it.Running = true
 			it.State.Step, it.State.Run.Active = api.StepTests, true
 			it.State.StageSince = clock.Add(-3 * time.Minute)
 			it.Done, it.All = 3, 7
 			it.State.StageTimes = map[api.Stage]int{api.StagePlan: 130, api.StageCode: 720}
 		}),
-		task("limits", "Rate limits", api.Implement, func(it *Item) {
+		task("limits", "Rate limits", api.Implement, func(it *api.Item) {
 			it.Running = true
 			it.State.Run.Active, it.State.Run.Queued = true, true
 			it.State.UpdatedAt = clock.Add(-4 * time.Minute)
 		}),
-		task("old", "Upgrade the linter", api.Done, func(it *Item) {
+		task("old", "Upgrade the linter", api.Done, func(it *api.Item) {
 			it.State.Repos[0].ApprovedCommit, it.State.Repos[0].MergeCommit = "c", "m"
 			it.State.UpdatedAt = clock.Add(-48 * time.Hour)
 		}),
@@ -308,7 +325,7 @@ type ui struct {
 	wait bool
 }
 
-func newUI(t *testing.T, w, h int, items ...Item) *ui {
+func newUI(t *testing.T, w, h int, items ...api.Item) *ui {
 	t.Helper()
 	if items == nil {
 		items = samples()
@@ -324,7 +341,7 @@ func newUI(t *testing.T, w, h int, items ...Item) *ui {
 			{Name: "aml-panel", Base: "main", Commit: "p1"},
 		}},
 	}
-	b.over.Items = items
+	b.over.Items, b.over.Known = items, true
 	for _, n := range []string{"service", "panel", "docs", "reports", "archive"} {
 		e := api.RepoEntry{ID: n, Repository: api.Repository{Owner: "me", Name: "aml-" + n}, Label: "aml-" + n, Access: api.Local}
 		if n == "reports" || n == "archive" {
@@ -337,6 +354,7 @@ func newUI(t *testing.T, w, h int, items ...Item) *ui {
 	}
 	u := &ui{t: t, b: b, m: New(t.Context(), b)}
 	u.m.now = func() time.Time { return clock }
+	u.m.later = func(time.Duration, tea.Msg) tea.Cmd { return nil }
 	u.send(tea.WindowSizeMsg{Width: w, Height: h})
 	u.sync()
 	return u
@@ -367,7 +385,6 @@ func (u *ui) run(cmd tea.Cmd) {
 			for _, c := range msg {
 				u.run(c)
 			}
-		case spinMsg, refreshMsg:
 		default:
 			u.send(msg)
 		}
@@ -375,12 +392,7 @@ func (u *ui) run(cmd tea.Cmd) {
 	}
 }
 
-func (u *ui) sync() {
-	over, err := u.b.Overview()
-	u.m.asked++
-	_, cmd := u.m.Update(onceMsg{u.m.asked, over, err})
-	u.run(cmd)
-}
+func (u *ui) sync() { u.run(u.m.apply(u.b.now())) }
 
 func press(s string) tea.KeyPressMsg {
 	switch s {
@@ -428,7 +440,7 @@ func (u *ui) typed(text string) {
 func (u *ui) open(slug string) {
 	u.t.Helper()
 	u.m.back()
-	u.keys("g", "g")
+	u.keys("a", "g", "g")
 	for range u.m.slugs {
 		if u.m.sel == slug {
 			break

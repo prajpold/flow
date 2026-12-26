@@ -111,7 +111,7 @@ func (m *Model) dropDraft(id string) tea.Cmd {
 	return m.save(&field{version: m.draftOf(id).Version, save: m.draftSaver(id)}, "")
 }
 
-func (m *Model) planKey(it Item, k, double string) tea.Cmd {
+func (m *Model) planKey(it api.Item, k, double string) tea.Cmd {
 	if m.planMotion(k, double) {
 		return nil
 	}
@@ -174,7 +174,7 @@ func (m *Model) planKey(it Item, k, double string) tea.Cmd {
 	return nil
 }
 
-func (m *Model) draftsKey(it Item, k, double string) tea.Cmd {
+func (m *Model) draftsKey(it api.Item, k, double string) tea.Cmd {
 	if m.planMotion(k, double) {
 		return nil
 	}
@@ -200,7 +200,7 @@ func (m *Model) draftsKey(it Item, k, double string) tea.Cmd {
 	return nil
 }
 
-func (m *Model) planHints(it Item) (out []hint) {
+func (m *Model) planHints(it api.Item) (out []hint) {
 	at, n := m.page().current(), m.draftCount()
 	comment := func(new string) hint {
 		if at != nil && m.draftOf(at.id).Text != "" {

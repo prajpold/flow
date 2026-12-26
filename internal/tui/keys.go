@@ -60,7 +60,26 @@ func (m *Model) openField(f *field, text string) tea.Cmd {
 }
 
 func (m *Model) typed(msg tea.Msg) tea.Cmd {
-	if m.quitting || m.ask != nil || m.help {
+	paste, pasted := msg.(tea.PasteMsg)
+	if pasted {
+		m.leader = false
+	}
+	switch {
+	case m.ask != nil:
+		return nil
+	case m.find != nil:
+		if pasted {
+			m.find.query += clean(paste.Content)
+			m.keepFound()
+		}
+		return nil
+	case m.help:
+		return nil
+	case m.filter.typing && m.screen() == screenList:
+		if pasted {
+			m.filter.query += clean(paste.Content)
+			m.arrange()
+		}
 		return nil
 	}
 	var cmd tea.Cmd
@@ -75,15 +94,12 @@ func (m *Model) typed(msg tea.Msg) tea.Cmd {
 
 func (m *Model) key(msg tea.KeyPressMsg) tea.Cmd {
 	k := msg.String()
-	if m.quitting {
-		return nil
-	}
-	if m.help {
-		m.help = false
-		return nil
-	}
 	if k == "ctrl+c" {
 		return m.askQuit()
+	}
+	if k == "ctrl+r" && m.over.Link.Down {
+		m.b.Reconnect()
+		return nil
 	}
 	if m.ask != nil {
 		switch k {
@@ -99,13 +115,43 @@ func (m *Model) key(msg tea.KeyPressMsg) tea.Cmd {
 	if m.field != nil {
 		return m.fieldKey(k, msg)
 	}
+	if m.find != nil {
+		return m.findKey(k, msg)
+	}
+	on := m.screen()
+	writing := m.making || on == screenList && m.filter.typing
+	if m.leader {
+		m.leader = false
+		switch k {
+		case "space":
+			m.openFinder()
+			return nil
+		case "d":
+			m.help, m.making = false, false
+			m.back()
+			return nil
+		case "esc":
+			return nil
+		}
+	}
+	if k == "space" && (!writing || m.help) {
+		m.leader, m.prev = true, ""
+		return nil
+	}
+	if m.help {
+		m.help = false
+		return nil
+	}
 	m.notice = ""
 	if m.making {
 		return m.newKey(k, msg)
 	}
+	if writing {
+		return m.searchKey(k, msg)
+	}
 	double := m.prev + k
 	m.prev = ""
-	if k == "g" || k == "d" {
+	if k == "g" || k == "d" && on != screenList {
 		m.prev = k
 	}
 	if k == "?" {
@@ -141,19 +187,25 @@ func (m *Model) fieldKey(k string, msg tea.KeyPressMsg) tea.Cmd {
 }
 
 func (m *Model) askQuit() tea.Cmd {
-	n := 0
-	for _, j := range m.jobs {
-		if j.cancel != nil {
-			n++
-		}
+	if f := m.field; f != nil && f.save != nil && strings.TrimSpace(f.area.Value()) != "" && (f.unsaved || m.over.Link.Down) {
+		m.find, m.help, m.leader = nil, false, false
+		m.ask = &question{text: "Close flow?", warnings: []string{"your comment is not saved and will be lost"}, yes: func() tea.Cmd { return tea.Quit }}
+		return nil
 	}
-	if n == 0 {
-		return m.quit()
+	return tea.Quit
+}
+
+func (m *Model) openTask(id string) tea.Cmd {
+	it, ok := m.item(id)
+	if !ok {
+		return nil
 	}
-	m.help = false
-	text := plural(n, "task") + " will be interrupted"
-	m.ask = &question{text: "Quit?", warnings: []string{text}, yes: m.quit}
-	return nil
+	m.back()
+	m.open, m.phase = id, it.State.Phase
+	if m.screen() != screenList {
+		m.sel = id
+	}
+	return tea.Batch(m.load(true), m.spinner())
 }
 
 func (m *Model) motion(r *rows, k, double string) bool {
@@ -199,13 +251,36 @@ func (m *Model) listKey(k, double string) tea.Cmd {
 		}
 		return tea.Batch(m.draft.Focus(), m.loadRepos())
 	case "l", "enter", "right":
-		it, ok := m.item(m.sel)
-		if !ok {
-			return nil
+		return m.openTask(m.sel)
+	case "/":
+		m.filter.typing = true
+	case "a":
+		m.filter = filter{}
+		m.arrange()
+	case "esc":
+		if m.filter.query != "" {
+			m.filter.query = ""
+		} else {
+			m.filter.group = ""
 		}
-		m.back()
-		m.open, m.phase = m.sel, it.State.Phase
-		return tea.Batch(m.load(true), m.spinner())
+		m.arrange()
+	case "x", "r", "X":
+		it, ok := m.item(m.sel)
+		switch {
+		case !ok:
+		case k == "x":
+			return m.interrupt(it)
+		case k == "X":
+			return m.remove(it)
+		case it.State.Stopped():
+			return m.start(it, api.ActRetry, "")
+		}
+	}
+	for _, s := range states {
+		if k == s.key {
+			m.filter.toggle(s.group)
+			m.arrange()
+		}
 	}
 	return nil
 }
@@ -213,8 +288,8 @@ func (m *Model) listKey(k, double string) tea.Cmd {
 func (m *Model) newKey(k string, msg tea.KeyPressMsg) tea.Cmd {
 	switch k {
 	case "esc":
-		if m.filter != "" {
-			m.filter = ""
+		if m.pick != "" {
+			m.pick = ""
 			return nil
 		}
 		m.making = false
@@ -223,7 +298,7 @@ func (m *Model) newKey(k string, msg tea.KeyPressMsg) tea.Cmd {
 	case "enter":
 		return m.create()
 	case "tab", "shift+tab":
-		m.onRepos, m.filter = !m.onRepos, ""
+		m.onRepos, m.pick = !m.onRepos, ""
 		if m.onRepos {
 			m.draft.Blur()
 			return nil
@@ -241,8 +316,8 @@ func (m *Model) newKey(k string, msg tea.KeyPressMsg) tea.Cmd {
 	case "right", "down":
 		m.pickAt = max(0, min(len(list)-1, m.pickAt+1))
 	case "backspace":
-		if r := []rune(m.filter); len(r) > 0 {
-			m.filter = string(r[:len(r)-1])
+		if r := []rune(m.pick); len(r) > 0 {
+			m.pick = string(r[:len(r)-1])
 		}
 	case "space":
 		if len(list) == 0 {
@@ -260,7 +335,7 @@ func (m *Model) newKey(k string, msg tea.KeyPressMsg) tea.Cmd {
 		}
 	default:
 		if text := clean(msg.Text); text != "" {
-			m.filter, m.pickAt = m.filter+text, 0
+			m.pick, m.pickAt = m.pick+text, 0
 		}
 	}
 	return nil
@@ -286,15 +361,15 @@ func (m *Model) taskKey(k, double string) tea.Cmd {
 	case screenProgress:
 		switch k {
 		case "L":
-			m.log, m.logText = !m.log, ""
-			return m.loadLog()
+			m.log = !m.log
+			return m.followLog()
 		case "x":
 			return m.interrupt(it)
 		}
 	case screenStuck:
 		switch k {
 		case "r":
-			return m.start(it, api.ActResume, "")
+			return m.start(it, api.ActRetry, "")
 		case "i":
 			if m.canHint(it) {
 				label := "Hint"
@@ -305,11 +380,11 @@ func (m *Model) taskKey(k, double string) tea.Cmd {
 					if text == "" {
 						return nil
 					}
-					return m.start(it, api.ActResume, text)
+					return m.start(it, api.ActRetry, text)
 				})
 			}
 		case "l", "enter", "right":
-			if it.State.Phase == api.Idle {
+			if !it.State.Allows(api.ActReview) {
 				return nil
 			}
 			m.peek = true
@@ -332,30 +407,18 @@ func (m *Model) taskKey(k, double string) tea.Cmd {
 	return nil
 }
 
-func (m *Model) canHint(it Item) bool {
-	return m.can(it, api.ActResume) || m.can(it, api.ActResetLoops) || m.can(it, api.ActRework)
+func (m *Model) canHint(it api.Item) bool {
+	return !it.State.Unprepared && (m.canRetry(it) || m.can(it, api.ActRework))
 }
 
-func (m *Model) interrupt(it Item) tea.Cmd {
-	m.say("Interrupting", m.p.grey)
-	if j, ok := m.jobs[m.open]; ok && j.cancel != nil {
-		j.cancel()
-		return nil
-	}
-	if err := m.b.Cancel(it.State.Slug); err != nil {
-		m.fail(it.Name, err)
-	}
-	return nil
-}
-
-func (m *Model) canAccept(it Item) bool {
+func (m *Model) canAccept(it api.Item) bool {
 	if m.screen() == screenPlan {
 		return m.can(it, api.ActApprove)
 	}
 	return m.can(it, api.ActDone) || m.can(it, api.ActMerge)
 }
 
-func (m *Model) reviewKey(it Item, k, double string) tea.Cmd {
+func (m *Model) reviewKey(it api.Item, k, double string) tea.Cmd {
 	const back = api.ActRework
 	switch k {
 	case "J", "K":
@@ -443,7 +506,7 @@ func (m *Model) save(f *field, text string) tea.Cmd {
 	f.saving, m.notice = true, ""
 	version, ctx := f.version, m.ctx
 	return m.background(func() tea.Msg {
-		ctx, cancel := context.WithTimeout(ctx, saveWithin)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), saveWithin)
 		defer cancel()
 		result, err := f.save(ctx, version, text)
 		return savedMsg{field: f, saved: result, err: err}

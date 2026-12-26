@@ -1,0 +1,30 @@
+  flow                                          blocked 3   working 1   idle 1   done 1
+
+  Reset a forgotten password by email
+  aml-service  feat/reset
+
+  Goal
+  Users reset a forgotten password with a link sent by email. The link works once and
+  stops working after an hour, so an old message never opens the account.
+
+   / log▏                                                                        1 task
+
+    ⠋ Audit log for logins                     ━━━ ━━━ ━━━ ━━━  tests 3m
+
+
+
+
+
+
+     unknown addresses.
+     │ Do not say which addresses exist.                                            sent
+  aml-panel
+  3. Link to the form from the login page.                              ▸ Login.tsx:15 !
+
+  Behavior
+  No requirement changes
+
+
+   enter  open    tab  all    esc  close
+
+  ~/tasks/reset/aml-service                                                          1/1

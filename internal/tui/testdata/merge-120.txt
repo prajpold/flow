@@ -1,3 +1,5 @@
+  flow                                                                        blocked 3   working 1   idle 1   done 1
+
   Déjà vu crème brûlée 日本語 in message titles                                                                  +6 −2
   aml-service aml-panel  feat/mail
   ✓ tests  ✗ review
@@ -20,11 +22,9 @@
 
 
 
-
-
   merge and send to GitHub: aml-service → master, aml-panel → main? y/n
   aml-service master moved since the task started   1 critical file
 
    y  yes    n  no
 
-  flow shell --task mail                                   1/3  3:4  sandbox ●  waiting 3  running 1  queued 1  done 1
+  ~/tasks/mail/aml-service                                                                                    1/3  3:4

@@ -26,7 +26,6 @@ const (
 	maxBody     = 8 << 20
 	loginLock   = "login"
 	limitsEvery = 5 * time.Minute
-	limitsLast  = 15 * time.Minute
 	limitsWait  = 30 * time.Second
 )
 
@@ -236,7 +235,7 @@ func (s *Server) refresh() {
 		view.Errors = []string{err.Error()}
 	}
 	s.external = s.foreign(view)
-	view.Work, view.Limits = s.work(), current(s.limits, time.Now())
+	view.Work, view.Limits = s.work(), s.limits.Current(time.Now())
 	if len(view.Work) > 0 || s.windows > 0 || s.requests > 0 {
 		s.busyAt = time.Now()
 	}
@@ -269,22 +268,6 @@ func (s *Server) readLimits() {
 		s.mu.Unlock()
 		s.kick()
 	}()
-}
-
-func current(l *api.Limits, now time.Time) *api.Limits {
-	if l == nil {
-		return nil
-	}
-	out := *l
-	for _, w := range []**api.Limit{&out.FiveHours, &out.SevenDays} {
-		if v := *w; v != nil && (now.Sub(v.ReadAt) > limitsLast || !v.ResetsAt.IsZero() && !now.Before(v.ResetsAt)) {
-			*w = nil
-		}
-	}
-	if out.FiveHours == nil && out.SevenDays == nil {
-		return nil
-	}
-	return &out
 }
 
 func (s *Server) foreign(view api.View) (out []api.Work) {
