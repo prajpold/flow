@@ -172,7 +172,7 @@ Closing the window does not stop the work. When the connection to the daemon bre
 | `claude_extra_args` | extra arguments for Claude Code |
 | `timeouts` | time limits: `setup`, `plan`, `implement`, `tests`, `review`, `fix` |
 
-Exit codes: 0 success, 1 error or stopped work, 2 wrong usage, 3 another flow process is already working on the task, 130 the view was interrupted with `Ctrl+C`, while the task goes on.
+Exit codes: 0 success, 1 error or stopped work, 2 wrong usage, 3 another flow process is already working on the task, 130 the task was stopped or interrupted, or `Ctrl+C` ended only the view.
 
 The plan, review, summaries and commit messages are always written in English, whatever the language of the task description.
 
