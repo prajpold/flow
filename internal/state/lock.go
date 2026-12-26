@@ -22,14 +22,12 @@ type LockedError struct{ PID int }
 
 func (e *LockedError) Error() string {
 	if e.PID == 0 {
-		return "another flow process is already working on this task or in its directory"
+		return "another flow process is already working on this task"
 	}
-	return fmt.Sprintf("another flow process is already working on this task or in its directory (PID %d)", e.PID)
+	return fmt.Sprintf("another flow process is already working on this task (PID %d)", e.PID)
 }
 
 type Lock struct{ f *os.File }
-
-func WorktreeLock(path string) string { return "worktree-" + WorkspaceID(path) }
 
 func (s Store) Lock(name string) (*Lock, error) {
 	dir := filepath.Join(s.Root, "locks")
@@ -61,6 +59,10 @@ func (s Store) Lock(name string) (*Lock, error) {
 }
 
 func WaitLock(ctx context.Context, path string) (*Lock, error) {
+	return waitLock(ctx, path, syscall.LOCK_EX)
+}
+
+func waitLock(ctx context.Context, path string, how int) (*Lock, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
@@ -69,7 +71,7 @@ func WaitLock(ctx context.Context, path string) (*Lock, error) {
 		return nil, err
 	}
 	for {
-		err := flock(f, syscall.LOCK_EX|syscall.LOCK_NB)
+		err := flock(f, how|syscall.LOCK_NB)
 		if err == nil {
 			return &Lock{f: f}, nil
 		}
@@ -87,7 +89,7 @@ func WaitLock(ctx context.Context, path string) (*Lock, error) {
 }
 
 func (s Store) LockRepo(ctx context.Context, repoID string) (*Lock, error) {
-	return WaitLock(ctx, filepath.Join(s.RepoDir(repoID), "repo.lock"))
+	return WaitLock(ctx, filepath.Join(s.Root, "locks", "repo-"+repoID+".lock"))
 }
 
 func (l *Lock) Release() {

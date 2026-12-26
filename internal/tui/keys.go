@@ -57,7 +57,6 @@ func (m *Model) typed(msg tea.Msg) tea.Cmd {
 		m.field.area, cmd = m.field.area.Update(msg)
 	case m.making && !m.onRepos:
 		m.draft, cmd = m.draft.Update(msg)
-		m.plan()
 	}
 	return cmd
 }
@@ -179,8 +178,7 @@ func (m *Model) listKey(k, double string) tea.Cmd {
 		if len(m.picked) == 0 {
 			m.defaultRepos()
 		}
-		m.plan()
-		return m.draft.Focus()
+		return tea.Batch(m.draft.Focus(), m.loadRepos())
 	case "l", "enter", "right":
 		it, ok := m.item(m.sel)
 		if !ok {
@@ -196,13 +194,17 @@ func (m *Model) listKey(k, double string) tea.Cmd {
 func (m *Model) newKey(k string, msg tea.KeyPressMsg) tea.Cmd {
 	switch k {
 	case "esc":
+		if m.filter != "" {
+			m.filter = ""
+			return nil
+		}
 		m.making = false
 		m.draft.Blur()
 		return nil
 	case "enter":
 		return m.create()
 	case "tab", "shift+tab":
-		m.onRepos = !m.onRepos
+		m.onRepos, m.filter = !m.onRepos, ""
 		if m.onRepos {
 			m.draft.Blur()
 			return nil
@@ -213,23 +215,34 @@ func (m *Model) newKey(k string, msg tea.KeyPressMsg) tea.Cmd {
 		return m.typed(msg)
 	}
 	list := m.repos()
-	if len(list) == 0 {
-		return nil
-	}
 	m.pickAt = max(0, min(m.pickAt, len(list)-1))
 	switch k {
-	case "h", "left":
+	case "left", "up":
 		m.pickAt = max(0, m.pickAt-1)
-	case "l", "right":
-		m.pickAt = min(len(list)-1, m.pickAt+1)
+	case "right", "down":
+		m.pickAt = max(0, min(len(list)-1, m.pickAt+1))
+	case "backspace":
+		if r := []rune(m.filter); len(r) > 0 {
+			m.filter = string(r[:len(r)-1])
+		}
 	case "space":
-		id := list[m.pickAt].ID
-		if i := slices.Index(m.picked, id); i >= 0 {
+		if len(list) == 0 {
+			return nil
+		}
+		r := list[m.pickAt]
+		if r.Refusal != "" {
+			m.notice = clean(r.Repository.FullName() + ": " + r.Refusal)
+			return nil
+		}
+		if i := slices.Index(m.picked, r.ID); i >= 0 {
 			m.picked = slices.Delete(slices.Clone(m.picked), i, i+1)
 		} else {
-			m.picked = append(slices.Clone(m.picked), id)
+			m.picked = append(slices.Clone(m.picked), r.ID)
 		}
-		m.plan()
+	default:
+		if text := clean(msg.Text); text != "" {
+			m.filter, m.pickAt = m.filter+text, 0
+		}
 	}
 	return nil
 }
@@ -269,6 +282,9 @@ func (m *Model) taskKey(k, double string) tea.Cmd {
 				})
 			}
 		case "l", "enter", "right":
+			if it.State.Phase == state.Idle {
+				return nil
+			}
 			m.peek = true
 			return m.load(false)
 		}

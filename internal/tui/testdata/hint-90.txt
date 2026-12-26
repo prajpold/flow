@@ -27,4 +27,4 @@
 
    enter  send    esc  cancel
 
-  ~/worktrees/export/aml-service     container ●  waiting 3  running 1  queued 1  done 1
+  flow shell --task export             sandbox ●  waiting 3  running 1  queued 1  done 1

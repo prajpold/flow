@@ -27,4 +27,4 @@
 
    L  log    x  interrupt    h  back
 
-  ~/worktrees/limits/aml-service             ! 3  ~ 1  ✓ 1
+  limits                                     ! 3  ~ 1  ✓ 1

@@ -4,222 +4,199 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"path/filepath"
-	"slices"
 	"strings"
 	"unicode"
 
 	"github.com/prajpold/flow/internal/config"
 	"github.com/prajpold/flow/internal/engine"
+	"github.com/prajpold/flow/internal/github"
 	"github.com/prajpold/flow/internal/gitx"
 	"github.com/prajpold/flow/internal/repos"
 	"github.com/prajpold/flow/internal/state"
-	"github.com/prajpold/flow/internal/trust"
+)
+
+const (
+	lowDisk = 10 << 30
+	noDisk  = 3 << 30
 )
 
 type NewTask struct {
-	Dirs        []string
+	Repos       []string
 	Branch      string
 	Description string
+	Progress    func(text string)
 }
 
 type Created struct {
 	*engine.Engine
 	Warnings []string
 
-	sources  []source
-	path     string
-	existing bool
+	sources []source
 }
 
 type source struct {
-	repo   gitx.Repo
-	state  state.Repo
-	cfg    config.Repo
-	commit string
-	files  trust.Snapshot
-	path   string
-	added  bool
-}
-
-func (h Host) PlannedDir(r repos.Repo, description string) (string, error) {
-	user, err := h.Config()
-	if err != nil {
-		return "", err
-	}
-	root := user.WorktreeRoot
-	if rest, ok := strings.CutPrefix(root, "~/"); ok {
-		root = filepath.Join(h.Home, rest)
-	}
-	if strings.TrimSpace(description) == "" {
-		return root, nil
-	}
-	return filepath.Join(root, state.Slug(r.ID, branchName(description)), r.Name), nil
-}
-
-func usage(format string, args ...any) error {
-	return &engine.UsageError{Message: fmt.Sprintf(format, args...)}
+	git   gitx.Repo
+	state state.Repo
+	cfg   config.Repo
+	added bool
 }
 
 func (h Host) NewTask(ctx context.Context, n NewTask) (*Created, error) {
 	if strings.TrimSpace(n.Description) == "" {
 		return nil, usage("give a task description: flow plan \"<description>\"")
 	}
-	user, err := h.Config()
+	if n.Progress == nil {
+		n.Progress = func(string) {}
+	}
+	if _, _, err := gitx.Identity(ctx); err != nil {
+		return nil, usage("%v", err)
+	}
+	c := &Created{}
+	free, err := h.free()
 	if err != nil {
 		return nil, err
 	}
-	root := user.WorktreeRoot
-	if rest, ok := strings.CutPrefix(root, "~/"); ok {
-		root = filepath.Join(h.Home, rest)
+	if free < noDisk {
+		return nil, fmt.Errorf("only %d GB of disk space is free, flow needs at least %d GB", free>>30, uint64(noDisk)>>30)
 	}
-	if root, err = realPath(root); err != nil {
+	if free < lowDisk {
+		c.Warnings = append(c.Warnings, fmt.Sprintf("only %d GB of disk space is free", free>>30))
+	}
+	entries, err := h.choose(ctx, n.Repos)
+	if err != nil {
 		return nil, err
 	}
-	c := &Created{}
-	if len(n.Dirs) == 0 {
-		n.Dirs = []string{""}
+	n.Progress("Checking the isolation of the sandbox")
+	if err := h.Sbx.Check(ctx); err != nil {
+		return nil, fmt.Errorf("%w; for details run: flow doctor", err)
 	}
-	for _, dir := range n.Dirs {
-		s, warnings, err := h.source(ctx, dir, len(c.sources) == 0)
+	for i, e := range entries {
+		if e.Access == repos.GitHubOnly {
+			n.Progress("Cloning " + e.Repository.FullName())
+		} else {
+			n.Progress("Fetching " + e.Repository.FullName())
+		}
+		s, err := h.source(ctx, e)
 		if err != nil {
 			return nil, err
 		}
-		for _, other := range c.sources {
-			if other.state.ID == s.state.ID {
-				return nil, usage("repository %s is given twice", s.state.Name)
-			}
-		}
-		c.sources, c.Warnings = append(c.sources, s), append(c.Warnings, warnings...)
+		s.state.Main = i == 0
+		c.sources = append(c.sources, s)
 	}
 	uniqueNames(c.sources)
-	var files []trust.Source
-	for _, s := range c.sources {
-		files = append(files, trust.Source{Name: s.state.Name, Files: s.files})
-	}
-	_, warnings, err := trust.Features(files)
-	if err != nil {
-		return nil, usage("%v", err)
-	}
-	c.Warnings = append(c.Warnings, warnings...)
-	branch, err := h.pickBranch(ctx, c.sources, n, root)
+	branch, err := h.pickBranch(ctx, c.sources, n)
 	if err != nil {
 		return nil, err
 	}
 	slug := state.Slug(c.sources[0].state.ID, branch)
-	c.path = filepath.Join(root, slug)
 	if c.Engine, err = h.Task(slug); err != nil {
 		return nil, err
 	}
-	_, err = os.Stat(c.Store.Task(slug).Dir)
-	c.existing = err == nil
-	c.New.Branch = branch
+	c.New = state.State{Branch: branch}
 	for i := range c.sources {
-		if err := c.add(ctx, i, branch); err != nil {
-			return nil, errors.Join(err, c.Discard(ctx))
+		s := &c.sources[i]
+		if err := h.locked(ctx, s.state.ID, func() error {
+			return s.git.CreateBranch(ctx, branch, s.state.BaseCommit)
+		}); err != nil {
+			return nil, errors.Join(fmt.Errorf("%s: %w", s.state.Name, err), c.Discard(ctx))
 		}
-		c.New.Repos = append(c.New.Repos, c.sources[i].state)
+		s.added = true
+		c.New.Repos, c.NewConfigs = append(c.New.Repos, s.state), append(c.NewConfigs, s.cfg)
 	}
 	return c, nil
 }
 
-func realPath(path string) (string, error) {
-	rest := ""
-	for dir := path; ; dir = filepath.Dir(dir) {
-		real, err := filepath.EvalSymlinks(dir)
-		if err == nil {
-			return filepath.Join(real, rest), nil
-		}
-		if !errors.Is(err, os.ErrNotExist) || dir == filepath.Dir(dir) {
-			return "", err
-		}
-		rest = filepath.Join(filepath.Base(dir), rest)
+func (h Host) locked(ctx context.Context, repoID string, fn func() error) error {
+	lock, err := h.Store().LockRepo(ctx, repoID)
+	if err != nil {
+		return err
 	}
+	defer lock.Release()
+	return fn()
 }
 
-func (h Host) source(ctx context.Context, dir string, main bool) (s source, warnings []string, err error) {
-	repo, err := find(ctx, dir)
-	if err != nil {
-		return s, nil, err
-	}
-	s.repo, s.state = repo, describe(repo)
-	s.state.Main, s.state.Created = main, true
-	named := func(err error) error {
-		var u *engine.UsageError
-		if errors.As(err, &u) {
-			return usage("%s: %s", s.state.Name, u.Message)
+func (h Host) choose(ctx context.Context, names []string) (out []repos.Entry, err error) {
+	if len(names) == 0 {
+		known, err := h.Catalog().Load()
+		if err != nil {
+			return nil, err
 		}
-		return fmt.Errorf("%s: %w", s.state.Name, err)
-	}
-	base, err := repo.DefaultBranch(ctx)
-	if err != nil {
-		return s, nil, named(err)
-	}
-	if base == "" {
-		data, _ := os.ReadFile(filepath.Join(repo.Root, ".flow", "config.json"))
-		cfg, _ := config.ParseRepo(data)
-		if base = cfg.BaseBranch; base == "" {
-			return s, nil, named(usage("the main branch is unknown, add base_branch to .flow/config.json"))
+		var labels []string
+		for _, e := range known.Entries() {
+			if e.Access != repos.GitHubOnly {
+				out, labels = append(out, e), append(labels, "  "+e.Repository.FullName())
+			}
+		}
+		switch len(out) {
+		case 0:
+			return nil, usage("choose a repository: flow plan \"<description>\" --repo <owner/name>, for a list run: flow repo list")
+		case 1:
+		default:
+			return nil, usage("there are several repositories, choose with --repo:\n%s", strings.Join(labels, "\n"))
 		}
 	}
-	if err := h.readBase(ctx, &s, base); err != nil {
-		return s, nil, named(err)
+	for _, name := range names {
+		e, err := h.Repo(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		for _, other := range out {
+			if other.ID == e.ID {
+				return nil, usage("repository %s is given twice", e.Repository.FullName())
+			}
+		}
+		out = append(out, e)
 	}
-	if s.cfg.BaseBranch != "" && s.cfg.BaseBranch != base {
-		base = s.cfg.BaseBranch
-		if err := h.readBase(ctx, &s, base); err != nil {
-			return s, nil, named(err)
+	for _, e := range out {
+		if e.Refusal != "" {
+			return nil, usage("%s: %s", e.Repository.FullName(), e.Refusal)
 		}
 	}
-	behind, err := repo.BehindOrigin(ctx, base)
-	if err != nil {
-		return s, nil, named(err)
-	}
-	if behind {
-		warnings = append(warnings, fmt.Sprintf("%s: local %s is behind origin according to the last git fetch, the task starts from the local one", s.state.Name, base))
-	}
-	return s, warnings, nil
+	return out, nil
 }
 
-func (h Host) readBase(ctx context.Context, s *source, base string) (err error) {
-	if s.commit, err = s.repo.Resolve(ctx, base); err != nil {
-		return usage("%v", err)
-	}
-	tree, err := s.repo.Tree(ctx, s.commit)
-	if err != nil {
-		return err
-	}
-	for _, mode := range tree {
-		if mode == gitx.ModeGitlink {
-			return usage("repositories with submodules are not supported")
+func (h Host) Repo(ctx context.Context, name string) (repos.Entry, error) {
+	c := h.Catalog()
+	e, err := c.Find(ctx, name)
+	if errors.Is(err, repos.ErrUnknown) && !strings.Contains(name, "/") {
+		known, loadErr := c.Load()
+		if loadErr != nil {
+			return e, loadErr
+		}
+		if known.Stale(c.Now()) {
+			if _, err := c.Refresh(ctx); err != nil {
+				return e, err
+			}
+			e, err = c.Find(ctx, name)
 		}
 	}
-	files, err := trust.Commit(ctx, s.repo, s.commit)
-	if errors.Is(err, trust.ErrEmpty) {
-		return usage("branch %s has no flow configuration; add .flow/config.json, commit it to %s, then run flow trust in a directory with %s checked out", base, base, base)
+	var several *repos.AmbiguousError
+	if errors.Is(err, repos.ErrUnknown) || errors.As(err, &several) {
+		return e, usage("%v", err)
 	}
+	return e, err
+}
+
+func (h Host) source(ctx context.Context, e repos.Entry) (s source, err error) {
+	git, defaultBranch, err := h.Catalog().Ensure(ctx, e)
 	if err != nil {
-		return usage("branch %s: %v", base, err)
+		return s, err
 	}
-	s.files = files
-	store := h.Trust(s.state)
-	hash, err := store.Verify(files)
-	if errors.Is(err, engine.ErrUntrusted) {
-		return usage("the configuration on branch %s is not approved; commit it to %s, then run flow trust in a directory with %s checked out", base, base, base)
-	}
+	base, err := repos.ReadBase(ctx, git, defaultBranch)
 	if err != nil {
-		return err
+		if ctx.Err() != nil {
+			return s, ctx.Err()
+		}
+		return s, usage("%s: %v", e.Repository.FullName(), err)
 	}
-	data, err := store.RepoConfig(ctx, hash)
-	if err != nil {
-		return err
+	s.git, s.cfg = git, base.Config
+	s.cfg.BaseBranch = base.Branch
+	s.state = state.Repo{
+		ID: e.ID, Name: e.Repository.Name, URL: e.Repository.CloneURL,
+		BaseBranch: base.Branch, BaseCommit: base.Commit, ImportedCommit: base.Commit,
 	}
-	if s.cfg, err = config.ParseRepo(data); err != nil {
-		return usage("branch %s: %v", base, err)
-	}
-	return nil
+	return s, nil
 }
 
 func uniqueNames(list []source) {
@@ -230,6 +207,7 @@ func uniqueNames(list []source) {
 			r.Name += "-" + r.ID[len(r.ID)-6:]
 		}
 		seen[strings.ToLower(r.Name)] = true
+		r.Dir = r.Name
 	}
 }
 
@@ -258,7 +236,7 @@ func branchName(description string) string {
 	return name[:min(len(name), maxBranch)]
 }
 
-func (h Host) pickBranch(ctx context.Context, list []source, n NewTask, root string) (string, error) {
+func (h Host) pickBranch(ctx context.Context, list []source, n NewTask) (string, error) {
 	name := n.Branch
 	if name == "" {
 		name = branchName(n.Description)
@@ -273,7 +251,7 @@ func (h Host) pickBranch(ctx context.Context, list []source, n NewTask, root str
 		if i > 1 {
 			branch = fmt.Sprintf("%s-%d", name, i)
 		}
-		taken, err := h.taken(ctx, list, branch, root)
+		taken, err := h.taken(ctx, list, branch)
 		if err != nil {
 			return "", err
 		}
@@ -283,100 +261,23 @@ func (h Host) pickBranch(ctx context.Context, list []source, n NewTask, root str
 	}
 }
 
-func (h Host) taken(ctx context.Context, list []source, branch, root string) (bool, error) {
+func (h Host) taken(ctx context.Context, list []source, branch string) (bool, error) {
 	for _, s := range list {
-		if taken, err := s.repo.BranchTaken(ctx, branch); err != nil || taken {
+		if taken, err := s.git.BranchTaken(ctx, branch); err != nil || taken {
 			return taken, err
 		}
 	}
-	slug := state.Slug(list[0].state.ID, branch)
-	if _, err := os.Lstat(filepath.Join(root, slug)); !errors.Is(err, os.ErrNotExist) {
-		return err == nil, err
+	_, err := os.Lstat(h.Store().Task(state.Slug(list[0].state.ID, branch)).Dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
 	}
-	st, err := h.Store().Task(slug).Load()
-	return len(st.Repos) > 0, err
-}
-
-func (c *Created) add(ctx context.Context, i int, branch string) error {
-	s := &c.sources[i]
-	lock, err := c.Store.LockRepo(ctx, s.state.ID)
-	if err != nil {
-		return err
-	}
-	defer lock.Release()
-	s.path = filepath.Join(c.path, s.state.Name)
-	worktree, err := s.repo.AddWorktree(ctx, s.path, branch, s.commit)
-	if err != nil {
-		return fmt.Errorf("%s: %w", s.state.Name, err)
-	}
-	s.added = true
-	s.state.Worktree, s.state.GitDir = worktree.Root, worktree.GitDir
-	for _, name := range s.cfg.CopyFiles {
-		warning, err := copyFile(ctx, worktree, s.repo.MainDir(), filepath.Clean(name))
-		if err != nil {
-			return usage("%s: copy_files: %v", s.state.Name, err)
-		}
-		if warning != "" {
-			c.Warnings = append(c.Warnings, s.state.Name+": copy_files: "+warning)
-		}
-	}
-	return nil
-}
-
-func copyFile(ctx context.Context, worktree gitx.Repo, from, name string) (warning string, err error) {
-	ignored, err := worktree.Ignored(ctx, name)
-	if err != nil {
-		return "", err
-	}
-	if !ignored {
-		return "", fmt.Errorf("%s is not ignored by Git", name)
-	}
-	src, err := os.OpenRoot(from)
-	if err != nil {
-		return "", err
-	}
-	defer src.Close()
-	var info os.FileInfo
-	parts := strings.Split(name, "/")
-	for i := range parts {
-		path := strings.Join(parts[:i+1], "/")
-		if info, err = src.Lstat(path); errors.Is(err, os.ErrNotExist) {
-			return name + " does not exist in " + from + ", skipped", nil
-		} else if err != nil {
-			return "", err
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return "", fmt.Errorf("%s is a symbolic link", path)
-		}
-	}
-	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("%s is not a regular file", name)
-	}
-	in, err := src.Open(name)
-	if err != nil {
-		return "", err
-	}
-	defer in.Close()
-	dst, err := os.OpenRoot(worktree.Root)
-	if err != nil {
-		return "", err
-	}
-	defer dst.Close()
-	if err := dst.MkdirAll(filepath.Dir(name), 0o755); err != nil {
-		return "", err
-	}
-	out, err := dst.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm())
-	if err != nil {
-		return "", err
-	}
-	_, err = io.Copy(out, in)
-	return "", errors.Join(err, out.Close())
+	return err == nil, err
 }
 
 func (c *Created) Discard(ctx context.Context) error {
 	ctx = context.WithoutCancel(ctx)
 	st, err := c.Store.Task(c.Slug).Load()
-	if err != nil || st.Phase != state.Idle || !slices.ContainsFunc(c.sources, func(s source) bool { return s.added }) {
+	if err != nil || st.PortBase != 0 {
 		return err
 	}
 	var errs []error
@@ -387,14 +288,56 @@ func (c *Created) Discard(ctx context.Context) error {
 		}
 		lock, err := c.Store.LockRepo(ctx, s.state.ID)
 		if err == nil {
-			err = s.repo.DropWorktree(ctx, s.path, c.New.Branch, s.commit)
+			err = s.git.DeleteBranch(ctx, c.New.Branch, s.state.BaseCommit)
 			lock.Release()
 		}
+		s.added = err != nil
 		errs = append(errs, err)
-	}
-	_ = os.Remove(c.path)
-	if !c.existing {
-		errs = append(errs, os.RemoveAll(c.Store.Task(c.Slug).Dir))
 	}
 	return errors.Join(errs...)
 }
+
+func (h Host) AddRepo(ctx context.Context, name string) (e repos.Entry, err error) {
+	if e, err = h.Repo(ctx, name); err != nil {
+		return e, err
+	}
+	if e.Refusal != "" {
+		return e, usage("%s: %s", e.Repository.FullName(), e.Refusal)
+	}
+	_, _, err = h.Catalog().Ensure(ctx, e)
+	return e, err
+}
+
+func (h Host) RemovableRepo(ctx context.Context, name string) (e repos.Entry, err error) {
+	if e, err = h.Repo(ctx, name); err != nil {
+		return e, err
+	}
+	if e.Access == repos.GitHubOnly {
+		return e, usage("flow has no local copy of %s", e.Repository.FullName())
+	}
+	states, err := h.Store().States()
+	if err != nil {
+		return e, err
+	}
+	for _, st := range states {
+		for _, r := range st.Repos {
+			if r.ID == e.ID && (st.Unfinished() || st.PortBase != 0) {
+				return e, usage("task %s uses %s, finish it with flow merge or flow reset, then run flow clean --task %s", st.Slug, e.Repository.FullName(), st.Slug)
+			}
+		}
+	}
+	return e, nil
+}
+
+func (h Host) RemoveRepo(ctx context.Context, name string) error {
+	e, err := h.RemovableRepo(ctx, name)
+	if err != nil {
+		return err
+	}
+	if err := h.Catalog().Remove(ctx, e); err != nil {
+		return err
+	}
+	return errors.Join(os.RemoveAll(h.filesDir(e.ID)), h.forget(ctx, e.ID))
+}
+
+var _ repos.GitHub = github.Client{}

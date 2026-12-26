@@ -17,7 +17,8 @@ func TestParseUser(t *testing.T) {
 	for _, bad := range []string{
 		`{"auth_mode": "api_key"}`, `{"claude_extra_args": ["--bare"]}`, `{"claude_extra_args": ["--settings=x"]}`,
 		`{"timeouts": {"tests": "0s"}}`, `{"timeouts": {"tests": 5}}`, `{"unknown": 1}`, `{"editor_cmd": []}`, `{} {}`,
-		`{"worktree_root": "trees"}`, `{"worktree_root": ""}`, `{"max_parallel_tasks": 0}`,
+		`{"worktree_root": "~/x"}`, `{"max_parallel_tasks": 0}`, `{"sandbox": {"memory": "4"}}`, `{"sandbox": {"cpus": 0}}`,
+		`{"timeouts": {"up": "5m"}}`, `{"allow_unsafe_container": true}`, `{"claude_extra_args": ["--add-dir=/"]}`,
 	} {
 		if _, err := ParseUser([]byte(bad)); err == nil {
 			t.Errorf("accepted %s", bad)
@@ -35,9 +36,13 @@ func TestParseRepo(t *testing.T) {
 		`{"test_cmd": "x", "editor_cmd": ["sh"]}`, `{"test_cmd": "x", "critical_path_patterns": ["a/["]}`,
 		`{"test_cmd": "x", "copy_files": ["../x"]}`, `{"test_cmd": "x", "copy_files": ["/x"]}`, `{"test_cmd": "x", "copy_files": [""]}`,
 		`{"test_cmd": "x", "copy_files": ["a/../.git/config"]}`,
-		`{"test_cmd": "x", "container_features": {"./own": {}}}`, `{"test_cmd": "x", "container_features": {"https://x.test/a.tgz": {}}}`,
-		`{"test_cmd": "x", "container_features": {"node": "20"}}`, `{"test_cmd": "x", "container_features": {"owner/repo/node": {}}}`,
-		`{"test_cmd": "x", "container_features": {"../../ghcr.io/a/b": {}}}`,
+		`{"test_cmd": "x", "copy_files": [".GIT/config"]}`, `{"test_cmd": "x", "container_features": {}}`,
+		`{"test_cmd": "x", "tools": {"node": ""}}`, `{"test_cmd": "x", "tools": {"node": 22}}`, `{"test_cmd": "x", "tools": {"--x": "1"}}`,
+		`{"test_cmd": "x", "allow_hosts": ["*"]}`, `{"test_cmd": "x", "allow_hosts": ["*.example.com:443"]}`,
+		`{"test_cmd": "x", "allow_hosts": ["10.0.0.1:443"]}`, `{"test_cmd": "x", "allow_hosts": ["[::1]:443"]}`,
+		`{"test_cmd": "x", "allow_hosts": ["localhost:80"]}`, `{"test_cmd": "x", "allow_hosts": ["a.localhost:80"]}`,
+		`{"test_cmd": "x", "allow_hosts": ["host.docker.internal:80"]}`, `{"test_cmd": "x", "allow_hosts": ["example.com"]}`,
+		`{"test_cmd": "x", "allow_hosts": ["example.com:99999"]}`, `{"test_cmd": "x", "allow_hosts": ["a.com:1,b.com:2"]}`,
 	} {
 		if _, err := ParseRepo([]byte(bad)); err == nil {
 			t.Errorf("accepted %s", bad)
@@ -45,10 +50,18 @@ func TestParseRepo(t *testing.T) {
 	}
 }
 
+func TestRepoKeys(t *testing.T) {
+	r, err := ParseRepo([]byte(`{"test_cmd": "npm test", "setup_cmd": "npm ci", "tools": {"node": "22"},
+		"allow_hosts": ["repo.example.com:443"], "copy_files": ["config/.env"]}`))
+	if err != nil || r.SetupCmd != "npm ci" || r.Tools["node"] != "22" || r.AllowHosts[0] != "repo.example.com:443" {
+		t.Fatalf("%+v %v", r, err)
+	}
+}
+
 func TestCriticalFiles(t *testing.T) {
 	r, _ := ParseRepo([]byte(`{"test_cmd": "x"}`))
-	got := r.CriticalFiles([]string{"auth/a.go", "src/auth/b/c.go", "src/author.go", "CLAUDE.md", ".flow/config.json", "main.go"})
-	if want := []string{"auth/a.go", "src/auth/b/c.go", "CLAUDE.md", ".flow/config.json"}; !slices.Equal(got, want) {
+	got := r.CriticalFiles([]string{"auth/a.go", "src/auth/b/c.go", "src/author.go", "CLAUDE.md", ".flow/config.json", "mise.toml", "main.go"})
+	if want := []string{"auth/a.go", "src/auth/b/c.go", "CLAUDE.md", ".flow/config.json", "mise.toml"}; !slices.Equal(got, want) {
 		t.Fatal(got)
 	}
 }

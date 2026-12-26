@@ -52,10 +52,10 @@ func (a *app) writeJSON(v any) error {
 }
 
 func (a *app) statusAll(asJSON bool) error {
-	if len(a.dirs) > 0 || a.task != "" {
-		return &engine.UsageError{Message: "--all excludes --repo and --task"}
+	if a.task != "" {
+		return &engine.UsageError{Message: "--all excludes --task"}
 	}
-	all, err := a.Repos.Collect(time.Now())
+	all, err := repos.Tasks(a.Host.Store(), time.Now())
 	if err != nil {
 		return err
 	}
@@ -69,61 +69,24 @@ func (a *app) statusAll(asJSON bool) error {
 func describeAll(all repos.Overview) string {
 	var b strings.Builder
 	line := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
-	if len(all.Repos) == 0 {
-		line("flow does not know any repository yet. Add one with: flow trust")
+	if len(all.Tasks) == 0 {
+		line("There are no tasks. Start one with: flow plan \"<description>\" --repo <name>")
 	}
 	if !all.LimitUntil.IsZero() {
 		line("The subscription limit is used up, shared by all tasks. Try again after: %s\n", localTime(all.LimitUntil))
 	}
-	for i, r := range all.Repos {
+	for i, t := range all.Tasks {
 		if i > 0 {
 			line("")
 		}
-		line("%s (%s)", r.Label, r.Path)
-		if !r.Available {
-			line("  Unavailable: the repository directory is gone. The task state is kept.")
-		}
-		if len(r.Tasks) == 0 {
-			line("  No tasks.")
-		}
-		for _, t := range r.Tasks {
-			line("  %s %s", t.State.Label(), t.State.Branch)
-			line("    Task: %s", t.State.Slug)
-			if folder := t.State.Main().Worktree; folder != r.Path {
-				line("    Directory: %s", folder)
-			}
-			if len(t.State.Repos) > 1 {
-				line("    Repositories: %s", repoNames(t.State))
-			}
-			switch {
-			case !r.Available:
-			case t.WorkspaceMissing:
-				line("    The task directory is gone.")
-			case t.Running && t.State.Run.Queued:
-				line("    Waiting for a free place, other tasks are working.")
-			case t.Running:
-				line("    Work in progress.")
-			case t.State.Phase.Working():
-				line("    The previous flow process was killed. Next: flow resume")
-			default:
-				if n := next(t.State); n != "" {
-					line("    Next: %s", n)
-				}
-			}
-		}
+		line("%s %s", t.State.Label(), t.State.Slug)
+		line("  Repositories: %s", t.Names())
+		line("  %s", progress(t.State, t.Running))
 	}
 	for _, err := range all.Errors {
 		line("\nError: %s", err)
 	}
 	return b.String()
-}
-
-func repoNames(st state.State) string {
-	var out []string
-	for _, r := range st.Repos {
-		out = append(out, r.Name)
-	}
-	return strings.Join(out, ", ")
 }
 
 func localTime(t time.Time) string { return t.Local().Format("2006-01-02 15:04") }
@@ -152,11 +115,6 @@ func (a *app) showState(ctx context.Context, e *engine.Engine) error {
 func describe(st state.State, running bool) string {
 	var b strings.Builder
 	line := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
-	if st.Branch == "" {
-		line("%s", st.Label())
-		line("HEAD does not point to a branch, switch to the task branch.")
-		return b.String()
-	}
 	line("%s %s", st.Label(), st.Branch)
 	if st.Phase == state.AutoReview && st.Step != "" {
 		line("Step: %s, round %d", st.Step, st.Round)
@@ -167,51 +125,51 @@ func describe(st state.State, running bool) string {
 			line("Try again after: %s", localTime(t))
 		}
 	}
+	line("Task: %s", st.Slug)
 	for _, r := range st.Repos {
 		switch {
-		case len(st.Repos) == 1 && r.MergeCommit != "":
-			line("Merged: %s", short(r.MergeCommit))
-		case len(st.Repos) == 1:
 		case r.MergeCommit != "":
-			line("%s: %s, merged %s", r.Name, r.Worktree, short(r.MergeCommit))
+			line("%s: merged into %s, %s", r.Name, r.BaseBranch, short(r.MergeCommit))
+		case r.PushedCommit != "":
+			line("%s: branch sent to GitHub, %s", r.Name, short(r.PushedCommit))
 		default:
-			line("%s: %s", r.Name, r.Worktree)
+			line("%s: starts from %s", r.Name, r.BaseBranch)
 		}
 	}
+	line("%s", progress(st, running))
+	return b.String()
+}
+
+func progress(st state.State, running bool) string {
 	switch {
 	case running && st.Run.Queued:
-		line("Waiting for a free place, other tasks are working. Interrupt it with: flow cancel")
+		return "Waiting for a free place, other tasks are working. Interrupt it with: flow cancel"
+	case running && st.Phase == state.Idle:
+		return "Preparing the sandbox. Interrupt it with: flow cancel"
 	case running:
-		line("Work in progress. Interrupt it with: flow cancel")
+		return "Work in progress. Interrupt it with: flow cancel"
 	case st.Phase.Working():
-		line("The previous flow process was killed. Next: flow resume")
-	default:
-		if n := next(st); n != "" {
-			line("Next: %s", n)
-		}
+		return "The previous flow process was killed. Next: flow resume"
 	}
-	return b.String()
+	return "Next: " + next(st)
 }
 
 func next(st state.State) string {
 	allowed := st.Allowed()
 	if len(allowed) == 0 {
-		return ""
+		return `flow plan "<description>"`
 	}
 	a := allowed[0]
 	if slices.Contains(allowed, state.ActResume) {
 		a = state.ActResume
 	}
 	cmd := "flow " + string(a)
-	if a == state.ActPlan {
-		cmd += ` "<description>"`
-	}
 	if st.Blocked != nil && a == state.ActResume {
 		switch st.Blocked.Reason {
 		case state.AuthError:
 			return "flow login, then " + cmd
-		case state.TrustChanged:
-			return "flow trust, then " + cmd
+		case state.EnvError:
+			return "flow doctor, then " + cmd
 		}
 	}
 	return cmd

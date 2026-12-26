@@ -12,9 +12,8 @@ import (
 	"syscall"
 	"time"
 
-	"golang.org/x/term"
-
 	"github.com/prajpold/flow/internal/engine"
+	"github.com/prajpold/flow/internal/termtext"
 )
 
 func (a *app) needTerminal(name string) error {
@@ -63,26 +62,36 @@ func readLine(r io.Reader) (string, error) {
 	return line, err
 }
 
-func readToken(ctx context.Context) (string, error) {
-	fd := int(os.Stdin.Fd())
-	if !term.IsTerminal(fd) {
-		return await(ctx, func() (string, error) { return readLine(os.Stdin) })
+func (a *app) files(name string) (in, out, errOut *os.File, err error) {
+	if err := a.needTerminal(name); err != nil {
+		return nil, nil, nil, err
 	}
-	before, err := term.GetState(fd)
-	if err != nil {
-		return "", err
+	in, inOK := a.Stdin.(*os.File)
+	out, outOK := a.Stdout.(*os.File)
+	errOut, errOK := a.Stderr.(*os.File)
+	if !inOK || !outOK || !errOK {
+		return nil, nil, nil, errors.New("this command needs a real terminal")
 	}
-	defer term.Restore(fd, before)
-	return await(ctx, func() (string, error) {
-		data, err := term.ReadPassword(fd)
-		return string(data), err
-	})
+	return in, out, errOut, nil
 }
 
-func (a *app) runChild(ctx context.Context, dir string, argv []string, stdout io.Writer) error {
+func (a *app) page(ctx context.Context, text string) error {
+	if a.Interactive {
+		cmd := exec.CommandContext(ctx, "less")
+		cmd.Env = append(os.Environ(), "LESSSECURE=1", "LESS=")
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(termtext.Strip(text)), a.Stdout, a.Stderr
+		if err := a.runCmd(ctx, cmd); !errors.Is(err, exec.ErrNotFound) {
+			return err
+		}
+	}
+	_, err := io.WriteString(a.out, text)
+	return err
+}
+
+func (a *app) runChild(ctx context.Context, dir string, argv []string) error {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = dir
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = a.Stdin, stdout, a.Stderr
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = a.Stdin, a.Stdout, a.Stderr
 	return a.runCmd(ctx, cmd)
 }
 

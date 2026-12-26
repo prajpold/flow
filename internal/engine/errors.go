@@ -10,12 +10,19 @@ import (
 	"github.com/prajpold/flow/internal/state"
 )
 
-type UsageError struct{ Message string }
+type UsageError struct {
+	Message string
+	Verify  bool
+}
 
 func (e *UsageError) Error() string { return e.Message }
 
 func usage(format string, args ...any) error {
 	return &UsageError{Message: fmt.Sprintf(format, args...)}
+}
+
+func needsVerify(format string, args ...any) error {
+	return &UsageError{Message: fmt.Sprintf(format, args...), Verify: true}
 }
 
 func notAllowed(st state.State, a state.Action) error {
@@ -78,10 +85,8 @@ func asHalt(err error) *halt {
 		return &halt{reason: h.reason, message: err.Error(), retryAfter: h.retryAfter}
 	case errors.As(err, &c):
 		return &halt{reason: c.Reason, message: c.Message, retryAfter: c.RetryAfter}
-	case errors.Is(err, ErrUntrusted):
-		return &halt{reason: state.TrustChanged, message: err.Error()}
-	case errors.Is(err, ErrContainer):
-		return &halt{reason: state.ContainerError, message: err.Error()}
+	case errors.Is(err, ErrSandbox):
+		return &halt{reason: state.EnvError, message: err.Error()}
 	case errors.Is(err, context.Canceled):
 		return &halt{reason: state.Interrupted, message: "interrupted by the user"}
 	}

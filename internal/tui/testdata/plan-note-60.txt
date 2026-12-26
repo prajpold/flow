@@ -27,4 +27,4 @@
 
    enter  save    esc  cancel
 
-  ~/worktrees/reset/aml-service              ! 3  ~ 1  ✓ 1
+  flow shell --task reset                    ! 3  ~ 1  ✓ 1

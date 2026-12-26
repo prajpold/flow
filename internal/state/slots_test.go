@@ -16,7 +16,7 @@ func TestSlotHolder(t *testing.T) {
 	if root == "" {
 		t.Skip("helper process")
 	}
-	if _, err := (Store{Root: root}).Slot(t.Context(), 1, func() error { return nil }); err != nil {
+	if _, err := (Store{Root: root}).Slot(t.Context(), 1, nil, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	fmt.Println("held")
@@ -43,15 +43,15 @@ func TestSlotFreedWhenOwnerIsKilled(t *testing.T) {
 	defer cancel()
 	waited := 0
 	queue := func() error { waited++; return nil }
-	if _, err := s.Slot(ctx, 1, queue); !errors.Is(err, context.DeadlineExceeded) || waited != 1 {
+	if _, err := s.Slot(ctx, 1, nil, queue); !errors.Is(err, context.DeadlineExceeded) || waited != 1 {
 		t.Fatal(err, waited)
 	}
 	cmd.Process.Kill()
 	ctx, cancel = context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	lock, err := s.Slot(ctx, 1, queue)
+	release, err := s.Slot(ctx, 1, nil, queue)
 	if err != nil {
 		t.Fatal(err)
 	}
-	lock.Release()
+	release()
 }

@@ -27,4 +27,4 @@
 
    L  log    x  interrupt    h  back
 
-  ~/worktrees/audit/aml-service              ! 3  ~ 1  ✓ 1
+  audit                                      ! 3  ~ 1  ✓ 1
