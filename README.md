@@ -92,7 +92,7 @@ flow files set --repo name .env < .env
 | `l` or Enter, `h` or Esc | open, go back |
 | `o` | new task; Tab switches between the prompt and the repositories |
 | arrows, Space, letters | among the repositories: move, select, filter |
-| `a` | approve the plan, or accept the code and merge it on GitHub after one question |
+| `a` | approve the plan, or accept the code and merge it on GitHub after one question; code that changed after the last check has to pass tests and review again |
 | `i`, `dd` | add or change a note on a line, delete it |
 | `s` | send the plan or the code back with your notes |
 | `J` `K` | next, previous file |

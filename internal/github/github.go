@@ -82,6 +82,28 @@ func (c Client) Repository(ctx context.Context, fullName string) (Repository, er
 	return a.repository()
 }
 
+func (c Client) CanPushWorkflows(ctx context.Context) (bool, error) {
+	data, err := c.api(ctx, "--include", "user")
+	if err != nil {
+		return false, err
+	}
+	for line := range strings.Lines(string(data)) {
+		name, value, found := strings.Cut(strings.TrimSpace(line), ":")
+		if !found && name == "" {
+			break
+		}
+		if strings.EqualFold(name, "X-Oauth-Scopes") {
+			for scope := range strings.SplitSeq(value, ",") {
+				if strings.TrimSpace(scope) == "workflow" {
+					return true, nil
+				}
+			}
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 type answer struct {
 	ID    int64  `json:"id"`
 	Name  string `json:"name"`
@@ -138,7 +160,7 @@ func (c Client) api(ctx context.Context, args ...string) ([]byte, error) {
 		return nil, ctx.Err()
 	}
 	if errors.Is(err, exec.ErrNotFound) {
-		return nil, errors.New("gh is not installed")
+		return nil, errors.New("gh is not installed, install it with: brew install gh")
 	}
 	text := strings.TrimSpace(errOut.String())
 	var exit *exec.ExitError

@@ -590,6 +590,14 @@ func (m *Model) previewed(msg previewMsg) tea.Cmd {
 	if m.open != msg.slug || !ok || m.data.code == nil {
 		return nil
 	}
+	var refused *engine.UsageError
+	if errors.As(msg.err, &refused) && refused.Verify {
+		m.ask = &question{text: "run tests and review again?", warnings: []string{"the code changed after the last check"}, yes: func() tea.Cmd {
+			it, _ := m.item(msg.slug)
+			return m.start(it, state.ActVerify, "")
+		}}
+		return nil
+	}
 	if msg.err != nil {
 		m.fail(it.Name, msg.err)
 		return nil

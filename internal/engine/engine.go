@@ -518,7 +518,7 @@ func (s *session) approved(ctx context.Context, force bool) ([]state.Repo, error
 			return err
 		}
 		if tree != r.VerifiedTree && !force {
-			return usage("the code changed after the last check, run: flow verify")
+			return needsVerify("the code changed after the last check, run: flow verify")
 		}
 		if r.ApprovedCommit != r.ImportedCommit {
 			repos[i].ApprovedCommit, repos[i].MergeCommit = r.ImportedCommit, ""
@@ -563,7 +563,7 @@ func (s *session) named(i int, err error) error {
 	name := s.st.Repos[i].Name
 	var u *UsageError
 	if errors.As(err, &u) {
-		return usage("%s: %s", name, u.Message)
+		return &UsageError{Message: name + ": " + u.Message, Verify: u.Verify}
 	}
 	return fmt.Errorf("%s: %w", name, err)
 }
@@ -585,7 +585,7 @@ func (s *session) requireAllClean(ctx context.Context) error {
 	}
 	text := err.Error()
 	if s.st.Allows(state.ActVerify) {
-		return usage("%s; keep them with flow verify or remove them in flow shell", text)
+		return needsVerify("%s; keep them with flow verify or remove them in flow shell", text)
 	}
 	return usage("%s; remove them in flow shell", text)
 }

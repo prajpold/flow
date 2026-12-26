@@ -98,3 +98,21 @@ func TestErrors(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestCanPushWorkflows(t *testing.T) {
+	for headers, want := range map[string]bool{
+		`X-Oauth-Scopes: gist, repo, workflow\r\n`: true,
+		`x-oauth-scopes: gist, repo\r\n`:           false,
+		`X-Oauth-Scopes: \r\n`:                     false,
+		`Server: github.com\r\n`:                   true,
+	} {
+		c, _ := fakeGH(t, `printf 'HTTP/2.0 200 OK\r\n`+headers+`\r\n{"bio":"X-Oauth-Scopes: none"}'`)
+		if got, err := c.CanPushWorkflows(t.Context()); got != want || err != nil {
+			t.Errorf("%s: %v %v", headers, got, err)
+		}
+	}
+	c, _ := fakeGH(t, "exit 4")
+	if _, err := c.CanPushWorkflows(t.Context()); !errors.Is(err, ErrNotLoggedIn) {
+		t.Fatal(err)
+	}
+}

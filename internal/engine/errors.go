@@ -10,12 +10,19 @@ import (
 	"github.com/prajpold/flow/internal/state"
 )
 
-type UsageError struct{ Message string }
+type UsageError struct {
+	Message string
+	Verify  bool
+}
 
 func (e *UsageError) Error() string { return e.Message }
 
 func usage(format string, args ...any) error {
 	return &UsageError{Message: fmt.Sprintf(format, args...)}
+}
+
+func needsVerify(format string, args ...any) error {
+	return &UsageError{Message: fmt.Sprintf(format, args...), Verify: true}
 }
 
 func notAllowed(st state.State, a state.Action) error {

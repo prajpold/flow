@@ -151,4 +151,8 @@ func TestAcceptNeedsVerifiedCode(t *testing.T) {
 	w.agentCommits("later")
 	_, err := e.AcceptPreview(t.Context())
 	wantCode(t, err, 2)
+	var u *UsageError
+	if !errors.As(err, &u) || !u.Verify {
+		t.Fatalf("%#v", err)
+	}
 }

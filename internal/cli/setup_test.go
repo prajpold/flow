@@ -103,3 +103,38 @@ func TestDoctor(t *testing.T) {
 	h.want(1, "", "doctor")
 	h.contains(&h.stdout, "PROBLEM sbx version", "sbx policy init balanced")
 }
+
+func TestLoginGitHub(t *testing.T) {
+	h, _ := withGitHub(t)
+	bin := t.TempDir()
+	state := filepath.Join(bin, "scopes")
+	script := `#!/bin/sh
+case "$1 $2" in
+"auth login") echo "$*" >>"` + bin + `/logins"; echo "repo, workflow" >"` + state + `" ;;
+*) [ -e "` + state + `" ] || exit 4; printf 'HTTP/2.0 200 OK\r\nX-Oauth-Scopes: %s\r\n\r\n{}' "$(cat "` + state + `")" ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	logins := func() int {
+		data, _ := os.ReadFile(filepath.Join(bin, "logins"))
+		return strings.Count(string(data), "--scopes workflow")
+	}
+	h.want(0, "", "login", "github")
+	h.contains(&h.stdout, "flow sees 2 repositories")
+	h.want(0, "", "login", "github")
+	h.contains(&h.stdout, "already logged in", "flow sees 2 repositories")
+	if logins() != 1 {
+		t.Fatal("logged in again")
+	}
+	if err := os.WriteFile(state, []byte("repo"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.want(0, "", "login", "github")
+	h.contains(&h.stdout, ".github/workflows")
+	if logins() != 2 {
+		t.Fatal("did not ask for the missing permission")
+	}
+}

@@ -138,6 +138,8 @@ func (r Real) Act(ctx context.Context, slug string, action state.Action, text st
 		return e.Replan(ctx, text)
 	case state.ActRework:
 		return e.Rework(ctx, text)
+	case state.ActVerify:
+		return e.Verify(ctx)
 	case state.ActResume:
 		return e.Retry(ctx, text)
 	}

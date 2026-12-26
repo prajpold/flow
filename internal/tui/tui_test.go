@@ -372,6 +372,22 @@ func TestAccept(t *testing.T) {
 	u.hides("y/n")
 }
 
+func TestVerifyWhenCodeChanged(t *testing.T) {
+	u := newUI(t, 120, 30)
+	u.open("mail")
+	u.b.err = &engine.UsageError{Message: "changed", Verify: true}
+	u.keys("a")
+	u.shows("run tests and review again? y/n", "the code changed after the last check")
+	u.keys("n")
+	if got := u.b.called(); got != "preview mail" {
+		t.Fatal(got)
+	}
+	u.keys("a", "y")
+	if got := u.b.called(); got != "preview mail\npreview mail\nact mail verify " {
+		t.Fatal(got)
+	}
+}
+
 func TestStuck(t *testing.T) {
 	u := newUI(t, 120, 30)
 	u.open("export")

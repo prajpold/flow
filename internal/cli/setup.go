@@ -44,16 +44,27 @@ func (a *app) loginGitHub(ctx context.Context, _ []string) error {
 	if err := a.needTerminal("login github"); err != nil {
 		return err
 	}
+	ready, err := github.Client{}.CanPushWorkflows(ctx)
+	if err != nil && !errors.Is(err, github.ErrNotLoggedIn) {
+		return err
+	}
+	if ready {
+		fmt.Fprintln(a.out, "gh is already logged in to GitHub.")
+		return a.countRepos(ctx)
+	}
+	if err == nil {
+		fmt.Fprintln(a.out, "gh is logged in, but GitHub would refuse changes in .github/workflows. Log in again to allow them.")
+	}
 	cmd := exec.CommandContext(ctx, "gh", "auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web", "--scopes", "workflow")
 	cmd.Env = github.Env(os.Environ())
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = a.Stdin, a.Stdout, a.Stderr
-	err := a.runCmd(ctx, cmd)
-	if errors.Is(err, exec.ErrNotFound) {
-		return errors.New("gh is not installed, install it with: brew install gh")
-	}
-	if err != nil {
+	if err := a.runCmd(ctx, cmd); err != nil {
 		return err
 	}
+	return a.countRepos(ctx)
+}
+
+func (a *app) countRepos(ctx context.Context) error {
 	known, err := a.Host.Catalog().Refresh(ctx)
 	if err != nil {
 		return err
