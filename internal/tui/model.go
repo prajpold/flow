@@ -734,9 +734,9 @@ func plural(n int, word string) string {
 	return fmt.Sprintf("%d %ss", n, word)
 }
 
-func (m *Model) repos() []api.Entry {
+func (m *Model) repos() []api.RepoEntry {
 	want := strings.ToLower(m.filter)
-	var out []api.Entry
+	var out []api.RepoEntry
 	for _, r := range m.over.Repos {
 		if strings.Contains(strings.ToLower(r.Repository.FullName()), want) {
 			out = append(out, r)
@@ -745,10 +745,10 @@ func (m *Model) repos() []api.Entry {
 	return out
 }
 
-func (m *Model) repo(id string) (api.Entry, bool) {
-	i := slices.IndexFunc(m.over.Repos, func(r api.Entry) bool { return r.ID == id && r.Refusal == "" })
+func (m *Model) repo(id string) (api.RepoEntry, bool) {
+	i := slices.IndexFunc(m.over.Repos, func(r api.RepoEntry) bool { return r.ID == id && r.Refusal == "" })
 	if i < 0 {
-		return api.Entry{}, false
+		return api.RepoEntry{}, false
 	}
 	return m.over.Repos[i], true
 }
@@ -765,7 +765,7 @@ func (m *Model) defaultRepos() {
 		}
 	}
 	if len(m.picked) > 0 {
-		m.pickAt = max(0, slices.IndexFunc(m.repos(), func(r api.Entry) bool { return r.ID == m.picked[0] }))
+		m.pickAt = max(0, slices.IndexFunc(m.repos(), func(r api.RepoEntry) bool { return r.ID == m.picked[0] }))
 	}
 }
 

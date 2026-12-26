@@ -27,7 +27,7 @@ type Item struct {
 
 type Overview struct {
 	Items  []Item
-	Repos  []api.Entry
+	Repos  []api.RepoEntry
 	Listed time.Time
 	Errors []string
 }

@@ -41,6 +41,7 @@ type session struct {
 	awake     bool
 	sent      bool
 	unnote    func()
+	ctx       context.Context
 }
 
 func (e *Engine) open(ctx context.Context) (_ context.Context, _ *session, err error) {
@@ -67,7 +68,7 @@ func (e *Engine) open(ctx context.Context) (_ context.Context, _ *session, err e
 		stopWatching()
 		lock.Release()
 	}
-	s := &session{Engine: e, unlock: unlock, task: task, st: st, Tools: e.Host.Tools(st)}
+	s := &session{Engine: e, ctx: ctx, unlock: unlock, task: task, st: st, Tools: e.Host.Tools(st)}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, s.leaveSandbox())
@@ -215,6 +216,7 @@ func (s *session) update(change func(*state.State)) error {
 func (s *session) block(h *halt) error {
 	b := state.Block{
 		Reason: h.reason, Message: h.message, ResumePhase: s.st.Phase, RetryAfter: h.retryAfter,
+		ByHuman: h.reason == state.Interrupted && s.ctx != nil && errors.Is(context.Cause(s.ctx), ErrStopped),
 	}
 	if s.st.Phase == state.Blocked {
 		b.ResumePhase = s.st.Blocked.ResumePhase

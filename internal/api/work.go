@@ -90,7 +90,7 @@ const (
 	NoAccess   Access = "no access"
 )
 
-type Entry struct {
+type RepoEntry struct {
 	ID         string     `json:"repo_id"`
 	Repository Repository `json:"repository"`
 	Label      string     `json:"label"`

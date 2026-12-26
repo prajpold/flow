@@ -12,6 +12,8 @@ import (
 
 const cancelFile = "cancel"
 
+var ErrStopped = errors.New("stopped by a human")
+
 const cancelPoll = 200 * time.Millisecond
 
 func (e *Engine) Cancel() error {
@@ -30,7 +32,7 @@ func watchCancel(ctx context.Context, task state.Task) (context.Context, func(),
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return ctx, nil, err
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancelCause(ctx)
 	stop, done := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)
@@ -42,7 +44,7 @@ func watchCancel(ctx context.Context, task state.Task) (context.Context, func(),
 				return
 			case <-tick.C:
 				if os.Remove(path) == nil {
-					cancel()
+					cancel(ErrStopped)
 				}
 			}
 		}
@@ -50,6 +52,6 @@ func watchCancel(ctx context.Context, task state.Task) (context.Context, func(),
 	return ctx, func() {
 		close(stop)
 		<-done
-		cancel()
+		cancel(nil)
 	}, nil
 }

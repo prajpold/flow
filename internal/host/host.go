@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/prajpold/flow/internal/api"
 	"github.com/prajpold/flow/internal/auth"
 	"github.com/prajpold/flow/internal/claude"
 	"github.com/prajpold/flow/internal/config"
@@ -35,8 +36,8 @@ type Host struct {
 	Free    func(dir string) (bytes uint64, err error)
 }
 
-func DataDir(home string) string   { return filepath.Join(home, ".local", "share", "flow") }
-func ConfigDir(home string) string { return filepath.Join(home, ".config", "flow") }
+func DataDir(home string) string   { return api.DataDir(home) }
+func ConfigDir(home string) string { return api.ConfigDir(home) }
 
 func (h Host) Store() state.Store { return state.Store{Root: DataDir(h.Home)} }
 

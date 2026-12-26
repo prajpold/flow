@@ -135,3 +135,7 @@ func readPID(f *os.File) int {
 	pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
 	return pid
 }
+
+func (s Store) LockDaemon(ctx context.Context) (*Lock, error) {
+	return WaitLock(ctx, filepath.Join(s.Root, "daemon.lock"))
+}

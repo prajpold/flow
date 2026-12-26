@@ -326,7 +326,7 @@ func newUI(t *testing.T, w, h int, items ...Item) *ui {
 	}
 	b.over.Items = items
 	for _, n := range []string{"service", "panel", "docs", "reports", "archive"} {
-		e := api.Entry{ID: n, Repository: api.Repository{Owner: "me", Name: "aml-" + n}, Label: "aml-" + n, Access: api.Local}
+		e := api.RepoEntry{ID: n, Repository: api.Repository{Owner: "me", Name: "aml-" + n}, Label: "aml-" + n, Access: api.Local}
 		if n == "reports" || n == "archive" {
 			e.Access = api.GitHubOnly
 		}

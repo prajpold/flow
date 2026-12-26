@@ -63,7 +63,7 @@ type catalogFile struct {
 	Known
 }
 
-type Entry = api.Entry
+type Entry = api.RepoEntry
 
 type AmbiguousError struct {
 	Name    string

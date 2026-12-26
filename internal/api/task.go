@@ -135,6 +135,7 @@ type Block struct {
 	Message     string    `json:"message"`
 	ResumePhase Phase     `json:"resume_phase"`
 	RetryAfter  time.Time `json:"retry_after,omitzero"`
+	ByHuman     bool      `json:"by_human,omitempty"`
 }
 
 type Iteration struct {
@@ -181,6 +182,11 @@ func (s State) ImportPending() bool {
 
 func (s State) Merged() bool {
 	return s.Phase == Done && !slices.ContainsFunc(s.Repos, Repo.ToMerge)
+}
+
+func (s State) PartlyMerged() bool {
+	return s.Phase == Done && slices.ContainsFunc(s.Repos, Repo.ToMerge) &&
+		slices.ContainsFunc(s.Repos, func(r Repo) bool { return r.MergeCommit != "" })
 }
 
 func (s State) Exists() bool { return s.Phase != Idle || s.PortBase != 0 }

@@ -82,3 +82,8 @@ func NotesText(notes []Note) string {
 	}
 	return strings.Join(parts, "\n\n")
 }
+
+type SaveDraft struct {
+	Task    string       `json:"task"`
+	Comment plan.Comment `json:"comment"`
+}
