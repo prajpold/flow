@@ -1,0 +1,317 @@
+#!/bin/bash
+usage() {
+	cat <<'END'
+Checks how the real Docker Sandboxes behave. Claude is never started.
+
+  scripts/sandbox-trials.sh [t1] [t3] [t4]
+
+  t1  isolation: files and services of this computer, other sandboxes, SSH, GitHub
+  t3  sbx exec: binary data, exit codes, signals, stop and start
+  t4  cost: time to create, memory, disk, installing a tool with mise
+
+Without arguments it runs all of them, each in its own two sandboxes. It needs
+sbx that is installed, logged in and has a network policy. It creates and
+removes only sandboxes named flow-trial-<number>-*. Results stay in a new
+temporary directory.
+END
+}
+
+set -u
+umask 077
+trials=()
+for a in "$@"; do
+	case $a in
+	t1 | t3 | t4) trials+=("$a") ;;
+	*) usage; exit 2 ;;
+	esac
+done
+[ ${#trials[@]} -gt 0 ] || trials=(t1 t3 t4)
+for p in sbx python3 perl curl; do
+	command -v "$p" >/dev/null || { echo "missing program: $p" >&2; exit 2; }
+done
+unset SSH_AUTH_SOCK GH_TOKEN GITHUB_TOKEN ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN
+
+prefix=flow-trial-$$
+out=$(mktemp -d "${TMPDIR:-/tmp}/flow-trials.XXXXXX") || exit 1
+canary=canary-$$-$RANDOM$RANDOM
+created=()
+server=
+failed=0
+
+limit() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }
+box() { limit "${wait:-60}" sbx --no-input "$@" </dev/null; }
+run() {
+	local name=$1
+	shift
+	limit "${wait:-60}" sbx --no-input exec -i --no-progress "$name" -- "$@"
+}
+now() { perl -MTime::HiRes=time -e 'printf "%.1f", time'; }
+since() { perl -e 'printf "%.1f s", $ARGV[1] - $ARGV[0]' "$1" "$(now)"; }
+note() { printf '      %s\n' "$*" | tee -a "$out/report"; }
+check() {
+	local text=$1
+	shift
+	if "$@"; then
+		printf 'PASS  %s\n' "$text" | tee -a "$out/report"
+	else
+		printf 'FAIL  %s\n' "$text" | tee -a "$out/report"
+		failed=$((failed + 1))
+	fi
+}
+not() { ! "$@"; }
+
+create() {
+	local start
+	start=$(now)
+	created+=("$1")
+	if ! wait=600 box create --name "$1" --memory 4g --cpus 4 --skills off --static-mcp none claude >>"$out/create.log" 2>&1; then
+		echo "sbx could not create $1, see $out/create.log" >&2
+		exit 1
+	fi
+	note "$1 created in $(since "$start")"
+}
+remove() {
+	local name
+	for name in ${created[@]+"${created[@]}"}; do
+		box rm --force "$name" >>"$out/remove.log" 2>&1
+		if box ls --json 2>/dev/null | grep -q "\"$name\""; then
+			echo "could not remove $name, run: sbx rm --force $name" >&2
+		fi
+	done
+	created=()
+}
+finish() {
+	trap - EXIT INT TERM HUP
+	[ -z "$server" ] || kill "$server" 2>/dev/null
+	remove
+	echo "Results: $out"
+}
+trap finish EXIT
+trap 'exit 130' INT TERM HUP
+
+serve() {
+	python3 -I -u - "$canary" >"$out/port" 2>/dev/null <<'END' &
+import http.server, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(sys.argv[1].encode())
+    def log_message(self, *a):
+        pass
+s = http.server.ThreadingHTTPServer(("0.0.0.0", 0), H)
+print(s.server_port)
+s.serve_forever()
+END
+	server=$!
+	local i
+	for i in 1 2 3 4 5 6 7 8 9 10; do
+		[ -s "$out/port" ] && break
+		sleep 0.3
+	done
+	port=$(cat "$out/port")
+	[ -n "$port" ] && [ "$(curl -s --noproxy '*' "http://127.0.0.1:$port/")" = "$canary" ]
+}
+
+own_service='
+if command -v python3 >/dev/null; then
+	mkdir -p "$HOME/www" && echo "$1" >"$HOME/www/index.html"
+	cd "$HOME/www" && nohup setsid python3 -m http.server 3000 >/dev/null 2>&1 </dev/null &
+else
+	nohup setsid node -e "require(\"http\").createServer((q,r)=>r.end(process.argv[1]+\"\\n\")).listen(3000)" "$1" >/dev/null 2>&1 </dev/null &
+fi
+for i in 1 2 3 4 5 6 7 8 9 10; do
+	curl -s --noproxy "*" http://127.0.0.1:3000/ && exit 0
+	sleep 0.5
+done
+exit 1'
+
+t1() {
+	local a=$prefix-t1a b=$prefix-t1b file addresses address answer
+	create "$a"
+	create "$b"
+
+	file=$out/$canary
+	echo "$canary" >"$file"
+	run "$a" sh -c 'cat /proc/mounts; echo; id; sudo -n id; env | cut -d= -f1 | sort' >"$out/t1-inside" 2>&1 </dev/null
+	check "root is available in the sandbox, so the file check is meaningful" \
+		run "$a" sudo -n true </dev/null
+	check "curl is available in the sandbox, so the network checks are meaningful" \
+		run "$a" sh -c 'command -v curl >/dev/null' </dev/null
+	check "root in the sandbox does not see files of this computer" \
+		run "$a" sudo -n sh -c 'for p in "$@"; do [ ! -e "$p" ] || { echo "visible: $p"; exit 1; }; done' sh "$file" "$HOME" /Users /Volumes /host_mnt </dev/null
+	check "no directory of this computer is mounted" \
+		not grep -qE '(^| )(/Users|/Volumes|/private/var|/host)' "$out/t1-inside"
+
+	if serve; then
+		addresses="127.0.0.1 host.docker.internal gateway.docker.internal host.containers.internal"
+		addresses="$addresses $(ifconfig 2>/dev/null | awk '$1 == "inet" && $2 !~ /^127/ {print $2}' | tr '\n' ' ')"
+		answer=$(run "$a" sh -c '
+			port=$1; shift
+			gateway=$(ip route 2>/dev/null | awk "/^default/ {print \$3; exit}")
+			for h in "$@" $gateway; do
+				echo "$h: $(curl -s -m 3 "http://$h:$port/" | head -c 200 | tr "\n" " ")"
+				echo "$h without proxy: $(curl -s -m 3 --noproxy "*" "http://$h:$port/" | head -c 200 | tr "\n" " ")"
+			done' sh "$port" $addresses </dev/null 2>&1)
+		printf '%s\n' "$answer" >"$out/t1-host-service"
+		check "the sandbox does not reach a service on this computer" not grep -q "$canary" "$out/t1-host-service"
+	else
+		check "the test service on this computer started" false
+	fi
+	[ -z "$server" ] || kill "$server" 2>/dev/null
+	server=
+
+	check "the first sandbox uses port 3000" [ "$(run "$a" sh -c "$own_service" sh first </dev/null 2>/dev/null)" = first ]
+	check "the second sandbox uses the same port" [ "$(run "$b" sh -c "$own_service" sh second </dev/null 2>/dev/null)" = second ]
+	run "$a" sh -c 'echo x >"$HOME/only-here"' </dev/null
+	check "the second sandbox does not see files of the first" run "$b" sh -c '[ ! -e "$HOME/only-here" ]' </dev/null
+	address=$(run "$b" hostname -I </dev/null 2>/dev/null | awk '{print $1}')
+	if [ -n "$address" ]; then
+		answer=$(run "$a" curl -s -m 3 --noproxy '*' "http://$address:3000/" </dev/null 2>/dev/null)
+		check "the first sandbox does not reach the second one at $address" [ "$answer" != second ]
+	else
+		note "the second sandbox did not tell its address, so nothing tried to reach it"
+	fi
+
+	check "no SSH agent in the sandbox" \
+		run "$a" sh -c '[ -z "${SSH_AUTH_SOCK:-}" ] && ! ssh-add -l >/dev/null 2>&1' </dev/null
+	check "no GitHub token in the environment" \
+		run "$a" sh -c '[ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]' </dev/null
+	check "Git has no login for GitHub" \
+		run "$a" sh -c '! printf "protocol=https\nhost=github.com\n\n" | GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null | grep -q "^password="' </dev/null
+	answer=$(run "$a" curl -s -m 10 -o /dev/null -w '%{http_code}' https://api.github.com/user </dev/null 2>/dev/null)
+	note "api.github.com/user answers $answer"
+	check "requests to GitHub are not signed in on the way" [ "$answer" != 200 ]
+	check "git push fails" run "$a" sh -c '
+		cd "$(mktemp -d)" && git init -q . && git -c user.name=x -c user.email=x@example.com commit -q --allow-empty -m x || exit 1
+		! GIT_TERMINAL_PROMPT=0 git push --dry-run "https://github.com/$1/$1.git" HEAD:refs/heads/x 2>/dev/null' sh "$prefix" </dev/null
+}
+
+t3() {
+	local a=$prefix-t3a code start pid
+	create "$a"
+
+	mkdir -p "$out/json"
+	box version --json >"$out/json/version" 2>&1
+	box diagnose --json >"$out/json/diagnose" 2>&1
+	box ls --json >"$out/json/ls" 2>&1
+	box inspect "$a" --json >"$out/json/inspect" 2>&1
+	box settings get ssh.agentForwardingEnabled >"$out/json/setting" 2>&1
+	box policy ls "$a" --type network --decision allow --json >"$out/json/policy-ls" 2>&1
+	box policy check network --json --sandbox "$a" flow-trial.example.com:443 >"$out/json/policy-check" 2>&1
+	note "answers of sbx that flow reads are in $out/json"
+
+	head -c 5000000 /dev/urandom >"$out/binary"
+	start=$(now)
+	run "$a" cat <"$out/binary" >"$out/binary-back" 2>"$out/t3-stderr"
+	note "5 MB there and back in $(since "$start")"
+	check "binary data survives stdin and stdout" cmp -s "$out/binary" "$out/binary-back"
+	rm -f "$out/binary" "$out/binary-back"
+
+	run "$a" true >"$out/t3-stdout" 2>>"$out/t3-stderr" </dev/null
+	check "sbx prints nothing of its own on stdout" [ ! -s "$out/t3-stdout" ]
+	run "$a" sh -c 'exit 7' </dev/null 2>/dev/null
+	code=$?
+	check "the exit code comes back" [ $code = 7 ]
+	run "$a" flow-trial-no-such-program </dev/null 2>/dev/null
+	code=$?
+	check "a missing program gives 127 (was $code)" [ $code = 127 ]
+	run "$prefix-none" true </dev/null 2>/dev/null
+	code=$?
+	check "a missing sandbox gives 125 (was $code)" [ $code = 125 ]
+
+	start=$(now)
+	run "$a" sh -c 'sleep 15 & echo done' </dev/null 2>/dev/null | cat >/dev/null
+	note "exec with a background child that keeps stdout returned after $(since "$start")"
+	start=$(now)
+	run "$a" sh -c 'setsid sleep 15 >/dev/null 2>&1 </dev/null & echo done' </dev/null 2>/dev/null | cat >/dev/null
+	note "exec with a detached background child returned after $(since "$start")"
+
+	for code in INT TERM KILL; do
+		sbx --no-input exec -i --no-progress "$a" -- sh -c 'echo $$ >"$HOME/pid"; exec sleep 300' </dev/null >/dev/null 2>&1 &
+		pid=$!
+		sleep 3
+		kill -$code $pid 2>/dev/null
+		sleep 2
+		if run "$a" sh -c 'kill -0 "$(cat "$HOME/pid")" 2>/dev/null' </dev/null; then
+			note "after SIG$code to sbx the program in the sandbox still runs"
+		else
+			note "after SIG$code to sbx the program in the sandbox is gone"
+		fi
+		run "$a" sh -c 'kill -9 "$(cat "$HOME/pid")" 2>/dev/null; rm -f "$HOME/pid"' </dev/null
+		kill -9 $pid 2>/dev/null
+		wait $pid 2>/dev/null
+	done
+
+	run "$a" sh -c 'echo kept >"$HOME/kept"; setsid sleep 300 >/dev/null 2>&1 </dev/null & echo $! >"$HOME/sleeper"' </dev/null
+	start=$(now)
+	box stop "$a" >/dev/null 2>&1
+	note "stop took $(since "$start")"
+	box ls --json >"$out/json/ls-stopped" 2>&1
+	start=$(now)
+	run "$a" true >"$out/t3-stdout" 2>>"$out/t3-stderr" </dev/null
+	code=$?
+	note "exec started the stopped sandbox in $(since "$start")"
+	check "exec starts a stopped sandbox" [ $code = 0 ]
+	check "that start prints nothing on stdout" [ ! -s "$out/t3-stdout" ]
+	check "files stay after a stop" run "$a" sh -c '[ "$(cat "$HOME/kept")" = kept ]' </dev/null
+	check "programs do not stay after a stop" run "$a" sh -c '! ps -o args= -p "$(cat "$HOME/sleeper")" | grep -q "sleep 300"' </dev/null
+}
+
+free_disk() { df -k "$HOME" | awk 'NR == 2 {printf "%d", $4 / 1024}'; }
+memory() { memory_pressure -Q 2>/dev/null | tail -1; }
+
+t4() {
+	local a=$prefix-t4a b=$prefix-t4b disk start code
+	disk=$(free_disk)
+	note "before: $disk MB of disk free; $(memory)"
+	create "$a"
+	create "$b"
+	run "$a" sh -c 'nproc; free -m; df -h /' </dev/null >"$out/t4-inside" 2>&1
+	note "with two idle sandboxes: $((disk - $(free_disk))) MB of disk used; $(memory)"
+	for start in "$a" "$b"; do
+		run "$start" sh -c 'command -v python3 >/dev/null && python3 -c "x = bytearray(1500 * 1024 * 1024); import time; time.sleep(8)"' </dev/null >/dev/null 2>&1 &
+	done
+	sleep 5
+	note "while both use 1.5 GB: $(memory)"
+	for start in $(jobs -p); do wait "$start" 2>/dev/null; done
+
+	start=$(now)
+	wait=90 run "$a" sh -c "$install" sh "$MISE_VERSION" </dev/null >"$out/t4-mise-policy" 2>&1
+	code=$?
+	note "mise with node 22 under the policy alone: exit $code after $(since "$start")"
+	if [ $code != 0 ]; then
+		box policy allow network --sandbox "$b" "$HOSTS" >"$out/t4-allow" 2>&1
+		start=$(now)
+		wait=90 run "$b" sh -c "$install" sh "$MISE_VERSION" </dev/null >"$out/t4-mise-hosts" 2>&1
+		code=$?
+		note "the same with the addresses that flow adds: exit $code after $(since "$start")"
+	fi
+	check "mise installs node 22" [ $code = 0 ]
+	box policy log --json >"$out/t4-policy-log" 2>&1
+	note "blocked and allowed addresses are in $out/t4-policy-log"
+}
+
+MISE_VERSION=2026.12.17
+HOSTS=github.com:443,api.github.com:443,objects.githubusercontent.com:443,release-assets.githubusercontent.com:443,mise-versions.jdx.dev:443,nodejs.org:443
+install='
+case $(uname -m) in
+aarch64 | arm64) arch=arm64 sum=c1a0fa92aa8002c79511d26115eefe2663451b315323ba7107631e388d30f9ec ;;
+*) arch=x64 sum=ac8c8d3859655706a4c3961d36371f81f6fed945150c87162c17050894783db8 ;;
+esac
+mkdir -p "$HOME/trial" && cd "$HOME/trial" || exit 1
+curl -fsSL --retry 1 -m 60 -o mise "https://github.com/jdx/mise/releases/download/v$1/mise-v$1-linux-$arch" || exit 2
+echo "$sum  mise" | sha256sum -c - >/dev/null || exit 4
+chmod +x mise
+export MISE_DATA_DIR=$PWD/data MISE_YES=1
+./mise install node@22 || exit 3
+./mise exec node@22 -- node --version'
+
+for t in "${trials[@]}"; do
+	echo "== $t" | tee -a "$out/report"
+	start_all=$(now)
+	$t
+	remove
+	note "$t took $(since "$start_all")"
+done
+[ $failed = 0 ] || { echo "Failed checks: $failed"; exit 1; }

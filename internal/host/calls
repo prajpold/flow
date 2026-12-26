@@ -1,5 +1,0 @@
-["--no-input","diagnose","--json"]
-["--no-input","exec","-i","--no-progress","-w","/private/var/folders/tj/f1khr6ss7h7f2k3q0z58yg1w0000gn/T/TestThirdTaskWaits395222836/002/boxes/flow-two-3388fa/home","-e","FLOW_TASK=two-3388fa","-e","DISABLE_AUTOUPDATER=1","flow-two-3388fa","--","/bin/sh","-c","umask 022\nfail() { printf 'flow: %s\\n' \"$1\" \u003e\u00262; exit 97; }\ncd \"$HOME\" || fail \"cannot enter $HOME\"\n\nf=.flow/run/$1\n[ ! -f \"$f.exit\" ] || head -c 16 \"$f.exit\"\nrm -f \"$f.exit\" \"$f.pid\" \"$f.cancel\"\n","flow","PP2L4UON736ROWUPPTCWWVRPZ5"]
-["--no-input","exec","-i","--no-progress","-w","/private/var/folders/tj/f1khr6ss7h7f2k3q0z58yg1w0000gn/T/TestThirdTaskWaits395222836/002/boxes/flow-one-03c437/home","-e","FLOW_TASK=one-03c437","-e","DISABLE_AUTOUPDATER=1","flow-one-03c437","--","/bin/sh","-c","umask 022\nfail() { printf 'flow: %s\\n' \"$1\" \u003e\u00262; exit 97; }\ncd \"$HOME\" || fail \"cannot enter $HOME\"\n\nf=.flow/run/$1\n[ ! -f \"$f.exit\" ] || head -c 16 \"$f.exit\"\nrm -f \"$f.exit\" \"$f.pid\" \"$f.cancel\"\n","flow","DVRHIAAT3IXHQIPHOIEZLHVJBH"]
-["--no-input","ls","--json"]
-["--no-input","ls","--json"]
