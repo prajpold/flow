@@ -13,8 +13,8 @@
   a         approve plan, accept code
   i enter   add or change comment
   dd        delete comment
-  e         show or hide code
-  E         show or hide all code
+  e         show or hide details
+  E         show or hide all
   s         comment drafts, send back
   J K       next, previous file
   r         retry

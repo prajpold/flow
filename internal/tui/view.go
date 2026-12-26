@@ -869,7 +869,7 @@ func (m *Model) helpLines() []line {
 	}
 	right := []hint{
 		{"a", "approve plan, accept code"}, {"i enter", "add or change comment"}, {"dd", "delete comment"},
-		{"e", "show or hide code"}, {"E", "show or hide all code"}, {"s", "comment drafts, send back"}, {"J K", "next, previous file"}, {"r", "retry"}, {"x", "interrupt"},
+		{"e", "show or hide details"}, {"E", "show or hide all"}, {"s", "comment drafts, send back"}, {"J K", "next, previous file"}, {"r", "retry"}, {"x", "interrupt"},
 	}
 	one := func(h hint) line {
 		return append(pad(line{{text: h.key, fg: m.p.text, bold: true}}, 10), span{text: h.text, fg: m.p.grey})

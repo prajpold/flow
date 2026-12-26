@@ -237,10 +237,14 @@ func (m *Model) planHints(it Item) (out []hint) {
 		out = append(out, comment("comment"))
 	}
 	if at != nil && at.opens {
-		text := "show code"
-		if m.shown[at.id] {
-			text = "hide code"
+		text, what := "show ", "code"
+		if strings.HasPrefix(at.id, "req-") {
+			what = "details"
 		}
+		if m.shown[at.id] {
+			text = "hide "
+		}
+		text += what
 		out = append(out, hint{"e", text})
 	}
 	return append(out, back)

@@ -117,7 +117,7 @@ flow files set --repo name .env < .env
 | arrows, Space, letters | among the repositories: move, select, filter |
 | `a` | approve the plan, or accept the code and merge it on GitHub after one question; code that changed after the last check has to pass tests and review again |
 | `i`, `dd` | add or change a comment on a part of the plan or a line of the code, delete it |
-| `e`, `E` | in the plan: show the code a step refers to, show all of it |
+| `e`, `E` | in the plan: show the code a step refers to or what changes in a requirement, show all |
 | `s` | in the plan: look at your comment drafts and send them together; in the code: send it back with your comments |
 | `J` `K` | next, previous file |
 | `r`, `i` | retry stopped work, or retry it with a hint |

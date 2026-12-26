@@ -211,7 +211,7 @@ func oldPlan(text string, width int, p palette) []block {
 
 func (x *planPage) title(text string) {
 	head := []line{{{text: text, fg: x.p.purple, bold: true}}}
-	if len(x.list) > 0 {
+	if n := len(x.list); n > 0 && (!x.list[n-1].opens || !x.open[x.list[n-1].id]) {
 		head = append([]line{nil}, head...)
 	}
 	x.list = append(x.list, block{head: head})
@@ -421,30 +421,6 @@ func (x *planPage) code(e plan.Evidence, from int) (out []planLine) {
 		out = append(out, planLine{line: append(line{number}, paint[i]...), from: from, bg: bg})
 	}
 	return out
-}
-
-func (x *planPage) behavior() {
-	x.title("Behavior")
-	if len(x.v.Plan.Behavior) == 0 {
-		x.add(element{id: plan.NoBehavior, text: plan.NoBehaviorText})
-		return
-	}
-	last := ""
-	for _, r := range x.v.Plan.Behavior {
-		x.repo(r.Repo, &last)
-		x.add(element{id: r.ID, mark: x.operation(r), indent: 3, text: r.Name})
-	}
-}
-
-func (x *planPage) operation(r plan.Requirement) span {
-	c := x.p.yellow
-	switch r.Operation {
-	case plan.Added:
-		c = x.p.green
-	case plan.Removed:
-		c = x.p.red
-	}
-	return span{text: r.Mark(), fg: c, bold: true}
 }
 
 func (x *planPage) general() {

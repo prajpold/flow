@@ -4,8 +4,8 @@
   j k       down, up                  a         approve plan, accept code
   gg G      first, last               i enter   add or change comment
   ^d ^u     half a page               dd        delete comment
-  l enter   open                      e         show or hide code
-  h esc     back                      E         show or hide all code
+  l enter   open                      e         show or hide details
+  h esc     back                      E         show or hide all
   o         new task                  s         comment drafts, send back
   q         back or quit              J K       next, previous file
   L         log                       r         retry

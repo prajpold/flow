@@ -57,6 +57,11 @@ var scenes = []struct {
 		u.typed("shorter")
 		u.keys("enter", "s")
 	}},
+	{"plan-behavior", func(u *ui) {
+		u.b.plans["reset"] = behaviorPlan()
+		u.open("reset")
+		u.keys("G", "k", "k", "k", "k", "k", "k", "k", "e", "j", "e", "j", "e")
+	}},
 	{"question", func(u *ui) {
 		u.b.change("export", func(it *Item) {
 			it.State.Blocked = &state.Block{Reason: state.AgentPaused, ResumePhase: state.Implement,
@@ -380,6 +385,29 @@ func TestPlanEvidence(t *testing.T) {
 	u.hides("The answer tells", "LoginForm")
 	u.keys("G")
 	u.shows("12/12", "Write a mailer.", "│ We already have a mailer.")
+}
+
+func TestBehavior(t *testing.T) {
+	u := newUI(t, 120, 80)
+	u.b.plans["reset"] = behaviorPlan()
+	u.open("reset")
+	u.shows("~  Failed login", "▸ 2 scenarios", "+  Link works once", "▸ 1 scenario", "-  Phone number for resets", "▸ reason")
+	u.hides("SHALL", "No requirement changes")
+	u.keys("E")
+	u.shows("openspec/specs/login/spec.md", "- The system SHALL give the same answer to every failed login.", "+ The system SHALL give the same answer to every failed login and reset.",
+		"Unknown address       - when a user logs in with an unknown address", "+ when a user logs in or asks", "then the answer is the same",
+		"Purpose: Lets users", "openspec/specs/help-page/spec.md  the file disappears", "- The panel SHALL show the phone number.", "Reason: Users no longer call.", "Migration: The link", "- when a user opens help")
+	u.hides("- when a user gives", "- then the answer")
+	for range 6 {
+		u.keys("j")
+	}
+	u.shows("hide details")
+	u.keys("i")
+	u.typed("why?")
+	u.keys("enter")
+	if d := u.drafts(); len(d) != 1 || d[0].ID != "req-1" || d[0].Quote != "Failed login" {
+		t.Fatalf("%+v", d)
+	}
 }
 
 func TestLongEvidenceScrolls(t *testing.T) {
