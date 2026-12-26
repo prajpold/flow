@@ -3,13 +3,15 @@ usage() {
 	cat <<'END'
 Checks how the real Docker Sandboxes behave. Claude is never started.
 
-  scripts/sandbox-trials.sh [t1] [t3] [t4] [t5]
+  scripts/sandbox-trials.sh [t1] [t3] [t4] [t5] [t7]
 
   t1  isolation: files and services of this computer, other sandboxes, SSH, GitHub
   t3  sbx exec: binary data, exit codes, signals, stop and start
   t4  cost: time to create, memory, disk, installing a tool with mise
   t5  Docker in the sandbox: ports, Compose, Testcontainers, a restart; downloads
       images and npm packages inside the sandbox, so it takes a few minutes
+  t7  two tasks in one sandbox: ending the processes and containers of one of them,
+      Gradle and Kotlin daemons, two worktrees of one repository; downloads Java
 
 Without arguments it runs all of them, each in its own one or two sandboxes. It needs
 sbx that is installed, logged in and has a network policy. It creates and
@@ -23,11 +25,11 @@ umask 077
 trials=()
 for a in "$@"; do
 	case $a in
-	t1 | t3 | t4 | t5) trials+=("$a") ;;
+	t1 | t3 | t4 | t5 | t7) trials+=("$a") ;;
 	*) usage; exit 2 ;;
 	esac
 done
-[ ${#trials[@]} -gt 0 ] || trials=(t1 t3 t4 t5)
+[ ${#trials[@]} -gt 0 ] || trials=(t1 t3 t4 t5 t7)
 for p in sbx python3 perl curl; do
 	command -v "$p" >/dev/null || { echo "missing program: $p" >&2; exit 2; }
 done
@@ -68,7 +70,7 @@ create() {
 	local start
 	start=$(now)
 	created+=("$1")
-	if ! wait=600 box create --name "$1" --memory 4g --cpus 4 --skills off --static-mcp none claude >>"$out/create.log" 2>&1; then
+	if ! wait=600 box create --name "$1" --memory 4g --cpus 4 --skills off --static-mcp none --deny-network mcp-proxy.anthropic.com --deny-network bridge.claudeusercontent.com claude >>"$out/create.log" 2>&1; then
 		echo "sbx could not create $1, see $out/create.log" >&2
 		exit 1
 	fi
@@ -181,6 +183,10 @@ t1() {
 			[ "$(run "$a" curl -g -s -m 3 "http://$address:3000/" </dev/null 2>/dev/null)" != second ]
 	done
 
+	for address in mcp-proxy.anthropic.com bridge.claudeusercontent.com; do
+		check "the connectors of the Claude account are blocked at $address" \
+			[ "$(run "$a" curl -s -m 10 -o /dev/null -w '%{http_code}' "https://$address/" </dev/null 2>/dev/null)" = 403 ]
+	done
 	check "no SSH agent in the sandbox" \
 		run "$a" sh -c '[ -z "${SSH_AUTH_SOCK:-}" ] && ! ssh-add -l >/dev/null 2>&1' </dev/null
 	check "the only GitHub token is the placeholder of sbx" \
@@ -357,6 +363,122 @@ t5() {
 	check "images stay after a stop" quiet run "$a" docker image inspect "$DB_IMAGE" </dev/null
 }
 
+t7() {
+	local a=$prefix-t7a code task start
+	create "$a"
+	for task in A B; do
+		wait=90 run "$a" sh -c "$spawn" sh $task "$SMALL_IMAGE" </dev/null >>"$out/t7-spawn" 2>&1
+	done
+	run "$a" sh -c "$survivors" sh </dev/null >"$out/t7-before"
+	check "every kind of process of both tasks runs" [ "$(tr '\n' ' ' <"$out/t7-before")" = "$(all_kinds A)$(all_kinds B)" ]
+
+	run "$a" sudo -n sh -c "$by_mark" sh A </dev/null >"$out/t7-mark" 2>&1
+	note "left of task A after ending by FLOW_TASK and directory: $(run "$a" sh -c "$survivors" sh </dev/null | grep '^A' | tr '\n' ' ')"
+	run "$a" sudo -n sh -c "$by_cgroup" sh A </dev/null >"$out/t7-cgroup" 2>&1
+	check "nothing of task A is left after ending its cgroup" [ "$(run "$a" sh -c "$survivors" sh </dev/null | grep -c '^A')" = 0 ]
+	check "task B still runs all of its processes" [ "$(run "$a" sh -c "$survivors" sh </dev/null | tr '\n' ' ')" = "$(all_kinds B)" ]
+
+	wait=90 run "$a" sh -c "$compose_up" sh A "$SMALL_IMAGE" </dev/null >>"$out/t7-compose" 2>&1
+	wait=90 run "$a" sh -c "$compose_up" sh B "$SMALL_IMAGE" </dev/null >>"$out/t7-compose" 2>&1
+	check "Compose of both tasks runs from the same file" [ "$(run "$a" docker ps -q --filter label=com.docker.compose.project </dev/null | wc -l | tr -d ' ')" = 2 ]
+	run "$a" sh -c "$compose_end" sh A </dev/null >>"$out/t7-compose" 2>&1
+	check "containers, networks and volumes of task A are gone" [ "$(run "$a" sh -c "$compose_left" sh A </dev/null)" = "0 0 0" ]
+	check "those of task B stay" [ "$(run "$a" sh -c "$compose_left" sh B </dev/null)" = "1 1 1" ]
+
+	box policy allow network --sandbox "$a" "$HOSTS,$JAVA_HOSTS" >"$out/t7-allow" 2>&1
+	wait=300 run "$a" sh -c "$gradle" sh "$MISE_VERSION" </dev/null >"$out/t7-gradle" 2>&1
+	run "$a" sh -c 'pgrep -f "[G]radleDaemon|[K]otlinCompileDaemon" | wc -l; pgrep -af "[K]otlinCompileDaemon" | wc -l' </dev/null | tr -d ' ' | tr '\n' ' ' >"$out/t7-daemons"
+	check "Gradle left a daemon of its own and one of Kotlin" [ "$(cat "$out/t7-daemons")" = "2 1 " ]
+	run "$a" sudo -n sh -c "$by_cgroup" sh G </dev/null >>"$out/t7-cgroup" 2>&1
+	check "both daemons end with the task" [ "$(run "$a" sh -c 'pgrep -f "[G]radleDaemon|[K]otlinCompileDaemon" | wc -l' </dev/null | tr -d ' ')" = 0 ]
+
+	run "$a" sh -c "$worktrees" </dev/null >"$out/t7-worktrees" 2>&1
+	check "two worktrees of one repository are ready" [ $? = 0 ]
+	for task in A B; do
+		wait=90 run "$a" sh -c "$commits" sh $task </dev/null >"$out/t7-commits-$task" 2>&1 &
+	done
+	wait
+	git init -q --bare "$out/import"
+	run "$a" git -C /home/agent/trial-repo.git bundle create -q - refs/heads/start </dev/null >"$out/start.bundle"
+	git -C "$out/import" fetch -q "$out/start.bundle" refs/heads/start:refs/heads/start
+	for task in A B; do
+		run "$a" git -C /home/agent/trial-repo.git bundle create -q - start..task-$task </dev/null >"$out/$task.bundle"
+		git -C "$out/import" -c fetch.fsckObjects=true fetch -q "$out/$task.bundle" "refs/heads/task-$task:refs/heads/task-$task"
+		check "all commits of task $task came through a bundle, and only its own" \
+			[ "$(git -C "$out/import" log --format=%s "start..task-$task" | sort | uniq -c | awk '{print $1, $2}')" = "50 $task" ]
+	done
+}
+
+all_kinds() { printf "$1 %s " environment-gone plain sudo sudo-environment twice; }
+spawn='
+task=$1
+sudo -n sh -c "mkdir -p /sys/fs/cgroup/flow-\$1 && echo \$2 >/sys/fs/cgroup/flow-\$1/cgroup.procs" sh "$task" $$ || exit 1
+mkdir -p "$HOME/tasks/$task" "$HOME/marks" && cd "$HOME/tasks/$task" || exit 1
+export FLOW_TASK=$task
+cp /bin/sleep "$HOME/marks/$task.plain"
+for kind in twice sudo sudo-environment environment-gone; do cp /bin/sleep "$HOME/marks/$task.$kind"; done
+"$HOME/marks/$task.plain" 600 >/dev/null 2>&1 </dev/null &
+( ( setsid "$HOME/marks/$task.twice" 600 >/dev/null 2>&1 </dev/null & ) & )
+cd /
+sudo -n setsid "$HOME/marks/$task.sudo" 600 >/dev/null 2>&1 </dev/null &
+sudo -n -E setsid "$HOME/marks/$task.sudo-environment" 600 >/dev/null 2>&1 </dev/null &
+env -i /usr/bin/setsid "$HOME/marks/$task.environment-gone" 600 >/dev/null 2>&1 </dev/null &
+sleep 1'
+survivors='sudo -n sh -c "readlink /proc/[0-9]*/exe" | sed -n "s,^.*/marks/\([AB]\)\.\(.*\)$,\1 \2,p" | LC_ALL=C sort'
+by_mark='
+for round in 1 2 3 4 5; do
+	found=
+	for p in /proc/[0-9]*; do
+		dir=$(readlink "$p/cwd" 2>/dev/null)
+		case $dir/ in /home/agent/tasks/$1/*) hit=1 ;; *) hit= ;; esac
+		[ -n "$hit" ] || grep -qzx "FLOW_TASK=$1" "$p/environ" 2>/dev/null || continue
+		kill -9 "${p#/proc/}" 2>/dev/null
+		found=1
+	done
+	[ -n "$found" ] || exit 0
+done
+exit 1'
+by_cgroup='
+g=/sys/fs/cgroup/flow-$1
+echo 1 >"$g/cgroup.kill" || exit 1
+for i in 1 2 3 4 5 6 7 8 9 10; do
+	grep -qx "populated 0" "$g/cgroup.events" && exec rmdir "$g"
+	sleep 0.2
+done
+exit 1'
+compose_up='
+mkdir -p "$HOME/tasks/$1" && cd "$HOME/tasks/$1" || exit 1
+cat >compose.yaml <<END
+services:
+  app:
+    image: $2
+    command: ["sleep", "600"]
+    volumes: ["data:/data"]
+volumes:
+  data:
+END
+COMPOSE_PROJECT_NAME=flow-trial-$(echo "$1" | tr AB ab) docker compose up -d --quiet-pull'
+compose_end='
+l=label=com.docker.compose.project=flow-trial-$(echo "$1" | tr AB ab)
+docker ps -aq --filter "$l" | xargs -r docker rm -f -v
+docker network ls -q --filter "$l" | xargs -r docker network rm
+docker volume ls -q --filter "$l" | xargs -r docker volume rm'
+compose_left='
+l=label=com.docker.compose.project=flow-trial-$(echo "$1" | tr AB ab)
+echo $(docker ps -aq --filter "$l" | wc -l) $(docker network ls -q --filter "$l" | wc -l) $(docker volume ls -q --filter "$l" | wc -l)'
+worktrees='
+cd "$HOME" && git init -q -b start seed && cd seed && echo start >file && git add file &&
+	git -c user.name=x -c user.email=x@example.com commit -q -m start && git clone -q --bare . "$HOME/trial-repo.git" || exit 1
+for t in A B; do git -C "$HOME/trial-repo.git" worktree add -q -b task-$t "$HOME/trial-work/$t" start || exit 1; done'
+commits='
+cd "$HOME/trial-work/$1" || exit 1
+i=0
+while [ $i -lt 50 ]; do
+	echo "$1 $i" >>file
+	git -c user.name=x -c user.email=x@example.com commit -q -a -m "$1" || exit 1
+	i=$((i + 1))
+done'
+
 SMALL_IMAGE=alpine:3.22
 DB_IMAGE=postgres:17-alpine
 database='
@@ -411,6 +533,7 @@ node check.js "$1"'
 
 MISE_VERSION=2026.12.17
 HOSTS=github.com:443,api.github.com:443,objects.githubusercontent.com:443,release-assets.githubusercontent.com:443,mise-versions.jdx.dev:443,nodejs.org:443
+JAVA_HOSTS=mise-java.jdx.dev:443,download.java.net:443,services.gradle.org:443,downloads.gradle.org:443
 install='
 case $(uname -m) in
 aarch64 | arm64) arch=arm64 sum=c1a0fa92aa8002c79511d26115eefe2663451b315323ba7107631e388d30f9ec ;;
@@ -423,6 +546,17 @@ chmod +x mise
 export MISE_DATA_DIR=$PWD/data MISE_YES=1
 ./mise install node@22 || exit 3
 ./mise exec node@22 -- node --version'
+
+gradle='
+sudo -n sh -c "mkdir -p /sys/fs/cgroup/flow-G && echo \$1 >/sys/fs/cgroup/flow-G/cgroup.procs" sh $$ || exit 1
+'"${install%./mise install*}"'
+./mise install java@21 gradle@8.14 || exit 3
+mkdir -p project/src/main/kotlin && cd project || exit 1
+echo "rootProject.name = \"trial\"" >settings.gradle.kts
+echo "plugins { kotlin(\"jvm\") version \"2.2.0\" }
+repositories { mavenCentral() }" >build.gradle.kts
+echo "fun main() = println(1)" >src/main/kotlin/Main.kt
+../mise exec java@21 gradle@8.14 -- gradle --console=plain compileKotlin'
 
 for t in "${trials[@]}"; do
 	echo "== $t" | tee -a "$out/report"
