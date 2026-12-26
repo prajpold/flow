@@ -21,6 +21,10 @@ func (r Repo) WriteBundle(ctx context.Context, branch string, out io.Writer) err
 	return pipe(ctx, r.Command(ctx, "bundle", "create", "--quiet", "-", "refs/heads/"+branch), out)
 }
 
+func (r Repo) Bundle(ctx context.Context, out io.Writer, revs ...string) error {
+	return pipe(ctx, r.Command(ctx, append([]string{"bundle", "create", "--quiet", "-"}, revs...)...), out)
+}
+
 func (r Repo) ImportBundle(ctx context.Context, branch, file string) (head string, err error) {
 	ref, tmp := "refs/heads/"+branch, "refs/flow/import/"+state.WorkspaceID(r.Root)
 	current, err := r.Resolve(ctx, branch)
