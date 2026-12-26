@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/prajpold/flow/internal/openspec"
 	"github.com/prajpold/flow/internal/sandbox"
@@ -259,6 +260,10 @@ func sbx(dir string, args []string) int {
 	case "stop":
 		if !exists(args[1]) {
 			return fail("no such sandbox: %s", args[1])
+		}
+		for read(dir, "hold-stop") != "" {
+			os.WriteFile(filepath.Join(dir, "at-stop"), nil, 0o600)
+			time.Sleep(20 * time.Millisecond)
 		}
 		end(dir, args[1], "")
 		status(args[1], "stopped")

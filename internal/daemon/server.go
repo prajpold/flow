@@ -176,16 +176,17 @@ func (s *Server) recoverTasks() {
 		if st.Legacy() || !st.Run.Active && !st.Phase.Working() {
 			continue
 		}
-		s.running.Go(func() {
-			e, err := s.task(s.workCtx, st.Slug, nil)
+		s.launch(api.Start{ID: "recover-" + st.Slug, Kind: api.KindRecover}, func(ctx context.Context, o *op) (any, error) {
+			o.add(api.Event{Task: st.Slug})
+			e, err := s.task(ctx, st.Slug, nil)
 			if err == nil {
-				err = e.Recover(s.workCtx)
+				err = e.Recover(ctx)
 			}
 			var held *state.LockedError
 			if err != nil && !errors.As(err, &held) {
 				s.log("work of task %s was interrupted earlier and could not be closed: %v", st.Slug, err)
 			}
-			s.kick()
+			return nil, err
 		})
 	}
 }

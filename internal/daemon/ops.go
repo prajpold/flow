@@ -111,7 +111,7 @@ func (o *op) item() (it api.Item, task string, making bool) {
 func (o *op) leads() bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return o.kind == api.KindCreate || o.kind == api.KindAct && o.leading
+	return o.kind == api.KindCreate || o.kind == api.KindRecover || o.kind == api.KindAct && o.leading
 }
 
 func (o *op) lead() {
@@ -465,7 +465,9 @@ func (s *Server) interrupt(task string, except *op) (mine []*op, err error) {
 		}
 	}
 	for _, o := range mine {
-		o.stop(engine.ErrStopped)
+		if o.kind != api.KindRecover {
+			o.stop(engine.ErrStopped)
+		}
 	}
 	return mine, nil
 }

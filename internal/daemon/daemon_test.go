@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -21,7 +23,16 @@ import (
 	"github.com/prajpold/flow/internal/sock"
 )
 
-func TestMain(m *testing.M) { daemontest.Main(m) }
+func TestMain(m *testing.M) {
+	if root := os.Getenv("FLOW_TEST_LAB"); root != "" && len(os.Args) == 2 && os.Args[1] == "tui" {
+		if err := window(root); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	daemontest.Main(m)
+}
 
 func want(t *testing.T, err error, code api.Code) {
 	t.Helper()
@@ -222,6 +233,37 @@ func TestKilledDaemonRecovers(t *testing.T) {
 	})
 	l.Free("code")
 	daemontest.Must(t, act(c, t.Context(), api.Act{Task: slug, Action: api.ActResume}))
+	l.Phase(slug, api.HumanReview)
+}
+
+func TestRecoveredTaskWaitsForTheEndOfItsWork(t *testing.T) {
+	l := daemontest.New(t, "api")
+	c := l.Client()
+	latest, _ := watch(t, c)
+	slug := l.Create(c, "Slow recovery", "me/api")
+	l.Hold("code")
+	ref := planRef(t, c, slug)
+	ended := make(chan error, 1)
+	go func() { ended <- act(l.Client(), t.Context(), api.Act{Task: slug, Action: api.ActApprove, Plan: ref}) }()
+	l.Reached("code")
+	l.Hold("stop")
+	l.Kill()
+	want(t, <-ended, api.CodeLost)
+	l.Reached("stop")
+	l.Free("code")
+	time.Sleep(1200 * time.Millisecond)
+	if it := latest().Items[0]; it.Group != api.GroupWorking {
+		t.Fatalf("the window shows an unfinished recovery as ready: %+v", it)
+	}
+	resumed := make(chan error, 1)
+	go func() { resumed <- act(l.Client(), t.Context(), api.Act{Task: slug, Action: api.ActRetry}) }()
+	select {
+	case err := <-resumed:
+		t.Fatal("the resume did not wait:", err)
+	case <-time.After(700 * time.Millisecond):
+	}
+	l.Free("stop")
+	daemontest.Must(t, <-resumed)
 	l.Phase(slug, api.HumanReview)
 }
 
@@ -500,51 +542,56 @@ func TestMergeIsNotDeletedNorRepeated(t *testing.T) {
 	for _, moment := range []string{"pre-receive", "post-receive"} {
 		t.Run(moment, func(t *testing.T) {
 			l := daemontest.New(t, "api")
-			c := l.Client()
-			slug, info := accepted(t, l, c)
-			at, hold := filepath.Join(l.Root, "at-push"), filepath.Join(l.Root, "hold-push")
-			daemontest.Must(t, os.WriteFile(hold, nil, 0o600))
-			hook := "#!/bin/sh\ncat >/dev/null\n: >'" + at + "'\nwhile [ -e '" + hold + "' ]; do sleep 0.05; done\n"
-			path := filepath.Join(l.Remote("api"), "hooks", moment)
-			daemontest.Must(t, os.MkdirAll(filepath.Dir(path), 0o700))
-			daemontest.Must(t, os.WriteFile(path, []byte(hook), 0o700))
-			ended := make(chan error, 1)
-			go func() {
-				_, err := c.Run(t.Context(), api.KindAccept, api.MergeRequest{Task: slug, Info: info}, nil)
-				ended <- err
-			}()
-			l.Until("the push has begun", func() bool { _, err := os.Stat(at); return err == nil })
-			_, err := c.Run(t.Context(), api.KindDelete, deletion(l, slug), nil)
-			if err == nil || !strings.Contains(err.Error(), "sending the code") || l.State(slug).Removing {
-				t.Fatal("a task was deleted during its merge:", err)
-			}
-			l.Kill()
-			want(t, <-ended, api.CodeLost)
-			os.Remove(hold)
-			if _, err := c.Connect(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			time.Sleep(300 * time.Millisecond)
-			var task api.Task
-			daemontest.Must(t, c.Call(t.Context(), api.CallTask, api.Target{Task: slug}, &task))
-			if task.State.Merged() {
-				t.Fatal("the task claims a merge that flow did not see")
-			}
-			kind, preview := api.KindAccept, api.KindAcceptPreview
-			if task.State.Phase == api.Done {
-				kind, preview = api.KindMerge, api.KindMergePreview
-			}
-			raw, err := c.Run(t.Context(), preview, api.Target{Task: slug}, nil)
-			daemontest.Must(t, err)
-			daemontest.Must(t, json.Unmarshal(raw, &info))
-			_, err = c.Run(t.Context(), kind, api.MergeRequest{Task: slug, Info: info}, nil)
-			daemontest.Must(t, err)
-			if got := l.Git(l.Remote("api"), "rev-list", "--count", "--merges", "main"); got != "1" {
-				t.Fatal("merges:", got)
-			}
-			if st := l.State(slug); !st.Merged() || st.Repos[0].MergeCommit != l.Git(l.Remote("api"), "rev-parse", "main") {
-				t.Fatalf("%+v", st)
-			}
+			killedMerge(t, l, l.Client(), moment, 1)
 		})
+	}
+}
+
+func killedMerge(t *testing.T, l *daemontest.Lab, c *client.Client, moment string, merges int) {
+	t.Helper()
+	slug, info := accepted(t, l, c)
+	at, hold := filepath.Join(l.Root, "at-"+moment), filepath.Join(l.Root, "hold-"+moment)
+	daemontest.Must(t, os.WriteFile(hold, nil, 0o600))
+	hook := "#!/bin/sh\ncat >/dev/null\n: >'" + at + "'\nwhile [ -e '" + hold + "' ]; do sleep 0.05; done\n"
+	path := filepath.Join(l.Remote("api"), "hooks", moment)
+	daemontest.Must(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	daemontest.Must(t, os.WriteFile(path, []byte(hook), 0o700))
+	ended := make(chan error, 1)
+	go func() {
+		_, err := c.Run(t.Context(), api.KindAccept, api.MergeRequest{Task: slug, Info: info}, nil)
+		ended <- err
+	}()
+	l.Until("the push has begun", func() bool { _, err := os.Stat(at); return err == nil })
+	_, err := c.Run(t.Context(), api.KindDelete, deletion(l, slug), nil)
+	if err == nil || !strings.Contains(err.Error(), "sending the code") || l.State(slug).Removing {
+		t.Fatal("a task was deleted during its merge:", err)
+	}
+	l.Kill()
+	want(t, <-ended, api.CodeLost)
+	os.Remove(hold)
+	os.Remove(path)
+	if _, err := c.Connect(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	var task api.Task
+	daemontest.Must(t, c.Call(t.Context(), api.CallTask, api.Target{Task: slug}, &task))
+	if task.State.Merged() {
+		t.Fatal("the task claims a merge that flow did not see")
+	}
+	kind, preview := api.KindAccept, api.KindAcceptPreview
+	if task.State.Phase == api.Done {
+		kind, preview = api.KindMerge, api.KindMergePreview
+	}
+	raw, err := c.Run(t.Context(), preview, api.Target{Task: slug}, nil)
+	daemontest.Must(t, err)
+	daemontest.Must(t, json.Unmarshal(raw, &info))
+	_, err = c.Run(t.Context(), kind, api.MergeRequest{Task: slug, Info: info}, nil)
+	daemontest.Must(t, err)
+	if got := l.Git(l.Remote("api"), "rev-list", "--count", "--merges", "main"); got != strconv.Itoa(merges) {
+		t.Fatal("merges:", got)
+	}
+	if st := l.State(slug); !st.Merged() || st.Repos[0].MergeCommit != l.Git(l.Remote("api"), "rev-parse", "main") {
+		t.Fatalf("%+v", st)
 	}
 }

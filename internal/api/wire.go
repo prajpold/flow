@@ -227,6 +227,7 @@ const (
 	KindCreate        Kind = "create"
 	KindAct           Kind = "act"
 	KindDelete        Kind = "delete"
+	KindRecover       Kind = "recover"
 	KindCheck         Kind = "check"
 	KindAcceptPreview Kind = "accept-preview"
 	KindAccept        Kind = "accept"

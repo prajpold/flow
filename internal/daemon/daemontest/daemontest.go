@@ -38,7 +38,9 @@ result() { printf '%s\n' '{"type":"result","subtype":"success","is_error":false,
 printf '%s\n' '{"type":"system","subtype":"init","apiKeySource":"none","claude_code_version":"2.1.300","model":"fake","tools":["Read"],"mcp_servers":[]}'
 cat >"$HOME/prompt"
 env >"$HOME/env"
-hold() { : >"$FAKE_BOX/../../at-$1"; while [ -e "$FAKE_BOX/../../hold-$1" ]; do sleep 0.05; done; }
+marks=$HOME
+[ -z "$FAKE_BOX" ] || marks=$FAKE_BOX/../..
+hold() { : >"$marks/at-$1"; while [ -e "$marks/hold-$1" ]; do sleep 0.05; done; }
 case "$*" in
 *out_of_scope*)
 	hold plan
@@ -59,6 +61,7 @@ esac
 type settings struct {
 	Root string
 	Sbx  string
+	Real string
 	Hub  []github.Repository
 }
 
@@ -76,6 +79,12 @@ func (h hub) Repository(_ context.Context, name string) (github.Repository, erro
 }
 
 func (s settings) host() host.Host {
+	if s.Real != "" {
+		return host.Host{
+			Home: filepath.Join(s.Root, "home"), Config: func() (config.User, error) { return config.DefaultUser(), nil },
+			Sbx: sandbox.CLI{Program: s.Sbx}, GitHub: hub(s.Hub), Sandbox: s.Real,
+		}
+	}
 	return host.Host{
 		Home: filepath.Join(s.Root, "home"), Config: func() (config.User, error) { return config.DefaultUser(), nil },
 		Sbx: sandbox.CLI{Program: filepath.Join(s.Sbx, "sbx")}, GitHub: hub(s.Hub),
@@ -118,9 +127,21 @@ type Lab struct {
 	T    testing.TB
 	Root string
 	Sbx  *sbxtest.Fake
+	wait time.Duration
 }
 
 func New(t testing.TB, names ...string) *Lab {
+	t.Helper()
+	return create(t, false, names)
+}
+
+func NewReal(t testing.TB, names ...string) *Lab {
+	t.Helper()
+	sbxtest.NeedReal(t)
+	return create(t, true, names)
+}
+
+func create(t testing.TB, real bool, names []string) *Lab {
 	t.Helper()
 	base, err := filepath.EvalSymlinks("/tmp")
 	Must(t, err)
@@ -133,9 +154,15 @@ func New(t testing.TB, names ...string) *Lab {
 	t.Setenv("XDG_CONFIG_HOME", home)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	Must(t, os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[user]\nname = Test\nemail = test@example.com\n[commit]\ngpgsign = false\n"), 0o600))
-	l := &Lab{T: t, Root: root, Sbx: sbxtest.New(t)}
-	l.Sbx.Program("claude", claude)
-	s := settings{Root: root, Sbx: l.Sbx.Dir}
+	l, s := &Lab{T: t, Root: root, wait: 20 * time.Second}, settings{Root: root}
+	if real {
+		l.wait = 2 * time.Minute
+		s.Sbx, s.Real = sbxtest.Real(t, root, claude)
+	} else {
+		l.Sbx = sbxtest.New(t)
+		l.Sbx.Program("claude", claude)
+		s.Sbx = l.Sbx.Dir
+	}
 	for i, name := range names {
 		src := filepath.Join(root, "src", name)
 		Must(t, os.MkdirAll(filepath.Join(src, ".flow"), 0o700))
@@ -210,7 +237,7 @@ func (l *Lab) Kill() {
 
 func (l *Lab) Until(what string, ok func() bool) {
 	l.T.Helper()
-	for until := time.Now().Add(20 * time.Second); time.Now().Before(until); time.Sleep(20 * time.Millisecond) {
+	for until := time.Now().Add(l.wait); time.Now().Before(until); time.Sleep(20 * time.Millisecond) {
 		if ok() {
 			return
 		}
@@ -219,25 +246,54 @@ func (l *Lab) Until(what string, ok func() bool) {
 	l.T.Fatalf("not in time: %s\n%s", what, log)
 }
 
-func (l *Lab) box(name string) string { return filepath.Join(l.Sbx.Home("flow"), name) }
-
 func (l *Lab) mark(name string) string { return filepath.Join(l.Sbx.Dir, name) }
+
+func (l *Lab) InBox(script string) string {
+	l.T.Helper()
+	cmd := exec.Command(l.Host.Sbx.Program, "--no-input", "exec", "-i", "--no-progress", l.Sandbox, "--", "sh", "-c", `cd "$HOME" && `+script)
+	out, err := cmd.Output()
+	if err != nil {
+		l.T.Fatalf("%s: %v", script, err)
+	}
+	return strings.TrimSpace(string(out))
+}
 
 func (l *Lab) Hold(phase string) {
 	l.T.Helper()
+	if l.Sbx == nil {
+		l.InBox("rm -f at-" + phase + " && : >hold-" + phase)
+		return
+	}
 	os.Remove(l.mark("at-" + phase))
-	Must(l.T, os.WriteFile(l.mark("hold-"+phase), nil, 0o600))
+	Must(l.T, os.WriteFile(l.mark("hold-"+phase), []byte("yes"), 0o600))
 }
 
-func (l *Lab) Free(phase string) { os.Remove(l.mark("hold-" + phase)) }
+func (l *Lab) Free(phase string) {
+	l.T.Helper()
+	if l.Sbx == nil {
+		l.InBox("rm -f hold-" + phase)
+		return
+	}
+	os.Remove(l.mark("hold-" + phase))
+}
 
 func (l *Lab) Reached(phase string) {
 	l.T.Helper()
-	l.Until("Claude reaches "+phase, func() bool { _, err := os.Stat(l.mark("at-" + phase)); return err == nil })
+	l.Until("Claude reaches "+phase, func() bool {
+		if l.Sbx == nil {
+			return l.InBox("[ ! -e at-"+phase+" ] || echo yes") == "yes"
+		}
+		_, err := os.Stat(l.mark("at-" + phase))
+		return err == nil
+	})
 }
 
 func (l *Lab) BoxFile(name string) string {
-	data, _ := os.ReadFile(l.box(name))
+	l.T.Helper()
+	if l.Sbx == nil {
+		return l.InBox("cat " + name)
+	}
+	data, _ := os.ReadFile(filepath.Join(l.Sbx.Home("flow"), name))
 	return string(data)
 }
 
