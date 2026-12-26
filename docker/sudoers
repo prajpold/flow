@@ -1,4 +1,0 @@
-Defaults use_pty
-Defaults env_reset
-Defaults secure_path="/usr/local/bin:/usr/bin:/bin"
-flow ALL=(%flow-agents,flow-tools) NOPASSWD: ALL

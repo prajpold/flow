@@ -3,44 +3,36 @@ package tools
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
-
-	"github.com/prajpold/flow/internal/box"
 )
 
 const (
-	root     = "/opt/flow-tools"
-	basePath = "/usr/local/bin:/usr/bin:/bin"
-
+	miseVersion    = "2026.12.17"
 	installTimeout = 5 * time.Minute
 	envTimeout     = time.Minute
-	lockPoll       = 200 * time.Millisecond
 	maxEnv         = 256 << 10
 )
 
-type Installer struct {
-	User interface {
-		Script(ctx context.Context, in io.Reader, out io.Writer, script string, args ...string) error
-		KillAll(ctx context.Context) error
-	}
-	Lock    string
-	Log     io.Writer
-	Timeout time.Duration
+type Box interface {
+	Exec(ctx context.Context, runID, script string, args []string, in io.Reader, out, errOut io.Writer) (exitCode int, err error)
+	Script(ctx context.Context, in io.Reader, out io.Writer, script string, args ...string) error
 }
 
-func New(lock string, log io.Writer) Installer {
-	return Installer{User: box.Installer(), Lock: lock, Log: log, Timeout: installTimeout}
+type Installer struct {
+	Box     Box
+	Home    string
+	Log     io.Writer
+	Timeout time.Duration
 }
 
 var (
@@ -72,20 +64,57 @@ func list(tools map[string]string) ([]string, error) {
 	return specs, nil
 }
 
+var miseHosts = []string{
+	"github.com:443", "api.github.com:443", "objects.githubusercontent.com:443", "release-assets.githubusercontent.com:443",
+	"mise-versions.jdx.dev:443",
+}
+
+var toolHosts = map[string][]string{
+	"node":   {"nodejs.org:443"},
+	"java":   {"mise-java.jdx.dev:443", "download.java.net:443", "download.oracle.com:443", "api.adoptium.net:443", "cdn.azul.com:443", "corretto.aws:443"},
+	"go":     {"go.dev:443", "dl.google.com:443"},
+	"ruby":   {"cache.ruby-lang.org:443"},
+	"gradle": {"services.gradle.org:443", "downloads.gradle.org:443"},
+	"maven":  {"archive.apache.org:443", "dlcdn.apache.org:443"},
+}
+
+func Hosts(tools map[string]string) []string {
+	if len(tools) == 0 {
+		return nil
+	}
+	hosts := slices.Clone(miseHosts)
+	for _, name := range slices.Sorted(maps.Keys(tools)) {
+		hosts = append(hosts, toolHosts[name]...)
+	}
+	return hosts
+}
+
 const miseEnv = `
-umask 022
-mkdir -p tmp || fail "cannot write to $HOME"
-export MISE_DATA_DIR="$HOME/data" MISE_CACHE_DIR="$HOME/cache" MISE_STATE_DIR="$HOME/state" MISE_CONFIG_DIR="$HOME/config" MISE_YES=1
+r=$HOME/.flow/mise
+mkdir -p "$r/config" && cd "$r/config" || exit 1
+export MISE_DATA_DIR="$r/data" MISE_CACHE_DIR="$r/cache" MISE_STATE_DIR="$r/state" MISE_CONFIG_DIR="$r/config" MISE_YES=1
+export MISE_GLOBAL_CONFIG_FILE="$r/config/none.toml" MISE_SYSTEM_CONFIG_FILE="$r/config/none.toml"
+`
+
+const setupScript = miseEnv + `
+[ ! -x "$r/mise" ] || exit 0
+case $(uname -m) in
+x86_64) arch=x64 sum=ac8c8d3859655706a4c3961d36371f81f6fed945150c87162c17050894783db8 ;;
+aarch64|arm64) arch=arm64 sum=c1a0fa92aa8002c79511d26115eefe2663451b315323ba7107631e388d30f9ec ;;
+*) echo "no mise for this processor" >&2; exit 1 ;;
+esac
+curl -fsSL --retry 2 -o "$r/mise.part" "https://github.com/jdx/mise/releases/download/v$1/mise-v$1-linux-$arch" || exit 1
+echo "$sum  $r/mise.part" | sha256sum -c - >/dev/null || { echo "mise has a wrong checksum" >&2; exit 1; }
+chmod 755 "$r/mise.part" && mv "$r/mise.part" "$r/mise"
 `
 
 const installScript = miseEnv + `
-rm -rf tmp/* config
-exec mise install "$@" </dev/null 2>&1
+exec "$r/mise" install "$1" </dev/null
 `
 
 const envScript = miseEnv + `
 export MISE_OFFLINE=1 MISE_AUTO_INSTALL=0
-exec mise env --json "$@" </dev/null
+exec "$r/mise" env --json "$@" </dev/null
 `
 
 func (i Installer) Install(ctx context.Context, tools map[string]string) error {
@@ -93,39 +122,54 @@ func (i Installer) Install(ctx context.Context, tools map[string]string) error {
 	if err != nil || len(specs) == 0 {
 		return err
 	}
-	unlock, err := lockFile(ctx, i.Lock)
-	if err != nil {
+	if err := i.twice(ctx, "mise", setupScript, miseVersion); err != nil {
 		return err
 	}
-	defer unlock()
 	for _, spec := range specs {
-		log := &tail{max: 4 << 10}
-		out := io.Writer(log)
-		if i.Log != nil {
-			out = io.MultiWriter(log, i.Log)
-		}
-		if err = i.install(ctx, out, spec); err != nil && ctx.Err() == nil {
-			fmt.Fprintf(out, "flow: %v, trying again\n", err)
-			err = i.install(ctx, out, spec)
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if err != nil {
-			return fmt.Errorf("installing %s: %w\n%s", spec, err, log)
+		if err := i.twice(ctx, spec, installScript, spec); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-func (i Installer) install(ctx context.Context, out io.Writer, spec string) error {
-	limited, cancel := context.WithTimeout(ctx, i.Timeout)
-	defer cancel()
-	err := i.User.Script(limited, nil, out, installScript, spec)
-	if limited.Err() != nil && ctx.Err() == nil {
-		err = fmt.Errorf("no result within %s", i.Timeout)
+func (i Installer) twice(ctx context.Context, name, script string, args ...string) error {
+	log := &tail{max: 4 << 10}
+	out := io.Writer(log)
+	if i.Log != nil {
+		out = io.MultiWriter(log, i.Log)
 	}
-	return errors.Join(err, i.User.KillAll(ctx))
+	err := i.install(ctx, out, script, args)
+	if err != nil && ctx.Err() == nil {
+		fmt.Fprintf(out, "flow: %v, trying again\n", err)
+		err = i.install(ctx, out, script, args)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		return fmt.Errorf("installing %s: %w\n%s", name, err, log)
+	}
+	return nil
+}
+
+func (i Installer) install(ctx context.Context, out io.Writer, script string, args []string) error {
+	limit := i.Timeout
+	if limit == 0 {
+		limit = installTimeout
+	}
+	limited, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	code, err := i.Box.Exec(limited, rand.Text(), "exec 2>&1\n"+script, args, nil, out, out)
+	switch {
+	case limited.Err() != nil && ctx.Err() == nil:
+		return fmt.Errorf("no result within %s", limit)
+	case err != nil:
+		return err
+	case code != 0:
+		return fmt.Errorf("exit code %d", code)
+	}
+	return nil
 }
 
 func (i Installer) Env(ctx context.Context, tools map[string]string) ([]string, error) {
@@ -133,35 +177,32 @@ func (i Installer) Env(ctx context.Context, tools map[string]string) ([]string, 
 	if err != nil || len(specs) == 0 {
 		return nil, err
 	}
-	unlock, err := lockFile(ctx, i.Lock)
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
 	ctx, cancel := context.WithTimeout(ctx, envTimeout)
 	defer cancel()
 	out := &tail{max: maxEnv}
-	if err := i.User.Script(ctx, nil, out, envScript, specs...); err != nil {
+	if err := i.Box.Script(ctx, nil, out, envScript, specs...); err != nil {
 		return nil, fmt.Errorf("mise env: %w", err)
 	}
-	return parseEnv(out.data)
+	return parseEnv(out.data, i.Home+"/.flow/mise/data/installs/")
 }
 
-func parseEnv(data []byte) ([]string, error) {
+func parseEnv(data []byte, root string) ([]string, error) {
 	var vars map[string]string
 	if err := json.Unmarshal(bytes.TrimSpace(data), &vars); err != nil {
 		return nil, fmt.Errorf("mise env returned a wrong result: %w", err)
 	}
+	installed := false
 	var dirs []string
 	for _, dir := range filepath.SplitList(vars["PATH"]) {
-		if dir == filepath.Clean(dir) && strings.HasPrefix(dir, root+"/data/installs/") {
+		if dir == filepath.Clean(dir) && filepath.IsAbs(dir) {
+			installed = installed || strings.HasPrefix(dir, root)
 			dirs = append(dirs, dir)
 		}
 	}
-	if len(dirs) == 0 {
+	if !installed {
 		return nil, errors.New("the tools are not installed")
 	}
-	env := []string{"PATH=" + strings.Join(dirs, ":") + ":" + basePath}
+	env := []string{"PATH=" + strings.Join(dirs, ":")}
 	for _, name := range slices.Sorted(maps.Keys(vars)) {
 		value := vars[name]
 		if envName.MatchString(name) && !strings.ContainsRune(value, 0) && !reserved(name) {
@@ -182,32 +223,6 @@ func reserved(name string) bool {
 		}
 	}
 	return false
-}
-
-func lockFile(ctx context.Context, path string) (func(), error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, err
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	for {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			return func() { f.Close() }, nil
-		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) {
-			f.Close()
-			return nil, err
-		}
-		select {
-		case <-ctx.Done():
-			f.Close()
-			return nil, ctx.Err()
-		case <-time.After(lockPoll):
-		}
-	}
 }
 
 type tail struct {

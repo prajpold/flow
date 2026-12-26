@@ -1,4 +1,4 @@
-package box
+package sandbox
 
 import (
 	"bufio"
@@ -20,10 +20,10 @@ type Source interface {
 }
 
 type Clone struct {
-	User User
-	Dir  string
-	Git  Source
-	Tmp  string
+	Box Box
+	Dir string
+	Git Source
+	Tmp string
 }
 
 const (
@@ -100,7 +100,7 @@ func (c Clone) send(ctx context.Context, revs []string, script string, args ...s
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	return c.User.Script(ctx, f, io.Discard, script, args...)
+	return c.Box.Script(ctx, f, io.Discard, script, args...)
 }
 
 func (c Clone) temp() (*os.File, error) {
@@ -128,7 +128,7 @@ cat >"$1"
 `
 
 func (c Clone) WriteFile(ctx context.Context, name string, content io.Reader) error {
-	return c.User.Script(ctx, content, io.Discard, writeFileScript, c.Dir, name)
+	return c.Box.Script(ctx, content, io.Discard, writeFileScript, c.Dir, name)
 }
 
 const stateScript = enterClone + `
@@ -138,7 +138,7 @@ g -c core.fileMode=true status --porcelain --untracked-files=all --ignore-submod
 
 func (c Clone) State(ctx context.Context) (head string, changes []string, err error) {
 	var out bytes.Buffer
-	if err := c.User.Script(ctx, nil, &limited{w: &out, left: maxChanges}, stateScript, c.Dir); err != nil {
+	if err := c.Box.Script(ctx, nil, &capped{w: &out, left: maxChanges}, stateScript, c.Dir); err != nil {
 		return "", nil, err
 	}
 	head, rest, _ := strings.Cut(out.String(), "\n")
@@ -168,7 +168,7 @@ g commit -q --no-verify -m "$1" || fail "git commit failed in $dir"
 `
 
 func (c Clone) CommitLeftovers(ctx context.Context, message string) error {
-	return c.User.Script(ctx, nil, io.Discard, leftoversScript, c.Dir, message)
+	return c.Box.Script(ctx, nil, io.Discard, leftoversScript, c.Dir, message)
 }
 
 const bundleScript = enterClone + `
@@ -191,8 +191,8 @@ func (c Clone) Import(ctx context.Context, branch, since string) (string, error)
 		return "", err
 	}
 	defer drop(f)
-	out := &split{rest: &limited{w: f, left: maxBundle}}
-	if err := c.User.Script(ctx, nil, out, bundleScript, c.Dir, branch, since); err != nil {
+	out := &split{rest: &capped{w: f, left: maxBundle}}
+	if err := c.Box.Script(ctx, nil, out, bundleScript, c.Dir, branch, since); err != nil {
 		return "", err
 	}
 	switch string(out.line) {
@@ -231,16 +231,4 @@ func (s *split) Write(p []byte) (int, error) {
 		}
 	}
 	return n, nil
-}
-
-type limited struct {
-	w    io.Writer
-	left int64
-}
-
-func (l *limited) Write(p []byte) (int, error) {
-	if l.left -= int64(len(p)); l.left < 0 {
-		return 0, errors.New("the agent sent too much data")
-	}
-	return l.w.Write(p)
 }

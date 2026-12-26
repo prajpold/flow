@@ -1,35 +1,34 @@
 package tools
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
-	"os"
-	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/prajpold/flow/internal/box"
 )
 
-type fakeUser struct {
+type fakeBox struct {
 	calls  [][]string
-	kills  int
-	answer func(ctx context.Context, n int, out io.Writer) error
+	answer func(ctx context.Context, n int, out io.Writer) (int, error)
 }
 
-func (f *fakeUser) Script(ctx context.Context, _ io.Reader, out io.Writer, _ string, args ...string) error {
+func (f *fakeBox) Exec(ctx context.Context, _, _ string, args []string, _ io.Reader, out, _ io.Writer) (int, error) {
 	f.calls = append(f.calls, args)
 	return f.answer(ctx, len(f.calls), out)
 }
 
-func (f *fakeUser) KillAll(context.Context) error { f.kills++; return nil }
+func (f *fakeBox) Script(_ context.Context, _ io.Reader, out io.Writer, _ string, args ...string) error {
+	f.calls = append(f.calls, args)
+	_, err := io.WriteString(out, `{"PATH":"/home/agent/.flow/mise/data/installs/node/22/bin:/usr/bin"}`)
+	return err
+}
 
-func installer(t *testing.T, answer func(ctx context.Context, n int, out io.Writer) error) (Installer, *fakeUser) {
-	f := &fakeUser{answer: answer}
-	return Installer{User: f, Lock: filepath.Join(t.TempDir(), "locks", "tools.lock"), Timeout: 50 * time.Millisecond}, f
+func installer(answer func(ctx context.Context, n int, out io.Writer) (int, error)) (Installer, *fakeBox) {
+	f := &fakeBox{answer: answer}
+	return Installer{Box: f, Home: "/home/agent", Timeout: 50 * time.Millisecond}, f
 }
 
 func TestValidate(t *testing.T) {
@@ -46,97 +45,72 @@ func TestValidate(t *testing.T) {
 }
 
 func TestInstallRetriesOnce(t *testing.T) {
-	i, f := installer(t, func(ctx context.Context, n int, out io.Writer) error {
-		if n == 1 {
+	i, f := installer(func(ctx context.Context, n int, _ io.Writer) (int, error) {
+		if n == 2 {
 			<-ctx.Done()
-			return ctx.Err()
+			return 0, ctx.Err()
 		}
-		return nil
+		return 0, nil
 	})
 	if err := i.Install(t.Context(), map[string]string{"node": "22", "java": "21"}); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.calls) != 3 || f.calls[0][0] != "java@21" || f.calls[1][0] != "java@21" || f.calls[2][0] != "node@22" || f.kills != 3 {
-		t.Fatal(f.calls, f.kills)
+	var got []string
+	for _, c := range f.calls {
+		got = append(got, c[0])
+	}
+	if !slices.Equal(got, []string{miseVersion, "java@21", "java@21", "node@22"}) {
+		t.Fatal(got)
 	}
 
-	i, f = installer(t, func(_ context.Context, _ int, out io.Writer) error {
+	i, f = installer(func(_ context.Context, n int, out io.Writer) (int, error) {
+		if n == 1 {
+			return 0, nil
+		}
 		io.WriteString(out, "mise: no such version\n")
-		return errors.New("exit status 1")
+		return 1, nil
 	})
-	if err := i.Install(t.Context(), map[string]string{"node": "0"}); err == nil || !strings.Contains(err.Error(), "no such version") || len(f.calls) != 2 {
+	if err := i.Install(t.Context(), map[string]string{"node": "0"}); err == nil || !strings.Contains(err.Error(), "no such version") || len(f.calls) != 3 {
+		t.Fatal(err, f.calls)
+	}
+
+	i, f = installer(nil)
+	if err := i.Install(t.Context(), nil); err != nil || len(f.calls) != 0 {
 		t.Fatal(err, f.calls)
 	}
 }
 
 func TestInstallCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
-	i, f := installer(t, func(context.Context, int, io.Writer) error { cancel(); return context.Canceled })
-	if err := i.Install(ctx, map[string]string{"node": "22"}); !errors.Is(err, context.Canceled) || len(f.calls) != 1 || f.kills != 1 {
-		t.Fatal(err, f.calls, f.kills)
+	i, f := installer(func(context.Context, int, io.Writer) (int, error) { cancel(); return 0, context.Canceled })
+	if err := i.Install(ctx, map[string]string{"node": "22"}); !errors.Is(err, context.Canceled) || len(f.calls) != 1 {
+		t.Fatal(err, f.calls)
 	}
 }
 
-func TestLock(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "tools.lock")
-	unlock, err := lockFile(t.Context(), path)
+func TestEnv(t *testing.T) {
+	i, f := installer(nil)
+	env, err := i.Env(t.Context(), map[string]string{"node": "22", "go": "1.25"})
+	if err != nil || len(env) != 1 || !slices.Equal(f.calls[0], []string{"go@1.25", "node@22"}) {
+		t.Fatal(env, err, f.calls)
+	}
+	root := "/home/agent/.flow/mise/data/installs/"
+	env, err = parseEnv([]byte(`{"PATH":"`+root+`node/22/bin:relative:/usr/bin:`+root+`../x","JAVA_HOME":"`+root+`java/21","ANTHROPIC_API_KEY":"x","HOME":"/x","LD_PRELOAD":"x","bad name":"x","GH_TOKEN":"x"}`), root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
-	defer cancel()
-	if _, err := lockFile(ctx, path); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatal(err)
-	}
-	unlock()
-	if unlock, err = lockFile(t.Context(), path); err != nil {
-		t.Fatal(err)
-	}
-	unlock()
-}
-
-func TestParseEnv(t *testing.T) {
-	env, err := parseEnv([]byte(`{"PATH":"/opt/flow-tools/data/installs/node/22/bin:/usr/bin:/opt/flow-tools/data/installs/../../x:/tasks/01/bin","JAVA_HOME":"/opt/flow-tools/data/installs/java/21","ANTHROPIC_API_KEY":"x","HOME":"/x","LD_PRELOAD":"x","bad name":"x","GH_TOKEN":"x"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := "PATH=/opt/flow-tools/data/installs/node/22/bin:" + basePath + "|JAVA_HOME=/opt/flow-tools/data/installs/java/21"
-	if got := strings.Join(env, "|"); got != want {
+	if got := strings.Join(env, "|"); got != "PATH="+root+"node/22/bin:/usr/bin|JAVA_HOME="+root+"java/21" {
 		t.Fatal(got)
 	}
 	for _, bad := range []string{"", "[]", `{"PATH":"/usr/bin"}`} {
-		if _, err := parseEnv([]byte(bad)); err == nil {
+		if _, err := parseEnv([]byte(bad), root); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
 	}
 }
 
-func TestInContainer(t *testing.T) {
-	if _, err := os.Stat("/etc/flow-image"); err != nil || os.Getenv("FLOW_REFUSED") != "" {
-		t.Skip("needs the flow container")
-	}
-	var log bytes.Buffer
-	i := New(filepath.Join(t.TempDir(), "tools.lock"), &log)
-	want := map[string]string{"node": "24.18.0"}
-	if err := i.Install(t.Context(), want); err != nil {
-		t.Fatal(err)
-	}
-	if err := i.Install(t.Context(), map[string]string{"node": "0.0.1"}); err == nil {
-		t.Fatal("installed a version that does not exist")
-	}
-	env, err := i.Env(t.Context(), want)
-	if err != nil {
-		t.Fatal(err)
-	}
-	u, err := box.Agent(30)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out bytes.Buffer
-	if err := u.With(env...).Script(t.Context(), nil, &out, `node --version; [ ! -w "$(command -v node)" ] || fail writable; npm --version >/dev/null`); err != nil || strings.TrimSpace(out.String()) != "v24.18.0" {
-		t.Fatal(err, out.String(), env)
-	}
-	if _, err := i.Env(t.Context(), map[string]string{"node": "20.0.0"}); err == nil {
-		t.Fatal("a tool that is not installed has an environment")
+func TestHosts(t *testing.T) {
+	if Hosts(nil) != nil || !slices.Contains(Hosts(map[string]string{"node": "22"}), "nodejs.org:443") {
+		t.Fatal(Hosts(nil))
 	}
 }
