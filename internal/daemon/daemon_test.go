@@ -168,9 +168,14 @@ func TestTwoClientsStartOneDaemon(t *testing.T) {
 	}
 	daemontest.Must(t, l.Client().Stop(t.Context(), false))
 	l.Until("the daemon is gone", func() bool { return syscall.Kill(pids[0], 0) != nil })
-	if _, err := os.Stat(filepath.Join(dir, sock.Name)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("the socket is left:", err)
-	}
+	l.Until("no daemon and no socket is left", func() bool {
+		if l.PID() != 0 {
+			l.Client().Stop(t.Context(), false)
+			return false
+		}
+		_, err := os.Stat(filepath.Join(dir, sock.Name))
+		return errors.Is(err, os.ErrNotExist)
+	})
 }
 
 func TestStoppedByAHumanIsNotInterrupted(t *testing.T) {

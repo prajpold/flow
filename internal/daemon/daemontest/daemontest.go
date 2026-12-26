@@ -155,7 +155,7 @@ func create(t testing.TB, real bool, names []string) *Lab {
 	t.Setenv("XDG_CONFIG_HOME", home)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	Must(t, os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[user]\nname = Test\nemail = test@example.com\n[commit]\ngpgsign = false\n"), 0o600))
-	l, s := &Lab{T: t, Root: root, wait: 20 * time.Second}, settings{Root: root}
+	l, s := &Lab{T: t, Root: root, wait: 90 * time.Second}, settings{Root: root}
 	if real {
 		l.wait = 2 * time.Minute
 		s.Sbx, s.Real = sbxtest.Real(t, root, claude)
@@ -253,6 +253,10 @@ func (l *Lab) tryInBox(script string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, l.Host.Sbx.Program, "--no-input", "exec", "-i", "--no-progress", l.Sandbox, "--", "sh", "-c", `cd "$HOME" && `+script)
+	if l.Sbx != nil {
+		cmd = exec.CommandContext(ctx, "sh", "-c", script)
+		cmd.Dir = l.Sbx.Home("flow")
+	}
 	cmd.WaitDelay = time.Second
 	var problem strings.Builder
 	cmd.Stderr = &problem

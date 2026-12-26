@@ -162,9 +162,50 @@ func killedInTheMiddle(t *testing.T, l *daemontest.Lab) {
 
 func TestKilledWindowAndDaemon(t *testing.T) { killedInTheMiddle(t, daemontest.New(t, "api")) }
 
+func deletedWhileWorking(t *testing.T, l *daemontest.Lab, c *client.Client) {
+	t.Helper()
+	kept, deleted := l.Create(c, "Keep me", "me/api"), l.Create(c, "Delete me", "me/api")
+	ended := make(chan error, 1)
+	l.Hold("code")
+	ref := planRef(t, c, kept)
+	go func() { ended <- act(l.Client(), t.Context(), api.Act{Task: kept, Action: api.ActApprove, Plan: ref}) }()
+	l.Reached("code")
+	l.Hold("code")
+	ref = planRef(t, c, deleted)
+	go act(l.Client(), t.Context(), api.Act{Task: deleted, Action: api.ActApprove, Plan: ref})
+	l.Reached("code")
+	st := l.State(deleted)
+	start := time.Now()
+	_, err := c.Run(t.Context(), api.KindDelete, deletion(l, deleted), nil)
+	daemontest.Must(t, err)
+	t.Logf("deleting a working task: %.1f s", time.Since(start).Seconds())
+	if l.State(deleted).Exists() {
+		t.Fatal("the task still exists")
+	}
+	left := `ls -d tasks/` + deleted + ` .flow/` + deleted + ` 2>/dev/null; git --git-dir="$(ls -d repos/*.git)" for-each-ref --format='%(refname:short)' 'refs/heads/` + st.Branch + `'; true`
+	if got := l.InBox(left); got != "" {
+		t.Fatalf("left in the sandbox: %q", got)
+	}
+	if got := l.Git(l.Store().RepoGit(st.Repos[0].ID), "log", "-1", "--format=%s", st.Branch); got != "agent work" {
+		t.Fatal("the commits were lost:", got)
+	}
+	l.Free("code")
+	daemontest.Must(t, <-ended)
+	l.Phase(kept, api.HumanReview)
+}
+
+func TestKilledTaskIsDeletedNextToAnother(t *testing.T) {
+	l := daemontest.New(t, "api")
+	deletedWhileWorking(t, l, l.Client())
+}
+
 func TestRealDaemon(t *testing.T) {
 	l := daemontest.NewReal(t, "api")
+	t.Setenv("SSH_AUTH_SOCK", "/somewhere/agent")
 	killedInTheMiddle(t, l)
+	if env := l.BoxFile("env"); env == "" || strings.Contains(env, "SSH_AUTH_SOCK") {
+		t.Fatal("the agent sees SSH_AUTH_SOCK")
+	}
 	c := l.Client()
 
 	data := host.DataDir(l.Home)
@@ -191,4 +232,5 @@ func TestRealDaemon(t *testing.T) {
 	start := time.Now()
 	killedMerge(t, l, c, "post-receive", 2)
 	t.Logf("a merge from a stopped sandbox: %.1f s", time.Since(start).Seconds())
+	deletedWhileWorking(t, l, c)
 }
