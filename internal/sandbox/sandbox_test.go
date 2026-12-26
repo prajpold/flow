@@ -478,7 +478,7 @@ func TestTwoTasksShareTheRepository(t *testing.T) {
 	must(t, a.Remove(ctx))
 	must(t, a.Box.Remove(ctx))
 	if got := output(t, b.Box, `cd "$1" && git for-each-ref --format='%(refname)' refs/heads && ls "$HOME/tasks" "$HOME/.flow"`, b.Dir); got !=
-		"refs/heads/other\n"+b.Box.HomeDir()+"/.flow:\nother-d4e5f6\n\n"+b.Box.HomeDir()+"/tasks:\nother-d4e5f6" {
+		"refs/heads/other\n"+b.Box.HomeDir()+"/.flow:\nother-d4e5f6\ntools\n\n"+b.Box.HomeDir()+"/tasks:\nother-d4e5f6" {
 		t.Fatal(got)
 	}
 	if w, err := a.State(ctx, start); err == nil {

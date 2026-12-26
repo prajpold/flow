@@ -546,7 +546,7 @@ func (e *Engine) Reset(ctx context.Context, force bool) error {
 		}
 		return s.update(func(st *state.State) {
 			old := *st
-			*st = state.State{Phase: state.Idle, Branch: old.Branch, Slug: old.Slug, PortBase: old.PortBase, Abandoned: force || old.Abandoned}
+			*st = state.State{Phase: state.Idle, Title: old.Title, Branch: old.Branch, Slug: old.Slug, PortBase: old.PortBase, Abandoned: force || old.Abandoned}
 			for _, r := range old.Repos {
 				st.Repos = append(st.Repos, state.Repo{
 					ID: r.ID, Name: r.Name, Main: r.Main, Dir: r.Dir, URL: r.URL, BaseBranch: r.BaseBranch, BaseCommit: r.BaseCommit, ImportedCommit: r.ImportedCommit,

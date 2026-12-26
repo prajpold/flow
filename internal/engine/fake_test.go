@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,6 +25,7 @@ const branch = "feat/x"
 var slug = state.Slug("project-1", branch)
 
 type gitWorld struct {
+	mu       sync.Mutex
 	t        *testing.T
 	repo     state.Repo
 	id       string
@@ -179,6 +181,8 @@ func (w *gitWorld) commit(on, tree string) string {
 }
 
 func (w *gitWorld) agentCommits(trees ...string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	for _, tree := range trees {
 		files := maps.Clone(w.spec[w.last()])
 		for name, text := range files {
@@ -348,6 +352,8 @@ func (f fakeAgentRepo) ArchiveChange(_ context.Context, change, _ string) (strin
 }
 
 func (f fakeAgentRepo) ReadFile(_ context.Context, name string) (string, error) {
+	f.g.mu.Lock()
+	defer f.g.mu.Unlock()
 	return f.g.spec[f.g.last()][name], nil
 }
 

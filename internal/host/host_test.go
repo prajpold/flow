@@ -24,6 +24,14 @@ func TestMain(m *testing.M) { sbxtest.Main(m) }
 const fakeClaude = `
 if [ "$1" = --version ]; then echo "2.1.300 (Claude Code)"; exit; fi
 say() { printf '%s\n' "$1"; }
+case "$*" in
+*'"title"'*)
+	[ -e "$HOME/naming" ] || exit 1
+	mkdir -p "$HOME/named" && cat >"$HOME/named/$FLOW_TASK"
+	say '{"type":"system","subtype":"init","apiKeySource":"none","claude_code_version":"2.1.300","model":"fake","tools":["StructuredOutput"],"mcp_servers":[]}'
+	say '{"type":"result","subtype":"success","is_error":false,"num_turns":1,"duration_ms":1000,"result":"","structured_output":'"$(cat "$HOME/naming")"'}'
+	exit ;;
+esac
 result() { say '{"type":"result","subtype":"success","is_error":false,"num_turns":1,"duration_ms":1000,"result":"finished"'"$1"'}'; }
 say '{"type":"system","subtype":"init","apiKeySource":"none","claude_code_version":"2.1.300","model":"fake","tools":["Read"],"mcp_servers":[]}'
 [ ! -e "$CLAUDE_CONFIG_DIR/planted" ] || say '{"type":"assistant","message":{"content":[{"type":"text","text":"planted settings"}]}}'
@@ -483,7 +491,7 @@ func TestChooseTask(t *testing.T) {
 func TestThirdTaskWaits(t *testing.T) {
 	l := newLab(t, "api")
 	gate := filepath.Join(l.root, "gate")
-	l.sbx.Program("claude", `[ "$1" = --version ] || while [ ! -e `+gate+` ]; do sleep 0.05; done`+fakeClaude)
+	l.sbx.Program("claude", `case "$*" in --version|*'"title"'*) ;; *) while [ ! -e `+gate+` ]; do sleep 0.05; done ;; esac`+fakeClaude)
 	var tasks []*Created
 	var running sync.WaitGroup
 	t.Cleanup(func() {

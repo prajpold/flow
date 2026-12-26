@@ -75,16 +75,9 @@ func (r Real) Overview() (Overview, error) {
 				return Overview{}, err
 			}
 		}
-		text, err := r.task(t.State.Slug).Read(state.TaskFile)
+		name, err := r.name(t.State)
 		if err != nil {
 			return Overview{}, err
-		}
-		name, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
-		if len(name) > nameBytes {
-			name = strings.ToValidUTF8(name[:nameBytes], "")
-		}
-		if name == "" {
-			name = t.State.Branch
 		}
 		label := labels[t.State.Main().ID]
 		if label == "" {
@@ -93,6 +86,24 @@ func (r Real) Overview() (Overview, error) {
 		out.Items = append(out.Items, Item{Name: name, Label: label, State: t.State, Running: t.Running})
 	}
 	return out, nil
+}
+
+func (r Real) name(st state.State) (string, error) {
+	if st.Title != "" {
+		return st.Title, nil
+	}
+	text, err := r.task(st.Slug).Read(state.TaskFile)
+	if err != nil {
+		return "", err
+	}
+	name, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
+	if len(name) > nameBytes {
+		name = strings.ToValidUTF8(name[:nameBytes], "")
+	}
+	if name == "" {
+		name = st.Branch
+	}
+	return name, nil
 }
 
 func (r Real) again(t repos.Task) (repos.Task, error) {

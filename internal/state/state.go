@@ -81,6 +81,7 @@ const (
 
 type State struct {
 	SchemaVersion int     `json:"schema_version"`
+	Title         string  `json:"title,omitempty"`
 	Branch        string  `json:"branch"`
 	Slug          string  `json:"slug"`
 	PortBase      int     `json:"port_base"`

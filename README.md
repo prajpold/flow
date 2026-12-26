@@ -60,7 +60,9 @@ flow merge
 flow clean
 ```
 
-`flow plan` takes the newest code from GitHub into flow's own clone. It does not look at your own copies of the repository and does not change them. The task gets a branch and a worktree in the sandbox, in a repository without a remote, and commits come back to flow after every step. The branch name comes from the first words of the description or from `--branch`; when it is taken, also on GitHub, it gets the next number.
+`flow plan` takes the newest code from GitHub into flow's own clone. It does not look at your own copies of the repository and does not change them. The task gets a branch and a worktree in the sandbox, in a repository without a remote, and commits come back to flow after every step.
+
+Claude Haiku first reads the description and gives the task a short English title, shown in `flow tui` and `flow status`, and a branch name, which also names the directory of the worktree. `--branch` sets your own branch name. When the name is taken, also on GitHub, it gets the next number. This call has no tools and uses little of the subscription limit. When it fails or takes longer than 90 seconds, or when the sandbox does not exist yet, flow uses the first words of the description instead and goes on.
 
 `flow show-plan` prints the plan with the code it refers to, and `--json` prints the data. `flow replan "<notes>"` sends the plan back, `flow rework "<notes>"` the code, and `flow resume "<hint>"` resumes stopped work with a hint. `flow shell` opens a shell in the sandbox, and `--port 3000` publishes a port of the sandbox on 127.0.0.1 while the shell is open. After you change something there, `flow verify` commits it and repeats tests and review.
 
