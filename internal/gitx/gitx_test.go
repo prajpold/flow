@@ -2,7 +2,9 @@ package gitx
 
 import (
 	"bytes"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -244,16 +246,6 @@ func TestImportRejects(t *testing.T) {
 			l.commit(l.agent, "agent on main")
 			return l.bundle(l.base + "..main")
 		},
-		".git file in the tree": func(l *lab) string {
-			blob := l.git(l.agent, "hash-object", "-w", "file")
-			cmd := exec.Command("git", "mktree")
-			cmd.Dir, cmd.Stdin = l.agent, strings.NewReader("100644 blob "+blob+"\t.git\n")
-			tree, err := cmd.Output()
-			must(l.t, err)
-			c := l.git(l.agent, "commit-tree", strings.TrimSpace(string(tree)), "-p", l.base, "-m", "bad")
-			l.git(l.agent, "update-ref", "refs/heads/feat/x", c)
-			return l.bundle(l.base + "..feat/x")
-		},
 		"garbage": func(l *lab) string {
 			l.write(l.t.TempDir(), "x", "")
 			file := filepath.Join(l.t.TempDir(), "bad.bundle")
@@ -274,6 +266,43 @@ func TestImportRejects(t *testing.T) {
 				t.Fatalf("host refs changed:\n%s\n%s", before, after)
 			}
 		})
+	}
+}
+
+func TestImportRejectsBadTrees(t *testing.T) {
+	for _, name := range []string{".git", ".GIT", "git~1", ".g\u200cit", ".", "..", "a/b"} {
+		for _, nested := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%q nested %v", name, nested), func(t *testing.T) {
+				l := newLab(t)
+				l.startAgent()
+				write := func(kind, content string) string {
+					cmd := exec.Command("git", "hash-object", "-t", kind, "-w", "--stdin", "--literally")
+					cmd.Dir, cmd.Stdin = l.agent, strings.NewReader(content)
+					out, err := cmd.Output()
+					must(t, err)
+					return strings.TrimSpace(string(out))
+				}
+				entry := func(mode, name, id string) string {
+					raw, err := hex.DecodeString(id)
+					must(t, err)
+					return mode + " " + name + "\x00" + string(raw)
+				}
+				tree := write("tree", entry("100644", name, write("blob", "x")))
+				if nested {
+					tree = write("tree", entry("40000", "dir", tree))
+				}
+				bad := l.git(l.agent, "commit-tree", tree, "-p", l.base, "-m", "bad")
+				hidden := l.git(l.agent, "commit-tree", l.base+"^{tree}", "-p", bad, "-m", "looks clean")
+				l.git(l.agent, "update-ref", "refs/heads/feat/x", hidden)
+				before := l.refs()
+				if got, err := l.r.ImportBundle(t.Context(), "feat/x", l.bundle(l.base+"..feat/x")); err == nil || !strings.Contains(err.Error(), "rejected objects") {
+					t.Fatal(got, err)
+				}
+				if after := l.refs(); after != before {
+					t.Fatalf("host refs changed:\n%s\n%s", before, after)
+				}
+			})
+		}
 	}
 }
 

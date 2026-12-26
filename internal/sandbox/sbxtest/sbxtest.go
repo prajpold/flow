@@ -26,7 +26,7 @@ type Fake struct {
 
 func Main(m *testing.M) {
 	dir, program := os.Getenv(variable), filepath.Base(os.Args[0])
-	if dir == "" && (program == "sbx" || program == "setsid") {
+	if !filepath.IsAbs(dir) && (program == "sbx" || program == "setsid") {
 		os.Exit(125)
 	}
 	switch program {

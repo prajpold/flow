@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -447,11 +448,16 @@ func TestThirdTaskWaits(t *testing.T) {
 	gate := filepath.Join(l.root, "gate")
 	l.sbx.Program("claude", `[ "$1" = --version ] || while [ ! -e `+gate+` ]; do sleep 0.05; done`+fakeClaude)
 	var tasks []*Created
+	var running sync.WaitGroup
+	t.Cleanup(func() {
+		os.WriteFile(gate, nil, 0o600)
+		running.Wait()
+	})
 	results := make(chan error, 3)
 	for _, name := range []string{"One", "Two", "Three"} {
 		c := l.create(name, "api")
 		tasks = append(tasks, c)
-		go func() { results <- c.Plan(context.WithoutCancel(t.Context()), name) }()
+		running.Go(func() { results <- c.Plan(context.WithoutCancel(t.Context()), name) })
 		for i := 0; ; i++ {
 			st, _, err := c.Status(t.Context())
 			if err == nil && (st.Phase == state.Plan || st.Run.Queued) {

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/prajpold/flow/internal/state"
@@ -26,8 +28,7 @@ func (r Repo) ImportBundle(ctx context.Context, branch, file string) (head strin
 			head, err = "", delErr
 		}
 	}()
-	_, err = r.run(ctx, "-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true",
-		"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
+	_, err = r.run(ctx, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
 		"--no-auto-maintenance", "--no-prune", "--refmap=", "--end-of-options", file, "+"+ref+":"+tmp)
 	if err != nil {
 		return "", fmt.Errorf("Git rejected the agent bundle: %w", err)
@@ -44,6 +45,9 @@ func (r Repo) ImportBundle(ctx context.Context, branch, file string) (head strin
 	} else if !ok {
 		return "", fmt.Errorf("diverged history: agent commit %s does not descend from %s", next, current)
 	}
+	if err := r.checkObjects(ctx, current, next); err != nil {
+		return "", err
+	}
 	if err := r.noNewSubmodules(ctx, current, next); err != nil {
 		return "", err
 	}
@@ -52,6 +56,31 @@ func (r Repo) ImportBundle(ctx context.Context, branch, file string) (head strin
 	}
 	_, err = r.run(context.WithoutCancel(ctx), "update-ref", ref, next, current)
 	return next, err
+}
+
+func (r Repo) checkObjects(ctx context.Context, from, to string) (err error) {
+	dir, err := os.MkdirTemp("", "flow-import-")
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
+	pack := filepath.Join(dir, "new.pack")
+	file, err := os.OpenFile(pack, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	cmd := r.Command(ctx, "pack-objects", "--quiet", "--revs", "--stdout")
+	cmd.Stdin = strings.NewReader(to + "\n^" + from + "\n")
+	if err := errors.Join(pipe(ctx, cmd, file), file.Close()); err != nil {
+		return err
+	}
+	if _, err := r.run(ctx, "index-pack", "--strict", "-o", filepath.Join(dir, "new.idx"), pack); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("Git rejected objects from the agent: %w", err)
+	}
+	return nil
 }
 
 func (r Repo) noNewSubmodules(ctx context.Context, from, to string) error {
