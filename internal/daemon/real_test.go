@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -66,6 +67,9 @@ func openWindow(t *testing.T, l *daemontest.Lab) *terminal {
 	pid := filepath.Join(l.Root, "tui.pid")
 	os.Remove(pid)
 	cmd := exec.Command("script", "-q", "/dev/null", "/bin/sh", "-c", `stty rows 40 cols 120; exec "$0" tui`, program)
+	if runtime.GOOS == "linux" {
+		cmd = exec.Command("script", "-qec", `stty rows 40 cols 120; exec "`+program+`" tui`, "/dev/null")
+	}
 	cmd.Env = append(os.Environ(), l.Client().Env...)
 	cmd.Env = append(cmd.Env, "TERM=xterm-256color")
 	w := &terminal{gone: make(chan struct{})}
