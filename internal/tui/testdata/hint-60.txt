@@ -27,4 +27,4 @@
 
    enter  send    esc  cancel
 
-  ~/worktrees/export/aml-service             ! 3  ~ 1  ✓ 1
+  flow shell --task export                   ! 3  ~ 1  ✓ 1

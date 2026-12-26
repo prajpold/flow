@@ -243,7 +243,11 @@ func execute(dir string, args []string, exists func(string) bool, status func(na
 	}
 	status(name, "running")
 	box := filepath.Join(dir, "boxes", name)
-	cmd := exec.Command(argv[0], argv[1:]...)
+	program := argv[0]
+	if own := filepath.Join(dir, "bin", program); !strings.Contains(program, "/") && isFile(own) {
+		program = own
+	}
+	cmd := exec.Command(program, argv[1:]...)
 	cmd.Env = []string{
 		"HOME=" + filepath.Join(box, "home"), "PATH=" + filepath.Join(dir, "bin") + ":" + os.Getenv("PATH"),
 		"GIT_CONFIG_NOSYSTEM=1", "FAKE_BOX=" + box, "TMPDIR=" + os.TempDir(), variable + "=" + dir, "GORACE=atexit_sleep_ms=0",
@@ -258,6 +262,11 @@ func execute(dir string, args []string, exists func(string) bool, status func(na
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return wait(cmd)
+}
+
+func isFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
 }
 
 func setsid(args []string) int {

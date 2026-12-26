@@ -23,7 +23,7 @@ type hub struct {
 
 func newHub(t *testing.T) *hub {
 	t.Helper()
-	l := newLab(t, false)
+	l := newLab(t)
 	h := &hub{lab: l, remote: filepath.Join(filepath.Dir(l.main), "hub.git")}
 	l.git(l.main, "clone", "-q", "--bare", l.main, h.remote)
 	l.git(h.remote, "symbolic-ref", "HEAD", "refs/heads/main")
@@ -37,11 +37,11 @@ func newHub(t *testing.T) *hub {
 
 func (h *hub) task(parent, file, text string) string {
 	h.t.Helper()
-	h.git(h.main, "fetch", "-q", h.repo.Root, parent)
+	h.git(h.main, "fetch", "-q", h.repo.Dir, parent)
 	h.git(h.main, "checkout", "-q", "--detach", parent)
 	h.write(h.main, file, text)
 	c := h.commit(h.main, "task "+file)
-	h.git(h.repo.Root, "fetch", "-q", h.main, c)
+	h.git(h.repo.Dir, "fetch", "-q", h.main, c)
 	return c
 }
 
@@ -67,23 +67,23 @@ func (h *hub) hook(text string) {
 func TestCloneAndFetch(t *testing.T) {
 	h := newHub(t)
 	ctx := t.Context()
-	if refs := h.git(h.repo.Root, "for-each-ref", "--format=%(refname)"); refs != "refs/remotes/origin/feat/x\nrefs/remotes/origin/main" {
+	if refs := h.git(h.repo.Dir, "for-each-ref", "--format=%(refname)"); refs != "refs/remotes/origin/feat/x\nrefs/remotes/origin/main" {
 		t.Fatal(refs)
 	}
-	h.git(h.repo.Root, "update-ref", "refs/heads/feat/mine", h.base)
+	h.git(h.repo.Dir, "update-ref", "refs/heads/feat/mine", h.base)
 	next := h.upstream("file", "changed\n")
 	h.git(h.remote, "branch", "-D", "feat/x")
 	h.git(h.remote, "tag", "v1", next)
 	if head, err := h.repo.UpdateBase(ctx, "main"); head != next || err != nil {
 		t.Fatal(head, err)
 	}
-	if refs := h.git(h.repo.Root, "for-each-ref", "--format=%(refname)"); refs != "refs/heads/feat/mine\nrefs/remotes/origin/main" {
+	if refs := h.git(h.repo.Dir, "for-each-ref", "--format=%(refname)"); refs != "refs/heads/feat/mine\nrefs/remotes/origin/main" {
 		t.Fatal(refs)
 	}
 	if _, err := h.repo.UpdateBase(ctx, "gone"); err == nil || !strings.Contains(err.Error(), "no branch gone on GitHub") {
 		t.Fatal(err)
 	}
-	if text, _ := os.ReadFile(filepath.Join(h.repo.Root, "config")); strings.Contains(string(text), h.remote) {
+	if text, _ := os.ReadFile(filepath.Join(h.repo.Dir, "config")); strings.Contains(string(text), h.remote) {
 		t.Fatal("the address was saved in the repository")
 	}
 }
@@ -112,7 +112,7 @@ func TestMergeAndPush(t *testing.T) {
 	if err != nil || base != up {
 		t.Fatal(base, err)
 	}
-	if err := h.repo.CheckMerge(ctx, "main", base, commit); err != nil {
+	if err := h.repo.CheckMerge(ctx, base, commit); err != nil {
 		t.Fatal(err)
 	}
 	merged, err := h.repo.Merge(ctx, "main", base, commit, "Merge branch 'feat/x'")
@@ -139,7 +139,7 @@ func TestMergeAndPush(t *testing.T) {
 	if err != nil || base != moved {
 		t.Fatal(base, err)
 	}
-	if err := h.repo.CheckMerge(ctx, "main", base, conflict); !errors.Is(err, engine.ErrMergeConflict) {
+	if err := h.repo.CheckMerge(ctx, base, conflict); !errors.Is(err, engine.ErrMergeConflict) {
 		t.Fatal(err)
 	}
 	if _, err := h.repo.Merge(ctx, "main", base, conflict, "x"); !errors.Is(err, engine.ErrMergeConflict) {
@@ -178,6 +178,13 @@ func TestPushBranch(t *testing.T) {
 	}
 	if err := h.repo.Push(t.Context(), h.base, "feat/new"); !errors.Is(err, engine.ErrBaseMoved) {
 		t.Fatal(err)
+	}
+}
+
+func TestCompareURL(t *testing.T) {
+	r := Bare("/x", Remote{URL: "https://github.com/me/api.git"})
+	if got := r.CompareURL("main", "feat/a b#1"); got != "https://github.com/me/api/compare/main...feat/a%20b%231?expand=1" {
+		t.Fatal(got)
 	}
 }
 

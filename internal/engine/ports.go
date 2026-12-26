@@ -5,73 +5,65 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"syscall"
+	"os"
 	"time"
 
+	"github.com/prajpold/flow/internal/config"
 	"github.com/prajpold/flow/internal/state"
 )
 
 var (
-	ErrContainer     = errors.New("container error")
-	ErrUntrusted     = errors.New("the project or container configuration is not approved, run: flow trust")
+	ErrSandbox       = errors.New("sandbox error")
 	ErrNoOutput      = errors.New("Claude did not return a result in the required format")
 	ErrMergeConflict = errors.New("merge conflict")
 	ErrBaseMoved     = errors.New("the branch changed on GitHub")
 	ErrProtected     = errors.New("GitHub does not accept direct pushes to this branch")
 )
 
-type Container interface {
-	Up(ctx context.Context) (containerID string, err error)
-	Dirs() ([]string, error)
-	RunTests(ctx context.Context, runID, dir, cmd string, out io.Writer) (exitCode int, err error)
-	Alive(ctx context.Context, runID string) (bool, error)
-	Signal(ctx context.Context, runID string, sig syscall.Signal) error
+type Sandbox interface {
+	Prepare(ctx context.Context, cfg []config.Repo, log io.Writer) (claudeVersion string, err error)
+	Check(ctx context.Context) error
+	RunTests(ctx context.Context, runID string, repo int, cmd string, out io.Writer) (exitCode int, err error)
+	Shell(ctx context.Context, ports []int, in, out, errOut *os.File) error
 	Stop(ctx context.Context) error
 	Remove(ctx context.Context) error
 }
 
 type Host interface {
-	Tools(st state.State, output io.Writer) *Tools
+	Tools(st state.State) *Tools
 }
 
 type Tools struct {
-	Container Container
-	Claude    Claude
-	Repos     []RepoTools
+	Sandbox Sandbox
+	Claude  Claude
+	Repos   []RepoTools
 }
 
 type RepoTools struct {
 	Git   Repo
 	Agent AgentRepo
-	Trust Trust
 }
 
 type AgentRepo interface {
-	Prepare(ctx context.Context, branch, head string) error
+	State(ctx context.Context) (head string, changes []string, err error)
 	CommitLeftovers(ctx context.Context, message string) error
 	Import(ctx context.Context, branch, since string) (head string, err error)
-	Remove() error
+	UpdateBase(ctx context.Context, base string) error
 }
 
 type Repo interface {
-	Gone() bool
-	Branch(ctx context.Context) (string, error)
-	Head(ctx context.Context) (string, error)
-	DefaultBranch(ctx context.Context) (string, error)
 	Resolve(ctx context.Context, branch string) (string, error)
+	OriginHead(ctx context.Context, branch string) (string, error)
 	UpdateBase(ctx context.Context, base string) (head string, err error)
-	Clean(ctx context.Context) (bool, error)
-	HasSubmodules(ctx context.Context) (bool, error)
 	IsAncestor(ctx context.Context, ancestor, commit string) (bool, error)
 	MergeBase(ctx context.Context, a, b string) (string, error)
-	WorkTree(ctx context.Context) (string, error)
 	CommitTree(ctx context.Context, commit string) (string, error)
 	Diff(ctx context.Context, from, to, prefix string) (Diff, error)
 	CountCommits(ctx context.Context, from, to string) (int, error)
-	BehindOrigin(ctx context.Context, branch string) (bool, error)
-	CheckMerge(ctx context.Context, base, baseHead, commit string) error
+	CheckMerge(ctx context.Context, baseHead, commit string) error
 	Merge(ctx context.Context, base, baseHead, commit, message string) (mergeCommit string, err error)
-	RemoveWorktree(ctx context.Context) error
+	Push(ctx context.Context, commit, branch string) error
+	CompareURL(base, branch string) string
 }
 
 type Diff struct {
@@ -80,17 +72,8 @@ type Diff struct {
 	Files []string
 }
 
-type Trust interface {
-	Current(ctx context.Context) (hash string, err error)
-	Check(ctx context.Context, hash string) error
-	RepoConfig(ctx context.Context, hash string) ([]byte, error)
-}
-
-type Auth interface {
-	Preflight(ctx context.Context, workspace string) error
-}
-
 type Claude interface {
+	Preflight(ctx context.Context) error
 	Plan(ctx context.Context, req PlanRequest) (planMarkdown string, err error)
 	Implement(ctx context.Context, req ImplementRequest) error
 	Review(ctx context.Context, req ReviewRequest) (Review, error)
@@ -102,10 +85,7 @@ type Call struct {
 	Partial bool
 	Log     io.Writer
 	Raw     io.Writer
-	Repos   []CallRepo
 }
-
-type CallRepo struct{ Name, Dir string }
 
 type PlanRequest struct {
 	Call
@@ -167,6 +147,7 @@ type Review struct {
 
 type Finding struct {
 	Severity string `json:"severity"`
+	Repo     string `json:"repo"`
 	File     string `json:"file"`
 	Line     *int   `json:"line"`
 	Message  string `json:"message"`

@@ -1,13 +1,13 @@
 package claude
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"maps"
-	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/prajpold/flow/internal/auth"
@@ -17,12 +17,71 @@ import (
 
 type Box interface {
 	Exec(ctx context.Context, runID, script string, args []string, in io.Reader, out, errOut io.Writer) (exitCode int, err error)
+	Script(ctx context.Context, in io.Reader, out io.Writer, script string, args ...string) error
+	RestoreClaudeHome(ctx context.Context, saved []byte) error
+}
+
+type Repo struct {
+	Name  string
+	Dir   string
+	Tools string
 }
 
 type Claude struct {
 	Box       Box
 	Auth      auth.Provider
 	ExtraArgs []string
+	Repos     []Repo
+	Home      func() ([]byte, error)
+}
+
+const settingsScript = `
+cd "$1" || exit 1
+for f in .claude/settings.json .claude/settings.local.json; do
+	[ -e "$f" ] || [ -L "$f" ] || continue
+	[ ! -L .claude ] && [ ! -L "$f" ] && [ -f "$f" ] && [ "$(wc -c <"$f")" -le 262144 ] || { printf '%s\nunreadable\0' "$f"; continue; }
+	printf '%s\nfile\n' "$f"
+	cat "$f"
+	printf '\0'
+done
+`
+
+const maxSettings = 1 << 20
+
+func (c *Claude) Preflight(ctx context.Context) error {
+	for _, r := range c.Repos {
+		var out bytes.Buffer
+		if err := c.Box.Script(ctx, nil, &bounded{w: &out, left: maxSettings}, settingsScript, r.Dir); err != nil {
+			return fmt.Errorf("%w: reading the Claude settings of %s: %v", engine.ErrSandbox, r.Name, err)
+		}
+		for _, part := range strings.Split(strings.TrimSuffix(out.String(), "\x00"), "\x00") {
+			if part == "" {
+				continue
+			}
+			name, rest, _ := strings.Cut(part, "\n")
+			kind, data, _ := strings.Cut(rest, "\n")
+			name = r.Name + "/" + name
+			if kind != "file" {
+				return fmt.Errorf("cannot check %s: it is not a small regular file", name)
+			}
+			if err := c.Auth.CheckSettings(name, []byte(data)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+type bounded struct {
+	w    io.Writer
+	left int
+}
+
+func (b *bounded) Write(p []byte) (int, error) {
+	if b.left -= len(p); b.left < 0 {
+		return 0, errors.New("too much data")
+	}
+	return b.w.Write(p)
 }
 
 var commonArgs = []string{
@@ -38,16 +97,17 @@ const (
 		`"summary":{"type":"string"},` +
 		`"findings":{"type":"array","items":{"type":"object","properties":{` +
 		`"severity":{"type":"string","enum":["blocking","minor"]},` +
+		`"repo":{"type":"string"},` +
 		`"file":{"type":"string"},` +
 		`"line":{"type":["integer","null"]},` +
 		`"message":{"type":"string"}},` +
-		`"required":["severity","file","line","message"],"additionalProperties":false}}},` +
+		`"required":["severity","repo","file","line","message"],"additionalProperties":false}}},` +
 		`"required":["verdict","summary","findings"],"additionalProperties":false}`
 	reviewTools = "Read,Grep,Glob"
 )
 
 func (c *Claude) Plan(ctx context.Context, req engine.PlanRequest) (string, error) {
-	out, err := c.run(ctx, req.Call, planPrompt(req), "--permission-mode", "plan", "--json-schema", planSchema)
+	out, err := c.run(ctx, req.Call, planPrompt(req, c.Repos), "--permission-mode", "plan", "--json-schema", planSchema)
 	if err != nil {
 		return "", err
 	}
@@ -61,17 +121,17 @@ func (c *Claude) Plan(ctx context.Context, req engine.PlanRequest) (string, erro
 }
 
 func (c *Claude) Implement(ctx context.Context, req engine.ImplementRequest) error {
-	_, err := c.run(ctx, req.Call, implementPrompt(req), "--dangerously-skip-permissions")
+	_, err := c.run(ctx, req.Call, implementPrompt(req, c.Repos), "--dangerously-skip-permissions")
 	return err
 }
 
 func (c *Claude) Fix(ctx context.Context, req engine.FixRequest) error {
-	_, err := c.run(ctx, req.Call, fixPrompt(req), "--dangerously-skip-permissions")
+	_, err := c.run(ctx, req.Call, fixPrompt(req, c.Repos), "--dangerously-skip-permissions")
 	return err
 }
 
 func (c *Claude) Review(ctx context.Context, req engine.ReviewRequest) (engine.Review, error) {
-	out, err := c.run(ctx, req.Call, reviewPrompt(req),
+	out, err := c.run(ctx, req.Call, reviewPrompt(req, c.Repos),
 		"--permission-mode", "dontAsk", "--tools", reviewTools, "--allowedTools", reviewTools,
 		"--json-schema", reviewSchema)
 	if err != nil {
@@ -94,32 +154,28 @@ func parseReview(data []byte) (engine.Review, error) {
 	return rev, nil
 }
 
+const runScript = `
+cd "$1" || exit 1
+shift
+[ "$1" = 1 ] || export CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1
+shift
+exec claude "$@"
+`
+
 func (c *Claude) run(ctx context.Context, call engine.Call, prompt string, args ...string) (json.RawMessage, error) {
-	secret, err := c.Auth.Secret(ctx)
+	home, err := c.Home()
 	if err != nil {
+		return nil, err
+	}
+	if err := c.Box.RestoreClaudeHome(ctx, home); err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, authFailure(err)
+		return nil, fmt.Errorf("%w: restoring the Claude configuration: %v", engine.ErrSandbox, err)
 	}
-	if secret == "" || strings.ContainsAny(secret, "\r\n\x00") {
-		return nil, authFailure(errors.New("the Claude token has a wrong format, run again: flow login"))
-	}
-	env := c.Auth.Env()
-	argv := slices.Clone(c.ExtraArgs)
-	if len(call.Repos) > 1 {
-		env.Set = maps.Clone(env.Set)
-		if env.Set == nil {
-			env.Set = map[string]string{}
-		}
-		env.Set["CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD"] = "1"
-		for _, r := range call.Repos[1:] {
-			argv = append(argv, "--add-dir", r.Dir)
-		}
-	}
-	script, err := launcher(env)
-	if err != nil {
-		return nil, err
+	argv := append([]string{c.Repos[0].Dir, strconv.Itoa(len(c.Repos))}, c.ExtraArgs...)
+	for _, r := range c.Repos[1:] {
+		argv = append(argv, "--add-dir", r.Dir)
 	}
 	argv = append(append(argv, commonArgs...), args...)
 
@@ -134,11 +190,7 @@ func (c *Claude) run(ctx context.Context, call engine.Call, prompt string, args 
 		},
 	}
 	stderr := &tail{max: 4 << 10}
-	out := &mask{secret: []byte(secret), w: io.MultiWriter(call.Raw, events)}
-	errOut := &mask{secret: []byte(secret), w: stderr}
-	in := io.MultiReader(strings.NewReader(secret+"\n"), strings.NewReader(prompt))
-	code, err := c.Box.Exec(runCtx, call.RunID, script, argv, in, out, errOut)
-	flushErr := errors.Join(out.flush(), errOut.flush())
+	code, err := c.Box.Exec(runCtx, call.RunID, runScript, argv, strings.NewReader(prompt), io.MultiWriter(call.Raw, events), stderr)
 	events.end()
 
 	var failure *engine.ClaudeFailure
@@ -147,9 +199,6 @@ func (c *Claude) run(ctx context.Context, call engine.Call, prompt string, args 
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
-	}
-	if flushErr != nil {
-		return nil, fmt.Errorf("writing the agent log: %w", flushErr)
 	}
 	if err != nil {
 		if text := stderr.String(); text != "" {
@@ -163,3 +212,18 @@ func (c *Claude) run(ctx context.Context, call engine.Call, prompt string, args 
 func authFailure(err error) *engine.ClaudeFailure {
 	return &engine.ClaudeFailure{Reason: state.AuthError, Message: err.Error()}
 }
+
+type tail struct {
+	max  int
+	data []byte
+}
+
+func (t *tail) Write(p []byte) (int, error) {
+	t.data = append(t.data, p...)
+	if extra := len(t.data) - t.max; extra > 0 {
+		t.data = append(t.data[:0], t.data[extra:]...)
+	}
+	return len(p), nil
+}
+
+func (t *tail) String() string { return strings.TrimSpace(strings.ToValidUTF8(string(t.data), "")) }

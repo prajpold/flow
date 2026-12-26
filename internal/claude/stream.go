@@ -113,7 +113,7 @@ func (s *stream) handle(line []byte) {
 		switch e.Subtype {
 		case "init":
 			s.init = true
-			s.printf("[Claude Code %s, model %s]", e.Version, e.Model)
+			s.printf("[Claude Code %s, model %s, apiKeySource %s]", e.Version, e.Model, e.APIKeySource)
 			s.checkSource(e.APIKeySource)
 		case "api_retry":
 			s.category = text(e.Error)
@@ -226,7 +226,7 @@ func (s *stream) result(code int, stderr string) (json.RawMessage, error) {
 		f.RetryAfter = unixTime(s.resetsAt)
 		return nil, with(f, detail)
 	case s.category == "authentication_failed":
-		return nil, with(&engine.ClaudeFailure{Reason: state.AuthError, Message: "Claude rejected the token, run again: flow login"}, detail)
+		return nil, with(&engine.ClaudeFailure{Reason: state.AuthError, Message: "Claude is not logged in to the subscription, run: flow login"}, detail)
 	case s.last == nil:
 		return nil, with(&engine.ClaudeFailure{Reason: state.ClaudeError,
 			Message: fmt.Sprintf("Claude finished without a result (code %d)", code)}, detail)

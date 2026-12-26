@@ -24,15 +24,11 @@ func (s *session) plan(ctx context.Context) error {
 	if err := s.ready(ctx, true); err != nil {
 		return err
 	}
-	if err := s.prepareAgentRepos(ctx); err != nil {
-		return err
-	}
 	req, err := s.planRequest()
 	if err != nil {
 		return err
 	}
-	before, err := s.trees(ctx)
-	if err != nil {
+	if err := s.unchanged(ctx, nil); err != nil {
 		return err
 	}
 	var plan string
@@ -48,12 +44,8 @@ func (s *session) plan(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	after, err := s.trees(ctx)
-	if err != nil {
+	if err := s.unchanged(ctx, nil); err != nil {
 		return err
-	}
-	if !slices.Equal(after, before) {
-		return stop(state.WorkspaceModified, "project files changed during planning")
 	}
 	if strings.TrimSpace(plan) == "" {
 		return stop(state.PlanMissing, "Claude returned no plan")
@@ -99,14 +91,10 @@ func (s *session) implement(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	now, err := s.trees(ctx)
-	if err != nil {
-		return err
-	}
 	changed := false
-	err = s.each(func(i int, r state.Repo, git Repo) error {
-		base, err := git.CommitTree(ctx, r.BaseCommit)
-		changed = changed || base != now[i]
+	err = s.each(func(_ int, r state.Repo, git Repo) error {
+		same, err := sameCode(ctx, git, r.BaseCommit, r.ImportedCommit)
+		changed = changed || !same
 		return err
 	})
 	if err != nil {
@@ -125,31 +113,75 @@ func (s *session) implement(ctx context.Context) error {
 	return s.task.Archive(time.Now(), state.HintFile)
 }
 
+func sameCode(ctx context.Context, git Repo, a, b string) (bool, error) {
+	first, err := git.CommitTree(ctx, a)
+	if err != nil {
+		return false, err
+	}
+	second, err := git.CommitTree(ctx, b)
+	return first == second, err
+}
+
+type modified struct{ message string }
+
+func (m *modified) Error() string { return m.message }
+
 func (s *session) trees(ctx context.Context) ([]string, error) {
 	out := make([]string, len(s.st.Repos))
-	err := s.each(func(i int, _ state.Repo, git Repo) (err error) {
-		out[i], err = git.WorkTree(ctx)
+	err := s.each(func(i int, r state.Repo, git Repo) error {
+		head, changes, err := s.agent(i).State(ctx)
+		if err != nil {
+			return envErr(ctx, err)
+		}
+		if len(changes) > 0 {
+			return &modified{"uncommitted changes in the sandbox: " + listed(changes)}
+		}
+		if head != r.ImportedCommit {
+			return &modified{"commits in the sandbox that flow did not import"}
+		}
+		out[i], err = git.CommitTree(ctx, head)
 		return err
 	})
 	return out, err
 }
 
-func (s *session) sameTrees(ctx context.Context, it state.Iteration) (bool, error) {
-	now, err := s.trees(ctx)
-	return slices.EqualFunc(now, it.Repos, func(tree string, r state.RepoResult) bool { return tree == r.Tree }), err
+func listed(files []string) string {
+	const most = 10
+	if len(files) > most {
+		return fmt.Sprintf("%s and %d more", strings.Join(files[:most], ", "), len(files)-most)
+	}
+	return strings.Join(files, ", ")
+}
+
+func (s *session) unchanged(ctx context.Context, it *state.Iteration) error {
+	trees, err := s.trees(ctx)
+	var m *modified
+	if errors.As(err, &m) {
+		text := err.Error() + "; look at them with flow shell"
+		if s.st.Phase == state.AutoReview {
+			text += ", files made by the tests belong in .gitignore, and flow verify keeps the changes"
+		}
+		return stop(state.WorkspaceModified, "%s", text)
+	}
+	if err != nil {
+		return err
+	}
+	if it != nil && !matches(trees, *it) {
+		return stop(state.WorkspaceModified, "the code changed during the iteration")
+	}
+	return nil
+}
+
+func matches(trees []string, it state.Iteration) bool {
+	return slices.EqualFunc(trees, it.Repos, func(tree string, r state.RepoResult) bool { return tree == r.Tree })
 }
 
 func (s *session) tests(ctx context.Context) error {
 	if err := s.ready(ctx, false); err != nil {
 		return err
 	}
-	trees, err := s.trees(ctx)
-	if err != nil {
+	if err := s.unchanged(ctx, nil); err != nil {
 		return err
-	}
-	dirs, err := s.Container.Dirs()
-	if err != nil {
-		return stop(state.ContainerError, "%v", err)
 	}
 	file, err := s.task.OpenLog(state.TestsLog)
 	if err != nil {
@@ -170,11 +202,13 @@ func (s *session) tests(ctx context.Context) error {
 		if len(s.st.Repos) > 1 {
 			fmt.Fprintf(log, "\n=== %s ===\n", r.Name)
 		}
-		res, err := s.testRepo(ctx, i, dirs[i], log)
+		res, err := s.testRepo(ctx, i, log)
 		if err != nil {
 			return s.named(i, err)
 		}
-		res.Tree = trees[i]
+		if res.Tree, err = s.Repos[i].Git.CommitTree(ctx, r.ImportedCommit); err != nil {
+			return s.named(i, err)
+		}
 		it.Repos = append(it.Repos, res)
 		tail, err := s.task.TailFrom(state.TestsLog, from, tailLines, tailBytes)
 		if err != nil {
@@ -185,7 +219,7 @@ func (s *session) tests(ctx context.Context) error {
 	if err := s.task.Write(state.TestsTail, []byte(tails.String())); err != nil {
 		return err
 	}
-	if err := s.unchanged(ctx, it); err != nil {
+	if err := s.unchanged(ctx, &it); err != nil {
 		return err
 	}
 	return s.update(func(st *state.State) {
@@ -194,11 +228,11 @@ func (s *session) tests(ctx context.Context) error {
 	})
 }
 
-func (s *session) testRepo(ctx context.Context, i int, dir string, log io.Writer) (res state.RepoResult, err error) {
+func (s *session) testRepo(ctx context.Context, i int, log io.Writer) (res state.RepoResult, err error) {
 	cmd := s.cfg[i].TestCmd
 	err = s.exec(ctx, s.Timeouts.Tests, func(ctx context.Context, runID string) error {
 		var err error
-		res.TestsExitCode, err = s.Container.RunTests(ctx, runID, dir, cmd, log)
+		res.TestsExitCode, err = s.Sandbox.RunTests(ctx, runID, i, cmd, log)
 		if err == nil && res.TestsExitCode != 0 {
 			return ctx.Err()
 		}
@@ -213,26 +247,12 @@ func (s *session) testRepo(ctx context.Context, i int, dir string, log io.Writer
 		if errors.As(err, &h) || errors.Is(err, context.Canceled) {
 			return res, err
 		}
-		return res, stop(state.ContainerError, "could not run the tests: %v", err)
+		return res, stop(state.EnvError, "could not run the tests: %v", err)
 	case res.TestsExitCode == 126 || res.TestsExitCode == 127:
-		hint := ""
-		if len(s.st.Repos) > 1 {
-			hint = "; if the shared container lacks a tool, add it to container_features in .flow/config.json"
-		}
-		return res, stop(state.TestCmdError, "cannot run test_cmd %q (code %d)%s", cmd, res.TestsExitCode, hint)
+		return res, stop(state.TestCmdError, "cannot run test_cmd %q (code %d); if a tool is missing, add it to tools in .flow/config.json on branch %s, then run flow reset and a new flow plan",
+			cmd, res.TestsExitCode, s.st.Repos[i].BaseBranch)
 	}
 	return res, nil
-}
-
-func (s *session) unchanged(ctx context.Context, it state.Iteration) error {
-	same, err := s.sameTrees(ctx, it)
-	if err != nil {
-		return err
-	}
-	if !same {
-		return stop(state.WorkspaceModified, "the code changed during the iteration")
-	}
-	return nil
 }
 
 func (s *session) review(ctx context.Context) error {
@@ -240,7 +260,7 @@ func (s *session) review(ctx context.Context) error {
 		return err
 	}
 	it := *s.st.Iteration
-	if err := s.unchanged(ctx, it); err != nil {
+	if err := s.unchanged(ctx, &it); err != nil {
 		return err
 	}
 	req, err := s.reviewRequest(ctx, it)
@@ -251,7 +271,7 @@ func (s *session) review(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := s.unchanged(ctx, it); err != nil {
+	if err := s.unchanged(ctx, &it); err != nil {
 		return err
 	}
 	verdict := judge(it, rev)
@@ -417,8 +437,11 @@ func formatReview(tests []TestResult, r Review, verdict state.Verdict) string {
 	}
 	for _, f := range r.Findings {
 		where := f.File
+		if len(tests) > 1 && f.Repo != "" && !strings.HasPrefix(f.File, f.Repo+"/") {
+			where = f.Repo + "/" + f.File
+		}
 		if f.Line != nil {
-			where = fmt.Sprintf("%s:%d", f.File, *f.Line)
+			where = fmt.Sprintf("%s:%d", where, *f.Line)
 		}
 		fmt.Fprintf(&b, "- [%s] %s: %s\n", f.Severity, where, f.Message)
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -16,10 +17,6 @@ import (
 type Remote struct {
 	URL    string
 	Helper string
-}
-
-func Bare(dir string, remote Remote) Repo {
-	return Repo{Root: dir, GitDir: dir, Common: dir, Remote: remote}
 }
 
 func Clone(ctx context.Context, dir string, remote Remote) (r Repo, defaultBranch string, err error) {
@@ -42,10 +39,10 @@ func Clone(ctx context.Context, dir string, remote Remote) (r Repo, defaultBranc
 func (r Repo) network(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := Command(ctx, append([]string{
 		"-c", "credential.helper=", "-c", "credential.helper=" + r.Remote.Helper,
-		"-c", "gc.auto=0", "-c", "maintenance.auto=false", "--git-dir=" + r.GitDir,
+		"-c", "gc.auto=0", "-c", "maintenance.auto=false", "--git-dir=" + r.Dir,
 	}, args...)...)
-	cmd.Dir = r.Root
-	cmd.Env = append(github.Env(cmd.Env), "LC_ALL=C", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=false")
+	cmd.Dir = r.Dir
+	cmd.Env = append(github.Env(cmd.Env), "LC_ALL=C", "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=false")
 	return cmd
 }
 
@@ -81,9 +78,6 @@ func (r Repo) OriginHead(ctx context.Context, branch string) (string, error) {
 }
 
 func (r Repo) UpdateBase(ctx context.Context, base string) (string, error) {
-	if r.Remote.URL == "" {
-		return r.Resolve(ctx, base)
-	}
 	if _, err := r.Fetch(ctx); err != nil {
 		return "", err
 	}
@@ -139,18 +133,9 @@ func pushError(branch, report string, err error) error {
 	return loginError(err)
 }
 
-func (r Repo) MergeAndPush(ctx context.Context, base, baseHead, commit, message string) (string, error) {
-	if err := needVersion(ctx, 2, 38); err != nil {
-		return "", err
-	}
-	merged, err := r.mergeCommit(ctx, baseHead, commit, message)
-	if err == nil {
-		err = r.Push(ctx, merged, base)
-	}
-	if err != nil {
-		return "", err
-	}
-	return merged, nil
+func (r Repo) CompareURL(base, branch string) string {
+	escape := func(name string) string { return strings.ReplaceAll(url.PathEscape(name), "%2F", "/") }
+	return strings.TrimSuffix(r.Remote.URL, ".git") + "/compare/" + escape(base) + "..." + escape(branch) + "?expand=1"
 }
 
 func (r Repo) BaseFile(ctx context.Context, commit, path string) (data []byte, found bool, err error) {

@@ -18,19 +18,19 @@ type Item struct {
 	Label   string
 	State   state.State
 	Running bool
-	Gone    bool
 }
 
 type Overview struct {
 	Items  []Item
-	Repos  []repos.Status
+	Repos  []repos.Entry
+	Listed time.Time
 	Errors []string
 }
 
 type Backend interface {
 	Overview() (Overview, error)
-	PlannedDir(r repos.Repo, description string) (string, error)
-	Create(ctx context.Context, dirs []string, description string) (slug string, warnings []string, plan func() error, err error)
+	RefreshRepos(ctx context.Context) error
+	Create(ctx context.Context, repos []string, description string, progress func(string)) (slug string, warnings []string, plan func() error, err error)
 	Act(ctx context.Context, slug string, action state.Action, text string) error
 	Cancel(slug string) error
 	Plan(slug string) (string, error)
@@ -44,10 +44,7 @@ type Backend interface {
 	SaveLastRepos(ids []string) error
 }
 
-type Real struct {
-	Host  host.Host
-	Index repos.Index
-}
+type Real struct{ Host host.Host }
 
 const (
 	settingsFile = "tui.json"
@@ -59,31 +56,41 @@ const (
 func (r Real) task(slug string) state.Task { return r.Host.Store().Task(slug) }
 
 func (r Real) Overview() (Overview, error) {
-	all, err := r.Index.Collect(time.Now())
+	all, err := repos.Tasks(r.Host.Store(), time.Now())
 	if err != nil {
 		return Overview{}, err
 	}
-	out := Overview{Repos: all.Repos, Errors: all.Errors}
-	for _, repo := range all.Repos {
-		for _, t := range repo.Tasks {
-			if t.State.Phase.Working() && !t.Running {
-				if t, err = r.again(t); err != nil {
-					return Overview{}, err
-				}
-			}
-			text, err := r.task(t.State.Slug).Read(state.TaskFile)
-			if err != nil {
+	known, err := r.Host.Catalog().Load()
+	if err != nil {
+		return Overview{}, err
+	}
+	out := Overview{Repos: known.Entries(), Listed: known.FetchedAt, Errors: all.Errors}
+	labels := map[string]string{}
+	for _, e := range out.Repos {
+		labels[e.ID] = e.Label
+	}
+	for _, t := range all.Tasks {
+		if t.State.Phase.Working() && !t.Running {
+			if t, err = r.again(t); err != nil {
 				return Overview{}, err
 			}
-			name, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
-			if len(name) > nameBytes {
-				name = strings.ToValidUTF8(name[:nameBytes], "")
-			}
-			if name == "" {
-				name = t.State.Branch
-			}
-			out.Items = append(out.Items, Item{Name: name, Label: repo.Label, State: t.State, Running: t.Running, Gone: t.WorkspaceMissing})
 		}
+		text, err := r.task(t.State.Slug).Read(state.TaskFile)
+		if err != nil {
+			return Overview{}, err
+		}
+		name, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
+		if len(name) > nameBytes {
+			name = strings.ToValidUTF8(name[:nameBytes], "")
+		}
+		if name == "" {
+			name = t.State.Branch
+		}
+		label := labels[t.State.Main().ID]
+		if label == "" {
+			label = t.State.Main().Name
+		}
+		out.Items = append(out.Items, Item{Name: name, Label: label, State: t.State, Running: t.Running})
 	}
 	return out, nil
 }
@@ -97,16 +104,25 @@ func (r Real) again(t repos.Task) (repos.Task, error) {
 	return t, err
 }
 
-func (r Real) PlannedDir(repo repos.Repo, description string) (string, error) {
-	return r.Host.PlannedDir(repo, description)
+func (r Real) RefreshRepos(ctx context.Context) error {
+	c := r.Host.Catalog()
+	known, err := c.Load()
+	if err != nil || !known.Stale(c.Now()) {
+		return err
+	}
+	_, err = c.Refresh(ctx)
+	return err
 }
 
-func (r Real) Create(ctx context.Context, dirs []string, description string) (string, []string, func() error, error) {
-	c, err := r.Host.NewTask(ctx, host.NewTask{Dirs: dirs, Description: description})
+func (r Real) Create(ctx context.Context, names []string, description string, progress func(string)) (string, []string, func() error, error) {
+	c, err := r.Host.NewTask(ctx, host.NewTask{Repos: names, Description: description, Progress: progress})
 	if err != nil {
 		return "", nil, nil, err
 	}
-	return c.Slug, c.Warnings, func() error { return errors.Join(c.Plan(ctx, description), c.Discard(ctx)) }, nil
+	return c.Slug, c.Warnings, func() error {
+		defer host.KeepAwake()()
+		return errors.Join(c.Plan(ctx, description), c.Discard(ctx))
+	}, nil
 }
 
 func (r Real) Act(ctx context.Context, slug string, action state.Action, text string) error {
@@ -114,6 +130,7 @@ func (r Real) Act(ctx context.Context, slug string, action state.Action, text st
 	if err != nil {
 		return err
 	}
+	defer host.KeepAwake()()
 	switch action {
 	case state.ActApprove:
 		return e.Approve(ctx)
@@ -174,7 +191,7 @@ type settings struct {
 }
 
 func (r Real) LastRepos() []string {
-	text, err := state.Task{Dir: r.Index.Root}.Read(settingsFile)
+	text, err := state.Task{Dir: r.Host.Store().Root}.Read(settingsFile)
 	if err != nil {
 		return nil
 	}
@@ -190,5 +207,5 @@ func (r Real) SaveLastRepos(ids []string) error {
 	if err != nil {
 		return err
 	}
-	return state.Task{Dir: r.Index.Root}.Write(settingsFile, append(data, '\n'))
+	return state.Task{Dir: r.Host.Store().Root}.Write(settingsFile, append(data, '\n'))
 }

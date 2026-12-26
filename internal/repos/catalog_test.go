@@ -148,7 +148,7 @@ func TestStates(t *testing.T) {
 		t.Fatal("wrong refresh time")
 	}
 	a.ensure("org/web")
-	want := "org/web: in container; api: GitHub only; old: GitHub only (refused); read: GitHub only (refused); me/web: GitHub only"
+	want := "org/web: local; api: GitHub only; old: GitHub only (refused); read: GitHub only (refused); me/web: GitHub only"
 	if got := a.entries(); got != want {
 		t.Fatal(got)
 	}
@@ -180,7 +180,7 @@ func TestRenameKeepsTheClone(t *testing.T) {
 	id := a.find("web").ID
 	a.hub.list[0].Owner, a.hub.list[0].Name = "org", "site"
 	a.refresh()
-	if e := a.find("org/site"); e.ID != id || e.Access != InContainer {
+	if e := a.find("org/site"); e.ID != id || e.Access != Local {
 		t.Fatalf("%+v", e)
 	}
 	a.ensure("site")

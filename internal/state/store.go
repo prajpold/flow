@@ -25,6 +25,8 @@ const (
 	NotesFile       = "notes.json"
 	PlanNotesFile   = "plan-notes.md"
 	HintFile        = "hint.md"
+	ToolsFile       = "tools.json"
+	ClaudeHomeFile  = "claude-home.tar"
 )
 
 var artifacts = []string{
@@ -82,6 +84,8 @@ type Task struct{ Dir string }
 
 func (t Task) Path(name string) string { return filepath.Join(t.Dir, name) }
 
+func (t Task) Delete() error { return os.RemoveAll(t.Dir) }
+
 func (t Task) Load() (State, error) {
 	data, err := os.ReadFile(t.Path(StateFile))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -93,6 +97,9 @@ func (t Task) Load() (State, error) {
 	var st State
 	if err := json.Unmarshal(data, &st); err != nil {
 		return State{}, fmt.Errorf("corrupted file %s: %w", t.Path(StateFile), err)
+	}
+	if st.SchemaVersion == 1 || st.SchemaVersion == 2 {
+		return State{}, fmt.Errorf("task %s was made by an older flow and cannot be continued, its files are in %s", filepath.Base(t.Dir), t.Dir)
 	}
 	if st.SchemaVersion != SchemaVersion {
 		return State{}, fmt.Errorf("file %s has version %d, but this flow supports %d",

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"charm.land/bubbles/v2/textarea"
@@ -36,8 +37,9 @@ const (
 )
 
 type job struct {
-	cancel context.CancelFunc
-	name   string
+	cancel   context.CancelFunc
+	name     string
+	progress *atomic.Pointer[string]
 }
 
 type field struct {
@@ -59,10 +61,9 @@ type message struct {
 }
 
 type Model struct {
-	ctx  context.Context
-	b    Backend
-	home string
-	now  func() time.Time
+	ctx context.Context
+	b   Backend
+	now func() time.Time
 
 	w, h int
 	dark bool
@@ -106,7 +107,8 @@ type Model struct {
 	pickAt  int
 	onRepos bool
 	picked  []string
-	planned string
+	filter  string
+	asking  bool
 
 	jobs map[string]job
 	seq  int
@@ -141,6 +143,7 @@ type (
 	logMsg struct {
 		slug, text string
 	}
+	reposMsg   struct{ err error }
 	createdMsg struct {
 		key, slug, name, text string
 		warnings              []string
@@ -164,9 +167,9 @@ type (
 	}
 )
 
-func New(ctx context.Context, b Backend, home string) *Model {
+func New(ctx context.Context, b Backend) *Model {
 	m := &Model{
-		ctx: ctx, b: b, home: home, now: time.Now, w: 80, h: 24, dark: true,
+		ctx: ctx, b: b, now: time.Now, w: 80, h: 24, dark: true,
 		jobs: map[string]job{}, wg: &sync.WaitGroup{}, fileCur: map[string]pager{},
 	}
 	m.p = newPalette(m.dark)
@@ -225,6 +228,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.slug == m.open {
 			m.logText = msg.text
 		}
+	case reposMsg:
+		m.asking = false
+		if msg.err != nil && m.making && !errors.Is(msg.err, context.Canceled) {
+			m.notice = clean(msg.err.Error())
+			if !m.over.Listed.IsZero() {
+				m.notice += " (this is the list from " + m.over.Listed.Local().Format("Jan 2, 15:04") + ")"
+			}
+		}
+		return m, m.refreshOnce()
 	case createdMsg:
 		return m, m.created(msg)
 	case workMsg:
@@ -275,7 +287,7 @@ func (m *Model) spinner() tea.Cmd {
 
 func (m *Model) running(it Item) bool {
 	_, mine := m.jobs[it.State.Slug]
-	return it.State.Phase.Working() && (it.Running || mine)
+	return (it.State.Phase.Working() || it.State.Phase == state.Idle) && (it.Running || mine)
 }
 
 func (m *Model) dead(it Item) bool { return it.State.Phase.Working() && !m.running(it) }
@@ -302,7 +314,7 @@ func (m *Model) group(it Item) group {
 	switch {
 	case m.running(it):
 		return working
-	case it.State.Merged():
+	case it.State.Merged(), it.State.Phase == state.Idle:
 		return finished
 	}
 	return waiting
@@ -328,7 +340,7 @@ func (m *Model) screen() screen {
 	switch {
 	case m.running(it):
 		return screenProgress
-	case (m.dead(it) || it.State.Phase == state.Blocked) && !m.peek:
+	case it.State.Phase == state.Idle, (m.dead(it) || it.State.Phase == state.Blocked) && !m.peek:
 		return screenStuck
 	case it.State.Phase == state.PlanReview:
 		return screenPlan
@@ -365,7 +377,7 @@ func (m *Model) apply(msg overviewMsg) tea.Cmd {
 			continue
 		}
 		j := slices.IndexFunc(before, func(o Item) bool { return o.State.Slug == it.State.Slug })
-		if j < 0 || !before[j].State.Phase.Working() || m.running(*it) || it.State.Slug == m.open {
+		if j < 0 || !before[j].State.Phase.Working() && !before[j].Running || m.running(*it) || it.State.Slug == m.open {
 			continue
 		}
 		text, c := m.status(*it)
@@ -418,7 +430,7 @@ func (m *Model) arrange() {
 
 func (m *Model) load(force bool) tea.Cmd {
 	it, ok := m.item(m.open)
-	if !ok || m.running(it) {
+	if !ok || m.running(it) || it.State.Phase == state.Idle {
 		return nil
 	}
 	st := it.State
@@ -513,12 +525,12 @@ func (m *Model) start(it Item, action state.Action, text string) tea.Cmd {
 
 func (m *Model) create() tea.Cmd {
 	text := strings.TrimSpace(m.draft.Value())
-	dirs := m.dirs()
+	names := m.names()
 	if text == "" {
 		return nil
 	}
-	if len(dirs) == 0 {
-		m.notice = "Choose a repository first. A new one is added with flow trust."
+	if len(names) == 0 {
+		m.notice = "Choose a repository first."
 		return nil
 	}
 	name, _, _ := strings.Cut(text, "\n")
@@ -530,13 +542,15 @@ func (m *Model) create() tea.Cmd {
 	m.seq++
 	key := fmt.Sprintf("new/%d", m.seq)
 	ctx, cancel := context.WithCancel(m.ctx)
-	m.jobs[key] = job{cancel: cancel, name: name}
-	m.making = false
+	progress := &atomic.Pointer[string]{}
+	m.jobs[key] = job{cancel: cancel, name: name, progress: progress}
+	m.making, m.filter = false, ""
 	m.draft.Reset()
 	m.say("Creating "+name, m.p.grey)
 	b := m.b
+	report := func(text string) { progress.Store(&text) }
 	return m.background(func() tea.Msg {
-		slug, warnings, plan, err := b.Create(ctx, dirs, text)
+		slug, warnings, plan, err := b.Create(ctx, names, text, report)
 		return createdMsg{key: key, slug: slug, name: name, text: text, warnings: warnings, plan: plan, cancel: cancel, err: err}
 	})
 }
@@ -595,9 +609,6 @@ func (m *Model) previewed(msg previewMsg) tea.Cmd {
 		}
 		parts = append(parts, name+"→ "+base)
 		critical += len(r.CriticalFiles)
-		if r.BehindOrigin {
-			warnings = append(warnings, name+base+" is behind origin")
-		}
 		if r.BaseMoved {
 			warnings = append(warnings, name+base+" moved since the task started")
 		}
@@ -611,7 +622,7 @@ func (m *Model) previewed(msg previewMsg) tea.Cmd {
 	if n := m.noteCount(true); n > 0 {
 		warnings = append(warnings, plural(n, "note")+" not sent")
 	}
-	text := "merge " + strings.Join(parts, ", ")
+	text := "merge and send to GitHub: " + strings.Join(parts, ", ")
 	if len(parts) == 0 {
 		text = "accept without changes"
 	}
@@ -682,53 +693,56 @@ func plural(n int, word string) string {
 	return fmt.Sprintf("%d %ss", n, word)
 }
 
-func (m *Model) repos() []repos.Status {
-	var out []repos.Status
+func (m *Model) repos() []repos.Entry {
+	want := strings.ToLower(m.filter)
+	var out []repos.Entry
 	for _, r := range m.over.Repos {
-		if r.Available {
+		if strings.Contains(strings.ToLower(r.Repository.FullName()), want) {
 			out = append(out, r)
 		}
 	}
 	return out
 }
 
-func (m *Model) defaultRepos() {
-	known := m.repos()
-	has := func(id string) bool {
-		return slices.ContainsFunc(known, func(r repos.Status) bool { return r.ID == id })
+func (m *Model) repo(id string) (repos.Entry, bool) {
+	i := slices.IndexFunc(m.over.Repos, func(r repos.Entry) bool { return r.ID == id && r.Refusal == "" })
+	if i < 0 {
+		return repos.Entry{}, false
 	}
+	return m.over.Repos[i], true
+}
+
+func (m *Model) defaultRepos() {
 	for _, id := range m.b.LastRepos() {
-		if has(id) && !slices.Contains(m.picked, id) {
+		if _, ok := m.repo(id); ok && !slices.Contains(m.picked, id) {
 			m.picked = append(m.picked, id)
 		}
 	}
-	if len(m.picked) == 0 && len(known) > 0 {
-		m.picked = []string{known[0].ID}
+	for _, r := range m.over.Repos {
+		if len(m.picked) == 0 && r.Access == repos.Local && r.Refusal == "" {
+			m.picked = []string{r.ID}
+		}
 	}
 	if len(m.picked) > 0 {
-		m.pickAt = slices.IndexFunc(known, func(r repos.Status) bool { return r.ID == m.picked[0] })
+		m.pickAt = max(0, slices.IndexFunc(m.repos(), func(r repos.Entry) bool { return r.ID == m.picked[0] }))
 	}
 }
 
-func (m *Model) dirs() []string {
+func (m *Model) names() []string {
 	var out []string
 	for _, id := range m.picked {
-		for _, r := range m.repos() {
-			if r.ID == id {
-				out = append(out, r.Path)
-			}
+		if r, ok := m.repo(id); ok {
+			out = append(out, r.Repository.FullName())
 		}
 	}
 	return out
 }
 
-func (m *Model) plan() {
-	m.planned = ""
-	for _, r := range m.repos() {
-		if len(m.picked) > 0 && r.ID == m.picked[0] {
-			if dir, err := m.b.PlannedDir(r.Repo, m.draft.Value()); err == nil {
-				m.planned = dir
-			}
-		}
+func (m *Model) loadRepos() tea.Cmd {
+	if m.asking {
+		return nil
 	}
+	m.asking = true
+	b, ctx := m.b, m.ctx
+	return func() tea.Msg { return reposMsg{b.RefreshRepos(ctx)} }
 }

@@ -45,14 +45,10 @@ func readBase(ctx context.Context, git gitx.Repo, branch string) (Base, error) {
 	fail := func(err error) (Base, error) {
 		return Base{}, fmt.Errorf("branch %s on GitHub: %w", branch, err)
 	}
-	tree, err := git.Tree(ctx, b.Commit)
-	if err != nil {
+	if found, err := git.HasSubmodules(ctx, b.Commit); err != nil {
 		return fail(err)
-	}
-	for _, mode := range tree {
-		if mode == gitx.ModeGitlink {
-			return fail(errors.New("repositories with submodules are not supported"))
-		}
+	} else if found {
+		return fail(errors.New("repositories with submodules are not supported"))
 	}
 	data, found, err := git.BaseFile(ctx, b.Commit, configFile)
 	if err != nil {

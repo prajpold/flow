@@ -78,10 +78,8 @@ func asHalt(err error) *halt {
 		return &halt{reason: h.reason, message: err.Error(), retryAfter: h.retryAfter}
 	case errors.As(err, &c):
 		return &halt{reason: c.Reason, message: c.Message, retryAfter: c.RetryAfter}
-	case errors.Is(err, ErrUntrusted):
-		return &halt{reason: state.TrustChanged, message: err.Error()}
-	case errors.Is(err, ErrContainer):
-		return &halt{reason: state.ContainerError, message: err.Error()}
+	case errors.Is(err, ErrSandbox):
+		return &halt{reason: state.EnvError, message: err.Error()}
 	case errors.Is(err, context.Canceled):
 		return &halt{reason: state.Interrupted, message: "interrupted by the user"}
 	}

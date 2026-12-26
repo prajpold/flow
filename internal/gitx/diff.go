@@ -37,5 +37,3 @@ func (r Repo) Diff(ctx context.Context, from, to, prefix string) (engine.Diff, e
 	}
 	return d, nil
 }
-
-func ShowArgs(base string) []string { return append(append([]string{}, diffArgs...), base, "--") }

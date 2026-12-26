@@ -27,4 +27,4 @@
 
    esc  back
 
-  ~/worktrees/reset/aml-service                                                 waiting 3  running 1  queued 1  done 1
+  reset                                                                         waiting 3  running 1  queued 1  done 1

@@ -10,8 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/prajpold/flow/internal/tools"
 )
 
 const Subscription = "subscription"
@@ -34,7 +37,7 @@ func (d *Duration) UnmarshalJSON(data []byte) error {
 func (d Duration) MarshalJSON() ([]byte, error) { return json.Marshal(time.Duration(d).String()) }
 
 type Timeouts struct {
-	Up        Duration `json:"up"`
+	Setup     Duration `json:"setup"`
 	Plan      Duration `json:"plan"`
 	Implement Duration `json:"implement"`
 	Tests     Duration `json:"tests"`
@@ -42,32 +45,35 @@ type Timeouts struct {
 	Fix       Duration `json:"fix"`
 }
 
+type Sandbox struct {
+	Memory string `json:"memory"`
+	CPUs   int    `json:"cpus"`
+}
+
 type User struct {
-	EditorCmd            []string `json:"editor_cmd"`
-	ReviewCmd            []string `json:"review_cmd"`
-	AuthMode             string   `json:"auth_mode"`
-	ClaudeExtraArgs      []string `json:"claude_extra_args"`
-	AllowUnsafeContainer bool     `json:"allow_unsafe_container"`
-	WorktreeRoot         string   `json:"worktree_root"`
-	MaxParallelTasks     int      `json:"max_parallel_tasks"`
-	Timeouts             Timeouts `json:"timeouts"`
+	EditorCmd        []string `json:"editor_cmd"`
+	AuthMode         string   `json:"auth_mode"`
+	MaxParallelTasks int      `json:"max_parallel_tasks"`
+	Sandbox          Sandbox  `json:"sandbox"`
+	ClaudeExtraArgs  []string `json:"claude_extra_args"`
+	Timeouts         Timeouts `json:"timeouts"`
 }
 
 func DefaultUser() User {
 	min := func(n int) Duration { return Duration(time.Duration(n) * time.Minute) }
 	return User{
-		EditorCmd: []string{"nvim"},
-		ReviewCmd: []string{"tuicr", "--stdout", "{scope}"},
-		AuthMode:  Subscription,
-
-		WorktreeRoot:     "~/worktrees",
+		EditorCmd:        []string{"nvim"},
+		AuthMode:         Subscription,
 		MaxParallelTasks: 2,
+		Sandbox:          Sandbox{Memory: "4g", CPUs: 4},
 		Timeouts: Timeouts{
-			Up: min(15), Plan: min(15), Implement: min(60),
+			Setup: min(15), Plan: min(15), Implement: min(60),
 			Tests: min(20), Review: min(20), Fix: min(30),
 		},
 	}
 }
+
+var memory = regexp.MustCompile(`^[1-9][0-9]*[mg]$`)
 
 func LoadUser(path string) (User, error) {
 	data, err := os.ReadFile(path)
@@ -92,9 +98,6 @@ func ParseUser(data []byte) (User, error) {
 	if len(u.EditorCmd) == 0 || u.EditorCmd[0] == "" {
 		return User{}, errors.New("editor_cmd must not be empty")
 	}
-	if len(u.ReviewCmd) == 0 || u.ReviewCmd[0] == "" {
-		return User{}, errors.New("review_cmd must not be empty")
-	}
 	if u.AuthMode != Subscription {
 		return User{}, fmt.Errorf("auth_mode %q is not supported, the only value is %q", u.AuthMode, Subscription)
 	}
@@ -103,15 +106,18 @@ func ParseUser(data []byte) (User, error) {
 			return User{}, fmt.Errorf("claude_extra_args must not contain %s, flow sets this option", name)
 		}
 	}
-	if !filepath.IsAbs(u.WorktreeRoot) && !strings.HasPrefix(u.WorktreeRoot, "~/") {
-		return User{}, fmt.Errorf("worktree_root must be an absolute path or start with ~/, got %q", u.WorktreeRoot)
-	}
 	if u.MaxParallelTasks < 1 {
 		return User{}, fmt.Errorf("max_parallel_tasks must be at least 1, got %d", u.MaxParallelTasks)
 	}
+	if !memory.MatchString(u.Sandbox.Memory) {
+		return User{}, fmt.Errorf("sandbox.memory must be a size, for example \"4g\", got %q", u.Sandbox.Memory)
+	}
+	if u.Sandbox.CPUs < 1 {
+		return User{}, fmt.Errorf("sandbox.cpus must be at least 1, got %d", u.Sandbox.CPUs)
+	}
 	t := u.Timeouts
 	for name, d := range map[string]Duration{
-		"up": t.Up, "plan": t.Plan, "implement": t.Implement,
+		"setup": t.Setup, "plan": t.Plan, "implement": t.Implement,
 		"tests": t.Tests, "review": t.Review, "fix": t.Fix,
 	} {
 		if d <= 0 {
@@ -131,13 +137,14 @@ var reservedArgs = map[string]bool{
 }
 
 type Repo struct {
-	TestCmd              string   `json:"test_cmd"`
-	MaxLoops             int      `json:"max_loops"`
-	BaseBranch           string   `json:"base_branch,omitempty"`
-	CriticalPathPatterns []string `json:"critical_path_patterns"`
-	CopyFiles            []string `json:"copy_files,omitempty"`
-
-	ContainerFeatures map[string]any `json:"container_features,omitempty"`
+	TestCmd              string            `json:"test_cmd"`
+	MaxLoops             int               `json:"max_loops"`
+	BaseBranch           string            `json:"base_branch,omitempty"`
+	Tools                map[string]string `json:"tools,omitempty"`
+	SetupCmd             string            `json:"setup_cmd,omitempty"`
+	AllowHosts           []string          `json:"allow_hosts,omitempty"`
+	CopyFiles            []string          `json:"copy_files,omitempty"`
+	CriticalPathPatterns []string          `json:"critical_path_patterns"`
 }
 
 func ParseRepo(data []byte) (Repo, error) {
@@ -165,21 +172,43 @@ func ParseRepo(data []byte) (Repo, error) {
 		}
 	}
 	for _, f := range r.CopyFiles {
-		if !filepath.IsLocal(f) || filepath.Clean(f) == "." || strings.HasPrefix(filepath.Clean(f)+"/", ".git/") {
-			return Repo{}, fmt.Errorf("copy_files must contain paths of files inside the repository, got %q", f)
+		if err := CheckCopyFile(f); err != nil {
+			return Repo{}, fmt.Errorf("copy_files: %w", err)
 		}
 	}
-	for name := range r.ContainerFeatures {
-		if !RegistryFeature(name) {
-			return Repo{}, fmt.Errorf("container_features accepts only Features from a registry, for example ghcr.io/devcontainers/features/node:1, got %q", name)
+	for _, h := range r.AllowHosts {
+		if err := checkHost(h); err != nil {
+			return Repo{}, fmt.Errorf("allow_hosts: %w", err)
 		}
+	}
+	if err := tools.Validate(r.Tools); err != nil {
+		return Repo{}, fmt.Errorf("tools: %w", err)
 	}
 	return r, nil
 }
 
-var registryFeature = regexp.MustCompile(`^[a-z0-9-]+(\.[a-z0-9-]+)+(:[0-9]+)?(/[a-z0-9._-]+)+(:[A-Za-z0-9._-]+|@sha256:[0-9a-f]{64})?$`)
+func CheckCopyFile(name string) error {
+	clean := filepath.Clean(name)
+	if !filepath.IsLocal(name) || clean == "." || strings.EqualFold(clean, ".git") || strings.HasPrefix(strings.ToLower(clean), ".git/") || strings.ContainsAny(name, "\x00\n\r") {
+		return fmt.Errorf("%q is not a path of a file inside the repository", name)
+	}
+	return nil
+}
 
-func RegistryFeature(name string) bool { return registryFeature.MatchString(name) }
+var (
+	hostName = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$`)
+	hostPort = regexp.MustCompile(`^[1-9][0-9]{0,4}$`)
+)
+
+func checkHost(address string) error {
+	host, port, _ := strings.Cut(address, ":")
+	number, _ := strconv.Atoi(port)
+	if !hostName.MatchString(host) || !hostPort.MatchString(port) || number > 65535 ||
+		strings.HasSuffix("."+host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
+		return fmt.Errorf("%q is not allowed, use a full public name with a port, for example \"repo.example.com:443\"", address)
+	}
+	return nil
+}
 
 func decodeStrict(data []byte, v any) error {
 	dec := json.NewDecoder(bytes.NewReader(data))

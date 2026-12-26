@@ -53,10 +53,10 @@ func TestSaveLoad(t *testing.T) {
 }
 
 func TestLoadRejectsBadFiles(t *testing.T) {
-	for _, data := range []string{`{`, `{"schema_version": 2}`, `{"schema_version": 1, "phase": "BLOCKED"}`,
-		`{"schema_version": 1, "phase": "DONE"}`,
-		`{"schema_version": 1, "phase": "DONE", "repos": [{"main": true}, {"main": true}]}`,
-		`{"schema_version": 1, "phase": "DONE", "repos": [{"main": true}], "iteration": {"repos": []}}`,
+	for _, data := range []string{`{`, `{"schema_version": 1}`, `{"schema_version": 2}`, `{"schema_version": 4}`, `{"schema_version": 3, "phase": "BLOCKED"}`,
+		`{"schema_version": 3, "phase": "DONE"}`,
+		`{"schema_version": 3, "phase": "DONE", "repos": [{"main": true}, {"main": true}]}`,
+		`{"schema_version": 3, "phase": "DONE", "repos": [{"main": true}], "iteration": {"repos": []}}`,
 	} {
 		task := Store{Root: t.TempDir()}.Task("x")
 		if err := task.Write(StateFile, []byte(data)); err != nil {
@@ -138,9 +138,19 @@ func TestAllowedAfterLimit(t *testing.T) {
 	if done.Allows(ActVerify) || done.Allows(ActMerge) || slices.Contains(State{Phase: HumanReview}.Allowed(), ActMerge) {
 		t.Fatal("forbidden transition")
 	}
-	done.Repos[1].ApprovedCommit = "c"
-	if !done.Allows(ActVerify) || !done.Allows(ActMerge) {
+	if !done.Allows(ActClean) {
 		t.Fatal(done.Allowed())
+	}
+	done.Repos[1].ApprovedCommit = "c"
+	if !done.Allows(ActVerify) || !done.Allows(ActMerge) || done.Allows(ActClean) {
+		t.Fatal(done.Allowed())
+	}
+	done.Repos[1].PushedCommit = "c"
+	if !done.Allows(ActClean) || !done.Allows(ActMerge) || done.Merged() {
+		t.Fatal(done.Allowed())
+	}
+	if (State{Phase: Idle}).Allowed() != nil || !(State{Phase: Idle, Sandbox: "x"}).Allows(ActClean) {
+		t.Fatal("wrong actions without a task")
 	}
 }
 

@@ -143,7 +143,7 @@ func (c Clone) State(ctx context.Context) (head string, changes []string, err er
 	}
 	head, rest, _ := strings.Cut(out.String(), "\n")
 	if !validCommit(head) {
-		return "", nil, fmt.Errorf("%w: unexpected response %.80q", engine.ErrContainer, head)
+		return "", nil, fmt.Errorf("%w: unexpected response %.80q", engine.ErrSandbox, head)
 	}
 	for _, line := range strings.Split(rest, "\n") {
 		if len(line) > 3 {
@@ -158,6 +158,7 @@ func validCommit(s string) bool {
 }
 
 const leftoversScript = enterClone + `
+[ -z "$(g ls-files -u)" ] || fail "a merge in $dir has unresolved conflicts"
 g add -A || fail "git add failed in $dir"
 if g ls-files -s | grep -q '^160000 '; then
 	g reset -q
@@ -201,7 +202,7 @@ func (c Clone) Import(ctx context.Context, branch, since string) (string, error)
 	case "flow:bundle":
 		return c.Git.ImportBundle(ctx, branch, f.Name())
 	}
-	return "", fmt.Errorf("%w: unexpected response instead of a bundle: %.80q", engine.ErrContainer, out.line)
+	return "", fmt.Errorf("%w: unexpected response instead of a bundle: %.80q", engine.ErrSandbox, out.line)
 }
 
 type split struct {

@@ -50,11 +50,11 @@ func firstError(ctx context.Context, list []Result) error {
 		return ctx.Err()
 	}
 	for _, r := range list {
-		if errors.Is(r.Err, engine.ErrContainer) {
+		if errors.Is(r.Err, engine.ErrSandbox) {
 			return fmt.Errorf("isolation check failed: %s: %w", r.Name, r.Err)
 		}
 		if r.Err != nil {
-			return fmt.Errorf("%w: isolation check failed: %s: %w", engine.ErrContainer, r.Name, r.Err)
+			return fmt.Errorf("%w: isolation check failed: %s: %w", engine.ErrSandbox, r.Name, r.Err)
 		}
 	}
 	return nil

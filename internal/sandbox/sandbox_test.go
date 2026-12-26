@@ -89,7 +89,7 @@ func TestLifecycle(t *testing.T) {
 	must(t, b.Remove(ctx))
 	must(t, b.Remove(ctx))
 	must(t, b.Stop(ctx))
-	if err := b.Script(ctx, nil, &bytes.Buffer{}, "true"); !errors.Is(err, engine.ErrContainer) {
+	if err := b.Script(ctx, nil, &bytes.Buffer{}, "true"); !errors.Is(err, engine.ErrSandbox) {
 		t.Fatal(err)
 	}
 }
@@ -98,7 +98,7 @@ func TestFailedCreateLeavesNothing(t *testing.T) {
 	f := sbxtest.New(t)
 	f.Set("fail-policy", "refused")
 	err := f.Box(name).Create(t.Context(), sandbox.Limits{Memory: "4g", CPUs: 1, Timeout: time.Minute}, []string{"a.example.com"}, nil)
-	if !errors.Is(err, engine.ErrContainer) || !strings.Contains(err.Error(), "refused") || f.Status(name) != "" {
+	if !errors.Is(err, engine.ErrSandbox) || !strings.Contains(err.Error(), "refused") || f.Status(name) != "" {
 		t.Fatal(err, f.Status(name))
 	}
 }
@@ -106,7 +106,7 @@ func TestFailedCreateLeavesNothing(t *testing.T) {
 func TestStopAndRemoveAreVerified(t *testing.T) {
 	f, b := create(t)
 	f.Set("fail-stop", "busy")
-	if err := b.Stop(t.Context()); !errors.Is(err, engine.ErrContainer) || !strings.Contains(err.Error(), "still running") {
+	if err := b.Stop(t.Context()); !errors.Is(err, engine.ErrSandbox) || !strings.Contains(err.Error(), "still running") {
 		t.Fatal(err)
 	}
 	f.Set("fail-rm", "busy")
@@ -148,7 +148,7 @@ func TestChecks(t *testing.T) {
 				must(t, err)
 				return
 			}
-			if !errors.Is(err, engine.ErrContainer) || !strings.Contains(err.Error(), c.want) {
+			if !errors.Is(err, engine.ErrSandbox) || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("%v, want %q", err, c.want)
 			}
 		})
@@ -178,7 +178,7 @@ func TestExec(t *testing.T) {
 			t.Fatalf("output: %q", &out)
 		}
 	}
-	if _, err := b.RunCommand(t.Context(), "RUN1", f.Home(name), "kill -9 0", &out); !errors.Is(err, engine.ErrContainer) {
+	if _, err := b.RunCommand(t.Context(), "RUN1", f.Home(name), "kill -9 0", &out); !errors.Is(err, engine.ErrSandbox) {
 		t.Fatal("a command without an exit code:", err)
 	}
 	if _, err := b.RunCommand(t.Context(), "../x", ".", "true", &out); err == nil {
@@ -230,7 +230,7 @@ func interrupt(t *testing.T, script string) (sandbox.Box, *sbxtest.Fake, time.Du
 	}
 	start := time.Now()
 	cancel()
-	if err := <-done; !errors.Is(err, context.Canceled) || errors.Is(err, engine.ErrContainer) {
+	if err := <-done; !errors.Is(err, context.Canceled) || errors.Is(err, engine.ErrSandbox) {
 		t.Fatal(err)
 	}
 	return b, f, time.Since(start)
@@ -310,7 +310,7 @@ func clone(t *testing.T) (c sandbox.Clone, bare, start string) {
 	git(t, dir, "init", "-q", "--bare", bare)
 	git(t, bare, "fetch", "-q", work, "main:refs/remotes/origin/main", "main:refs/heads/"+branch)
 	start = git(t, bare, "rev-parse", "refs/heads/"+branch)
-	c = sandbox.Clone{Box: b, Dir: b.Dir("project"), Git: source{gitx.Repo{Root: bare, GitDir: bare, Common: bare}}, Tmp: filepath.Join(dir, "tmp")}
+	c = sandbox.Clone{Box: b, Dir: b.Dir("project"), Git: source{gitx.Bare(bare, gitx.Remote{})}, Tmp: filepath.Join(dir, "tmp")}
 	must(t, c.Create(t.Context(), branch, start, "main"))
 	return c, bare, start
 }
@@ -368,7 +368,7 @@ func TestCloneAndImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	in(`rm -rf nested && git switch -q --orphan foreign && git commit -q --no-verify --allow-empty -m foreign`)
-	if _, err := c.Import(ctx, branch, head); err == nil || errors.Is(err, engine.ErrContainer) {
+	if _, err := c.Import(ctx, branch, head); err == nil || errors.Is(err, engine.ErrSandbox) {
 		t.Fatal(err)
 	}
 	if git(t, bare, "rev-parse", "refs/heads/"+branch) != head {

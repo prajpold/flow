@@ -11,6 +11,7 @@ import (
 
 	"image/color"
 
+	"github.com/prajpold/flow/internal/repos"
 	"github.com/prajpold/flow/internal/state"
 )
 
@@ -30,6 +31,8 @@ func (m *Model) status(it Item) (string, color.Color) {
 	switch {
 	case m.running(it) && st.Run.Queued:
 		return "queued", m.p.off
+	case st.Phase == state.Idle && !m.running(it):
+		return "to clean", m.p.grey
 	case m.running(it):
 		return m.stage(st) + " " + minutes(m.now().Sub(since(st))), m.p.blue
 	case m.dead(it), st.Phase == state.Blocked:
@@ -39,10 +42,16 @@ func (m *Model) status(it Item) (string, color.Color) {
 	case st.Merged():
 		return "in " + clean(st.Main().BaseBranch) + ", " + st.UpdatedAt.Local().Format("Jan 2"), m.p.grey
 	}
+	if st.Main().PushedCommit != "" && st.Phase == state.Done {
+		return "pushed", m.p.grey
+	}
 	return "review code", m.p.peach
 }
 
 func (m *Model) stage(st state.State) string {
+	if st.Phase == state.Idle {
+		return "setup"
+	}
 	if st.Phase == state.AutoReview && st.Step == state.StepFix {
 		return "fixes"
 	}
@@ -75,6 +84,8 @@ func (m *Model) mark(it Item) span {
 		return span{text: frames[m.spin%len(frames)], fg: m.p.blue}
 	case m.dead(it), it.State.Phase == state.Blocked:
 		return span{text: "✗", fg: m.p.red}
+	case it.State.Phase == state.Idle:
+		return span{text: "○", fg: m.p.off}
 	case it.State.Merged():
 		return span{text: "✓", fg: m.p.green}
 	}
@@ -83,7 +94,9 @@ func (m *Model) mark(it Item) span {
 
 func (m *Model) bar(it Item) line {
 	at := slices.Index(state.Stages, it.State.Stage())
-	if at < 0 {
+	if it.State.Phase == state.Idle {
+		at = -1
+	} else if at < 0 {
 		at = len(state.Stages)
 	}
 	if m.running(it) && it.State.Run.Queued {
@@ -205,7 +218,7 @@ func (m *Model) hints() []hint {
 	switch on := m.screen(); on {
 	case screenNew:
 		if m.onRepos {
-			return []hint{{"h l", "move"}, {"space", "select"}, {"tab", "prompt"}, {"enter", "order plan"}, {"esc", "back"}}
+			return []hint{{"← →", "move"}, {"space", "select"}, {"a-z", "filter"}, {"tab", "prompt"}, {"enter", "order plan"}, {"esc", "back"}}
 		}
 		return []hint{{"enter", "order plan"}, {"tab", "repositories"}, {"esc", "back"}}
 	case screenProgress:
@@ -218,7 +231,10 @@ func (m *Model) hints() []hint {
 		if m.canHint(it) {
 			out = append(out, hint{"i", "hint"})
 		}
-		return append(out, hint{"l", "code"}, hint{"h", "back"})
+		if it.State.Phase != state.Idle {
+			out = append(out, hint{"l", "code"})
+		}
+		return append(out, hint{"h", "back"})
 	case screenPlan, screenCode:
 		var out []hint
 		if n := m.noteCount(on == screenCode); n > 0 {
@@ -463,27 +479,15 @@ func (m *Model) problem() []line {
 
 func (m *Model) newTask(height int) ([]string, *tea.Cursor) {
 	w := m.width()
-	var parts []line
-	for i, r := range m.repos() {
-		sign, c := "○ ", m.p.off
-		switch at := slices.Index(m.picked, r.ID); {
-		case at == 0:
-			sign, c = "◆ ", m.p.turquoise
-		case at > 0:
-			sign, c = "● ", m.p.turquoise
-		}
-		one := line{{text: sign, fg: c}, {text: clean(r.Label), fg: m.p.text}}
-		if m.onRepos && i == m.pickAt {
-			for j := range one {
-				one[j].bg = m.p.cursor
-			}
-		}
-		parts = append(parts, one)
+	picks, at := m.picks(w)
+	limit := max(1, height-9)
+	if m.onRepos {
+		limit = max(1, height/2)
 	}
-	if len(parts) == 0 {
-		parts = []line{{{text: "No repositories yet. Run flow trust in one.", fg: m.p.grey}}}
+	if len(picks) > limit {
+		top := max(0, min(at-limit/2, len(picks)-limit))
+		picks = picks[top : top+limit]
 	}
-	picks := flow(parts, w)
 	room := max(1, height-1-len(picks))
 	need := 1
 	for _, s := range strings.Split(m.draft.Value(), "\n") {
@@ -503,9 +507,64 @@ func (m *Model) newTask(height int) ([]string, *tea.Cursor) {
 	return out, m.draft.Cursor()
 }
 
+func (m *Model) picks(width int) (out []line, at int) {
+	if len(m.over.Repos) == 0 {
+		text := "No repositories yet. Log in with: flow login github"
+		if m.asking {
+			text = "Asking GitHub for your repositories"
+		}
+		return []line{{{text: text, fg: m.p.grey}}}, 0
+	}
+	if m.onRepos {
+		out = append(out, line{{text: "Filter ", fg: m.p.grey}, {text: m.filter, fg: m.p.text}})
+	}
+	var parts []line
+	remote, hidden := false, 0
+	finish := func() {
+		if len(parts) > 0 {
+			out = append(out, flow(parts, width)...)
+		}
+		parts = nil
+	}
+	for i, r := range m.repos() {
+		sign, c, text := "○ ", m.p.off, m.p.text
+		picked := slices.Index(m.picked, r.ID)
+		switch {
+		case r.Refusal != "":
+			sign, text = "✗ ", m.p.off
+		case picked == 0:
+			sign, c = "◆ ", m.p.turquoise
+		case picked > 0:
+			sign, c = "● ", m.p.turquoise
+		}
+		if r.Access != repos.Local && !m.onRepos && picked < 0 {
+			hidden++
+			continue
+		}
+		if r.Access != repos.Local && !remote {
+			remote = true
+			finish()
+			out = append(out, line{{text: "Only on GitHub", fg: m.p.grey}})
+		}
+		one := line{{text: sign, fg: c}, {text: clean(r.Label), fg: text}}
+		if m.onRepos && i == m.pickAt {
+			for j := range one {
+				one[j].bg = m.p.cursor
+			}
+			at = len(out) + len(flow(append(slices.Clone(parts), one), width)) - 1
+		}
+		parts = append(parts, one)
+	}
+	finish()
+	if hidden > 0 {
+		out = append(out, line{{text: fmt.Sprintf("%d more on GitHub, tab to choose", hidden), fg: m.p.grey}})
+	}
+	return out, at
+}
+
 func (m *Model) progress(it Item, height int) []line {
 	st := it.State
-	at := slices.Index(state.Stages, st.Stage())
+	at := max(0, slices.Index(state.Stages, st.Stage()))
 	var out []line
 	for i, s := range state.Stages {
 		mark, name, time, c := span{text: "○", fg: m.p.off}, string(s), "", m.p.off
@@ -542,6 +601,9 @@ func (m *Model) stuck(it Item) []line {
 		b = *it.State.Blocked
 	}
 	text, command := reason(b, it.State.MaxLoops, m.now())
+	if it.State.Phase == state.Idle {
+		text, command = "This task was reset or its setup was interrupted. Only its sandbox is left.", "flow clean --task "+it.State.Slug
+	}
 	if m.dead(it) {
 		text = "The flow process that did this work was killed."
 	}
@@ -580,8 +642,8 @@ func reason(b state.Block, loops int, now time.Time) (text, command string) {
 		return "The subscription limit is used up, it renews at " + at.Format(layout) + ".", ""
 	case state.AuthError:
 		return "Claude did not accept the login.", "flow login"
-	case state.TrustChanged:
-		return "The project or container configuration changed and needs your approval.", "flow trust"
+	case state.EnvError:
+		command = "flow doctor"
 	}
 	text = clean(b.Message)
 	if text == "" {
@@ -592,7 +654,7 @@ func reason(b state.Block, loops int, now time.Time) (text, command string) {
 	if !strings.HasSuffix(text, ".") {
 		text += "."
 	}
-	return text, ""
+	return text, command
 }
 
 func (m *Model) code(height int) []string {
@@ -675,37 +737,35 @@ func (m *Model) files(height int) []string {
 	return list.view(height, filesWidth, m.p.cursor)
 }
 
-func (m *Model) short(dir string) string {
-	if rest, ok := strings.CutPrefix(dir, m.home+"/"); ok && m.home != "" {
-		dir = "~/" + rest
-	}
-	return clean(dir)
-}
-
 func (m *Model) barLeft() line {
 	if m.quitting && len(m.jobs) > 0 {
 		return line{{text: "Saving the state", fg: m.p.grey}}
 	}
+	for _, j := range m.jobs {
+		if j.progress != nil && j.progress.Load() != nil {
+			return line{{text: j.name + ": " + clean(*j.progress.Load()), fg: m.p.grey}}
+		}
+	}
 	if m.msg.text != "" && m.now().Before(m.msg.until) {
 		return line{{text: m.msg.text, fg: m.msg.color}}
 	}
-	dir := ""
+	text := ""
 	switch on := m.screen(); on {
 	case screenNew:
-		dir = m.planned
+		if names := m.names(); len(names) > 0 {
+			text = "New sandbox with " + strings.Join(names, ", ")
+		}
+	case screenList:
+		text = m.sel
 	default:
-		slug := m.open
-		if on == screenList {
-			slug = m.sel
-		}
-		if it, ok := m.item(slug); ok {
-			dir = it.State.Main().Worktree
-		}
-		if c := m.data.code; on == screenCode && c != nil && len(c.files) > 0 {
-			dir = c.repos[c.files[m.file].repo].Worktree
+		if it, ok := m.item(m.open); ok {
+			text = "flow shell --task " + it.State.Slug
+			if !it.State.Allows(state.ActShell) || m.running(it) {
+				text = it.State.Slug
+			}
 		}
 	}
-	return line{{text: m.short(dir), fg: m.p.grey}}
+	return line{{text: clean(text), fg: m.p.grey}}
 }
 
 func (m *Model) bottomBar() string {
@@ -732,8 +792,12 @@ func (m *Model) bottomBar() string {
 			add(span{text: fmt.Sprintf("%d:%d", m.body.cur+1, len(m.body.list)), fg: m.p.grey})
 		}
 	}
-	if it, ok := m.item(m.open); ok && m.w >= 84 && it.State.Devcontainer.ContainerID != "" {
-		add(span{text: "container ", fg: m.p.grey}, span{text: "●", fg: m.p.green})
+	if it, ok := m.item(m.open); ok && m.w >= 84 && it.State.Sandbox != "" {
+		c := m.p.off
+		if m.running(it) && !it.State.Run.Queued {
+			c = m.p.green
+		}
+		add(span{text: "sandbox ", fg: m.p.grey}, span{text: "●", fg: c})
 	}
 	if m.w < 70 {
 		add(span{text: fmt.Sprintf("! %d", n[waiting]), fg: m.p.peach})

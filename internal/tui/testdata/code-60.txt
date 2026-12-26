@@ -27,4 +27,4 @@
    a  accept    s  send back (1)    i  note    J K  file
    h  back
 
-  ~/worktrees/mail/aml-service     2/3  4:7  ! 3  ~ 1  ✓ 1
+  flow shell --task mail           2/3  4:7  ! 3  ~ 1  ✓ 1

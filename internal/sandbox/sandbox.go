@@ -81,7 +81,7 @@ func (b Box) Create(ctx context.Context, l Limits, hosts []string, log io.Writer
 	if _, found, err := b.CLI.find(ctx, b.Name); err != nil {
 		return err
 	} else if found {
-		return fmt.Errorf("%w: sandbox %s already exists", engine.ErrContainer, b.Name)
+		return fmt.Errorf("%w: sandbox %s already exists", engine.ErrSandbox, b.Name)
 	}
 	err := b.CLI.create(ctx, l.Timeout, log, b.Name, l.Memory, l.CPUs)
 	if err == nil {
@@ -132,7 +132,7 @@ func (b Box) run(ctx context.Context, stop func(done <-chan struct{}), in io.Rea
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, errOut
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("%w: %w", engine.ErrContainer, err)
+		return fmt.Errorf("%w: %w", engine.ErrSandbox, err)
 	}
 	var result error
 	done := make(chan struct{})
@@ -167,7 +167,7 @@ func (b Box) Script(ctx context.Context, in io.Reader, out io.Writer, script str
 			return errors.New(text)
 		}
 	}
-	return fmt.Errorf("%w: %w: %s", engine.ErrContainer, err, errOut)
+	return fmt.Errorf("%w: %w: %s", engine.ErrSandbox, err, errOut)
 }
 
 func (b Box) last(ctx context.Context, out io.Writer, script string, args ...string) error {
@@ -233,11 +233,11 @@ func (b Box) Exec(ctx context.Context, runID, script string, args []string, in i
 	}
 	var text bytes.Buffer
 	if err := b.last(ctx, &text, finishScript, runID); err != nil {
-		return 0, fmt.Errorf("%w: %w", engine.ErrContainer, err)
+		return 0, fmt.Errorf("%w: %w", engine.ErrSandbox, err)
 	}
 	code, err := strconv.Atoi(strings.TrimSpace(text.String()))
 	if err != nil || code < 0 || code > 255 {
-		return 0, fmt.Errorf("%w: unknown how the command ended: %v", engine.ErrContainer, runErr)
+		return 0, fmt.Errorf("%w: unknown how the command ended: %v", engine.ErrSandbox, runErr)
 	}
 	return code, nil
 }
@@ -245,7 +245,7 @@ func (b Box) Exec(ctx context.Context, runID, script string, args []string, in i
 func (b Box) RunCommand(ctx context.Context, runID, dir, cmd string, out io.Writer) (int, error) {
 	errOut := &tail{max: 2 << 10}
 	code, err := b.Exec(ctx, runID, `cd "$2" && exec /bin/sh -c "$1" </dev/null 2>&1`, []string{cmd, dir}, nil, out, errOut)
-	if errors.Is(err, engine.ErrContainer) && errOut.String() != "" {
+	if errors.Is(err, engine.ErrSandbox) && errOut.String() != "" {
 		err = fmt.Errorf("%w: %s", err, errOut)
 	}
 	return code, err
@@ -289,7 +289,7 @@ func (b Box) hold(ctx context.Context) (release func(), err error) {
 		return nil, err
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("%w: %w", engine.ErrContainer, err)
+		return nil, fmt.Errorf("%w: %w", engine.ErrSandbox, err)
 	}
 	return func() { in.Close(); _ = cmd.Wait() }, nil
 }

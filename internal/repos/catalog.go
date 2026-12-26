@@ -20,6 +20,7 @@ import (
 )
 
 const (
+	indexFile      = "repos.json"
 	catalogVersion = 2
 	refreshAfter   = 10 * time.Minute
 )
@@ -27,9 +28,9 @@ const (
 type Access string
 
 const (
-	InContainer Access = "in container"
-	GitHubOnly  Access = "GitHub only"
-	NoAccess    Access = "no access"
+	Local      Access = "local"
+	GitHubOnly Access = "GitHub only"
+	NoAccess   Access = "no access"
 )
 
 type GitHub interface {
@@ -78,7 +79,7 @@ func (e *AmbiguousError) Error() string {
 	return fmt.Sprintf("several repositories are called %s, choose one: %s", e.Name, strings.Join(e.Matches, ", "))
 }
 
-var ErrUnknown = errors.New("no such repository in the container or on your GitHub account")
+var ErrUnknown = errors.New("no such repository among the local ones or on your GitHub account")
 
 func repoID(r github.Repository) string { return state.RepoID(r.Name, strconv.FormatInt(r.ID, 10)) }
 
@@ -166,7 +167,7 @@ func (k Known) clone(id int64) (Clone, bool) {
 func (k Known) Entries() []Entry {
 	list := []Entry{}
 	for _, c := range k.Clones {
-		e := entry(c.ID, c.Repository, InContainer)
+		e := entry(c.ID, c.Repository, Local)
 		if _, ok := k.onGitHub(c.Repository.ID); !ok && k.FetchedAt.After(c.AddedAt) {
 			e.Access, e.Refusal = NoAccess, "your GitHub account does not see this repository"
 		}
@@ -245,7 +246,7 @@ func (c Catalog) Find(ctx context.Context, name string) (Entry, error) {
 		return Entry{}, err
 	}
 	if old, ok := k.clone(r.ID); ok {
-		return entry(old.ID, r, InContainer), nil
+		return entry(old.ID, r, Local), nil
 	}
 	return entry(repoID(r), r, GitHubOnly), nil
 }
@@ -264,7 +265,7 @@ func (c Catalog) Ensure(ctx context.Context, e Entry) (git gitx.Repo, defaultBra
 	}
 	defer lock.Release()
 	git = c.Git(e)
-	if _, statErr := os.Stat(git.GitDir); errors.Is(statErr, fs.ErrNotExist) {
+	if _, statErr := os.Stat(git.Dir); errors.Is(statErr, fs.ErrNotExist) {
 		defaultBranch, err = c.clone(ctx, e, git)
 	} else if err = statErr; err == nil {
 		defaultBranch, err = git.Fetch(ctx)
@@ -293,7 +294,7 @@ func (c Catalog) clone(ctx context.Context, e Entry, git gitx.Repo) (defaultBran
 		return "", err
 	}
 	defer os.RemoveAll(tmp)
-	if _, defaultBranch, err = gitx.Clone(ctx, filepath.Join(tmp, filepath.Base(git.GitDir)), git.Remote); err != nil {
+	if _, defaultBranch, err = gitx.Clone(ctx, filepath.Join(tmp, filepath.Base(git.Dir)), git.Remote); err != nil {
 		return "", err
 	}
 	return defaultBranch, os.Rename(tmp, c.Store.RepoDir(e.ID))

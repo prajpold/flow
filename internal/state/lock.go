@@ -22,14 +22,12 @@ type LockedError struct{ PID int }
 
 func (e *LockedError) Error() string {
 	if e.PID == 0 {
-		return "another flow process is already working on this task or in its directory"
+		return "another flow process is already working on this task"
 	}
-	return fmt.Sprintf("another flow process is already working on this task or in its directory (PID %d)", e.PID)
+	return fmt.Sprintf("another flow process is already working on this task (PID %d)", e.PID)
 }
 
 type Lock struct{ f *os.File }
-
-func WorktreeLock(path string) string { return "worktree-" + WorkspaceID(path) }
 
 func (s Store) Lock(name string) (*Lock, error) {
 	dir := filepath.Join(s.Root, "locks")

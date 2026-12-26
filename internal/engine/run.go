@@ -7,26 +7,21 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"syscall"
 	"time"
 
 	"github.com/prajpold/flow/internal/config"
 	"github.com/prajpold/flow/internal/state"
 )
 
-const (
-	shortTimeout = 5 * time.Minute
-	probeTimeout = 15 * time.Second
-	signalGrace  = 10 * time.Second
-	killGrace    = 2 * time.Second
-	pollInterval = 200 * time.Millisecond
-)
+const shortTimeout = 5 * time.Minute
+
+var errTimeout = errors.New("time limit exceeded")
 
 func (s *session) start(ctx context.Context, change func(*state.State)) error {
 	err := s.update(func(st *state.State) {
 		change(st)
 		st.Blocked = nil
-		st.Run = state.Run{Active: true, PID: os.Getpid(), StartedAt: time.Now().UTC()}
+		st.Run = active()
 	})
 	if err != nil {
 		return err
@@ -36,22 +31,48 @@ func (s *session) start(ctx context.Context, change func(*state.State)) error {
 			return s.block(asHalt(err))
 		}
 	}
-	if s.Slots > 0 {
-		slot, err := s.Store.Slot(ctx, s.Slots, func() error {
-			return s.update(func(st *state.State) { st.Run.Queued = true })
-		})
-		if err != nil {
-			return s.block(asHalt(err))
-		}
-		defer slot.Release()
-		if s.st.Run.Queued {
-			if err := s.update(func(st *state.State) { st.Run.Queued = false }); err != nil {
-				return s.block(asHalt(err))
-			}
+	release, err := s.slot(ctx)
+	if err != nil {
+		return s.block(asHalt(err))
+	}
+	defer release()
+	return s.loop(ctx)
+}
+
+func active() state.Run {
+	return state.Run{Active: true, PID: os.Getpid(), StartedAt: time.Now().UTC()}
+}
+
+func (s *session) slot(ctx context.Context) (release func(), err error) {
+	if s.Slots < 1 {
+		return func() {}, nil
+	}
+	slot, err := s.Store.Slot(ctx, s.Slots, func() error {
+		return s.update(func(st *state.State) { st.Run.Queued = true })
+	})
+	if err != nil {
+		return nil, err
+	}
+	if s.st.Run.Queued {
+		if err := s.update(func(st *state.State) { st.Run.Queued = false }); err != nil {
+			slot.Release()
+			return nil, err
 		}
 	}
+	return slot.Release, nil
+}
+
+func (s *session) loop(ctx context.Context) error {
 	for s.st.Phase.Working() {
-		if err := s.next(ctx); err != nil {
+		err := s.next(ctx)
+		if restErr := s.rest(ctx); restErr != nil {
+			if err == nil {
+				err = stop(state.EnvError, "%v", restErr)
+			} else {
+				err = fmt.Errorf("%w; %v", err, restErr)
+			}
+		}
+		if err != nil {
 			if !s.st.Phase.Working() {
 				return err
 			}
@@ -61,6 +82,19 @@ func (s *session) start(ctx context.Context, change func(*state.State)) error {
 	if s.st.Phase == state.Blocked {
 		return &BlockedError{Block: *s.st.Blocked}
 	}
+	return nil
+}
+
+func (s *session) rest(ctx context.Context) error {
+	if !s.awake {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shortTimeout)
+	defer cancel()
+	if err := s.Sandbox.Stop(ctx); err != nil {
+		return fmt.Errorf("could not stop the sandbox %s: %w", s.st.Sandbox, err)
+	}
+	s.awake = false
 	return nil
 }
 
@@ -86,101 +120,54 @@ func (s *session) ready(ctx context.Context, needsClaude bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	err := s.each(func(_ int, r state.Repo, git Repo) error {
-		branch, err := git.Branch(ctx)
-		if err != nil {
-			return err
-		}
-		if branch != s.st.Branch {
-			return stop(state.GitChanged, "the branch changed, go back to %s", s.st.Branch)
-		}
-		head, err := git.Head(ctx)
-		if err != nil {
-			return err
-		}
-		ok, err := git.IsAncestor(ctx, r.BaseCommit, head)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return stop(state.GitChanged, "the task's starting commit %s is no longer part of the branch", r.BaseCommit)
-		}
-		return nil
-	})
-	if err != nil {
-		return err
+	if err := s.Sandbox.Check(ctx); err != nil {
+		return envErr(ctx, err)
 	}
-	if needsClaude {
-		err := s.each(func(_ int, r state.Repo, _ Repo) error {
-			if err := s.Auth.Preflight(ctx, r.Worktree); err != nil {
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				return stop(state.AuthError, "%v", err)
-			}
-			return nil
-		})
-		if err != nil {
-			return err
-		}
-	}
-	return s.up(ctx)
-}
-
-func (s *session) up(ctx context.Context) error {
-	err := s.each(func(i int, r state.Repo, _ Repo) error { return s.Repos[i].Trust.Check(ctx, r.TrustHash) })
-	if err != nil {
-		return err
-	}
-	upCtx, cancel := context.WithTimeout(ctx, time.Duration(s.Timeouts.Up))
-	defer cancel()
-	id, err := s.Container.Up(upCtx)
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if upCtx.Err() != nil {
-			return stop(state.Timeout, "the container did not start within %s", time.Duration(s.Timeouts.Up))
-		}
-		return stop(state.ContainerError, "%v", err)
-	}
-	if id == s.st.Devcontainer.ContainerID {
+	if !needsClaude {
 		return nil
 	}
-	return s.update(func(st *state.State) { st.Devcontainer.ContainerID = id })
-}
-
-var errTimeout = errors.New("time limit exceeded")
-
-func (s *session) exec(ctx context.Context, limit config.Duration, fn func(ctx context.Context, runID string) error) error {
-	now := time.Now().UTC()
-	runID := rand.Text()
-	err := s.update(func(st *state.State) {
-		st.Run = state.Run{
-			Active: true, PID: os.Getpid(), RunID: runID,
-			StartedAt: now, Deadline: now.Add(time.Duration(limit)),
-		}
-	})
-	if err != nil {
+	s.awake = true
+	err := s.Claude.Preflight(ctx)
+	switch {
+	case err == nil:
+		return nil
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case errors.Is(err, ErrSandbox):
 		return err
 	}
-	runCtx, cancel := context.WithTimeout(ctx, time.Duration(limit))
-	defer cancel()
-	err = fn(runCtx, runID)
+	return stop(state.AuthError, "%v", err)
+}
+
+func envErr(ctx context.Context, err error) error {
 	if err == nil {
 		return nil
 	}
-	timedOut := runCtx.Err() != nil
-	if killErr := s.terminate(ctx, runID); killErr != nil {
-		s.orphan = true
-		if ctx.Err() == nil {
-			return stop(state.ContainerError, "could not stop the process in the container: %v", killErr)
-		}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
+	return stop(state.EnvError, "%v", err)
+}
+
+func (s *session) exec(ctx context.Context, limit config.Duration, fn func(ctx context.Context, runID string) error) error {
+	runID := rand.Text()
+	err := s.update(func(st *state.State) {
+		st.Run = active()
+		st.Run.RunID, st.Run.Deadline = runID, st.Run.StartedAt.Add(time.Duration(limit))
+	})
+	if err != nil {
+		return err
+	}
+	s.awake = true
+	runCtx, cancel := context.WithTimeout(ctx, time.Duration(limit))
+	defer cancel()
+	err = fn(runCtx, runID)
 	switch {
+	case err == nil:
+		return nil
 	case ctx.Err() != nil:
 		return ctx.Err()
-	case timedOut:
+	case runCtx.Err() != nil:
 		return errTimeout
 	}
 	return err
@@ -194,56 +181,26 @@ func claudeErr(err error, limit config.Duration) error {
 	switch {
 	case errors.Is(err, errTimeout):
 		return stop(state.Timeout, "the phase did not finish within %s", time.Duration(limit))
-	case errors.As(err, &h), errors.As(err, &c), errors.Is(err, ErrContainer), errors.Is(err, context.Canceled):
+	case errors.As(err, &h), errors.As(err, &c), errors.Is(err, ErrSandbox), errors.Is(err, context.Canceled):
 		return err
 	}
 	return stop(state.ClaudeError, "%v", err)
 }
 
-func (t *Tools) terminate(ctx context.Context, runID string) error {
-	ctx = context.WithoutCancel(ctx)
-	gone := func() (bool, error) {
-		c, cancel := context.WithTimeout(ctx, probeTimeout)
-		defer cancel()
-		alive, err := t.Container.Alive(c, runID)
-		return !alive, err
-	}
-	if ok, err := gone(); err == nil && ok {
-		return nil
-	} else if err == nil {
-		for _, step := range []struct {
-			sig   syscall.Signal
-			grace time.Duration
-		}{{syscall.SIGINT, signalGrace}, {syscall.SIGTERM, signalGrace}, {syscall.SIGKILL, killGrace}} {
-			c, cancel := context.WithTimeout(ctx, probeTimeout)
-			_ = t.Container.Signal(c, runID, step.sig)
-			cancel()
-			for end := time.Now().Add(step.grace); time.Now().Before(end); time.Sleep(pollInterval) {
-				ok, err := gone()
-				if err != nil {
-					break
-				}
-				if ok {
-					return nil
-				}
-			}
-		}
-	}
-	c, cancel := context.WithTimeout(ctx, shortTimeout)
-	defer cancel()
-	return t.Container.Stop(c)
+func (s *session) agent(i int) AgentRepo {
+	s.awake = true
+	return s.Repos[i].Agent
 }
 
 func (s *session) settle(ctx context.Context) error {
 	if !s.st.ImportPending() {
 		return nil
 	}
-	err := s.up(ctx)
-	if err == nil {
-		err = s.importCommits(ctx)
-	}
-	if err != nil {
-		return s.block(asHalt(err))
+	if err := s.importCommits(ctx); err != nil {
+		if s.st.Phase == state.Blocked {
+			return s.block(asHalt(err))
+		}
+		return err
 	}
 	return nil
 }
@@ -268,8 +225,8 @@ func (s *session) importCommits(ctx context.Context) error {
 func (s *session) importRepo(ctx context.Context, i int, r state.Repo) error {
 	c, cancel := context.WithTimeout(ctx, shortTimeout)
 	defer cancel()
-	head, err := s.Repos[i].Agent.Import(c, s.st.Branch, r.ImportedCommit)
-	if errors.Is(err, ErrContainer) {
+	head, err := s.agent(i).Import(c, s.st.Branch, r.ImportedCommit)
+	if errors.Is(err, ErrSandbox) {
 		return err
 	}
 	if err != nil {
@@ -281,50 +238,18 @@ func (s *session) importRepo(ctx context.Context, i int, r state.Repo) error {
 	})
 }
 
-func (s *session) prepareAgentRepos(ctx context.Context) error {
-	return s.each(func(i int, _ state.Repo, git Repo) error {
-		head, err := git.Head(ctx)
-		if err != nil {
-			return err
-		}
+func (s *session) commitAndImport(ctx context.Context, message string) error {
+	if err := s.expectCommits(); err != nil {
+		return err
+	}
+	err := s.each(func(i int, _ state.Repo, _ Repo) error {
 		c, cancel := context.WithTimeout(ctx, shortTimeout)
 		defer cancel()
-		if err := s.Repos[i].Agent.Prepare(c, s.st.Branch, head); err != nil {
+		if err := s.agent(i).CommitLeftovers(c, message); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			return stop(state.ContainerError, "could not prepare the agent repository: %v", err)
-		}
-		return s.update(func(st *state.State) { st.Repos[i].ImportedCommit = head })
-	})
-}
-
-func (s *session) agentWork(ctx context.Context, name string, limit config.Duration, fn func(context.Context, Call) error) error {
-	if err := s.prepareAgentRepos(ctx); err != nil {
-		return err
-	}
-	err := s.update(func(st *state.State) {
-		for i := range st.Repos {
-			st.Repos[i].ImportPending = true
-		}
-	})
-	if err != nil {
-		return err
-	}
-	if err := s.claude(ctx, limit, fn); err != nil {
-		if !s.orphan {
-			_ = s.importCommits(context.WithoutCancel(ctx))
-		}
-		return err
-	}
-	err = s.each(func(i int, _ state.Repo, _ Repo) error {
-		c, cancel := context.WithTimeout(ctx, shortTimeout)
-		defer cancel()
-		if err := s.Repos[i].Agent.CommitLeftovers(c, "flow: remaining changes after "+name); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return stop(state.ContainerError, "could not commit the agent changes: %v", err)
+			return stop(state.EnvError, "could not commit the changes: %v", err)
 		}
 		return nil
 	})
@@ -332,6 +257,25 @@ func (s *session) agentWork(ctx context.Context, name string, limit config.Durat
 		return err
 	}
 	return s.importCommits(ctx)
+}
+
+func (s *session) expectCommits() error {
+	return s.update(func(st *state.State) {
+		for i := range st.Repos {
+			st.Repos[i].ImportPending = true
+		}
+	})
+}
+
+func (s *session) agentWork(ctx context.Context, name string, limit config.Duration, fn func(context.Context, Call) error) error {
+	if err := s.expectCommits(); err != nil {
+		return err
+	}
+	if err := s.claude(ctx, limit, fn); err != nil {
+		_ = s.importCommits(context.WithoutCancel(ctx))
+		return err
+	}
+	return s.commitAndImport(ctx, "flow: remaining changes after "+name)
 }
 
 func (e *Engine) tee(log io.Writer) io.Writer {
@@ -354,20 +298,10 @@ func (s *session) claude(ctx context.Context, limit config.Duration, fn func(con
 	}
 	defer raw.Close()
 	fmt.Fprintf(log, "\n=== %s, round %d, %s ===\n", s.st.Label(), s.st.Round, time.Now().Format(time.RFC3339))
-	var repos []CallRepo
-	if len(s.st.Repos) > 1 {
-		dirs, err := s.Container.Dirs()
-		if err != nil {
-			return stop(state.ContainerError, "%v", err)
-		}
-		for i, r := range s.st.Repos {
-			repos = append(repos, CallRepo{Name: r.Name, Dir: dirs[i]})
-		}
-	}
 	partial := s.partial
 	s.partial = false
 	err = s.exec(ctx, limit, func(ctx context.Context, runID string) error {
-		return fn(ctx, Call{RunID: runID, Partial: partial, Log: log, Raw: raw, Repos: repos})
+		return fn(ctx, Call{RunID: runID, Partial: partial, Log: log, Raw: raw})
 	})
 	if err != nil {
 		return claudeErr(err, limit)

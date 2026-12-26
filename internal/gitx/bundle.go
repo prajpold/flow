@@ -10,23 +10,12 @@ import (
 	"github.com/prajpold/flow/internal/state"
 )
 
-func (r Repo) WriteBundle(ctx context.Context, branch string, out io.Writer) error {
-	shallow, err := r.line(ctx, "rev-parse", "--is-shallow-repository")
-	if err != nil {
-		return err
-	}
-	if shallow == "true" {
-		return errors.New("the repository is a shallow clone, fetch the rest of the history: git fetch --unshallow")
-	}
-	return pipe(ctx, r.Command(ctx, "bundle", "create", "--quiet", "-", "refs/heads/"+branch), out)
-}
-
 func (r Repo) Bundle(ctx context.Context, out io.Writer, revs ...string) error {
 	return pipe(ctx, r.Command(ctx, append([]string{"bundle", "create", "--quiet", "-"}, revs...)...), out)
 }
 
 func (r Repo) ImportBundle(ctx context.Context, branch, file string) (head string, err error) {
-	ref, tmp := "refs/heads/"+branch, "refs/flow/import/"+state.WorkspaceID(r.Root)
+	ref, tmp := "refs/heads/"+branch, "refs/flow/import/"+state.BranchID(branch)
 	current, err := r.Resolve(ctx, branch)
 	if err != nil {
 		return "", err
@@ -58,10 +47,11 @@ func (r Repo) ImportBundle(ctx context.Context, branch, file string) (head strin
 	if err := r.noNewSubmodules(ctx, current, next); err != nil {
 		return "", err
 	}
-	if err := r.advance(ctx, branch, current, next); err != nil {
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	return next, nil
+	_, err = r.run(context.WithoutCancel(ctx), "update-ref", ref, next, current)
+	return next, err
 }
 
 func (r Repo) noNewSubmodules(ctx context.Context, from, to string) error {
@@ -71,33 +61,8 @@ func (r Repo) noNewSubmodules(ctx context.Context, from, to string) error {
 		return err
 	}
 	for _, line := range strings.Split(out, "\n") {
-		if f := strings.Fields(line); len(f) > 1 && strings.HasPrefix(line, ":") && f[1] == gitlink {
+		if f := strings.Fields(line); len(f) > 1 && strings.HasPrefix(line, ":") && f[1] == ModeGitlink {
 			return errors.New("the agent added a submodule, which flow does not support")
-		}
-	}
-	return nil
-}
-
-func (r Repo) advance(ctx context.Context, branch, from, to string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	ctx = context.WithoutCancel(ctx)
-	ref := "refs/heads/" + branch
-	if _, err := r.run(ctx, "update-ref", "-m", "flow: agent commits", ref, to, from); err != nil {
-		return err
-	}
-	open, err := r.Branch(ctx)
-	if err == nil && open == branch {
-		_, err = r.run(ctx, "read-tree", to)
-	}
-	if err != nil {
-		_, undo := r.run(ctx, "update-ref", "-m", "flow: rolled back", ref, from, to)
-		return errors.Join(err, undo)
-	}
-	if open == branch {
-		if _, err := r.run(ctx, "update-index", "-q", "--refresh"); err != nil && exitCode(err) != 1 {
-			return err
 		}
 	}
 	return nil

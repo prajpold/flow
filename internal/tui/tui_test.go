@@ -3,6 +3,7 @@ package tui
 import (
 	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -31,7 +32,7 @@ var scenes = []struct {
 	{"new", func(u *ui) {
 		u.keys("o")
 		u.typed("Reset a forgotten password")
-		u.keys("tab", "l", "space")
+		u.keys("tab", "right", "space")
 	}},
 	{"plan", func(u *ui) {
 		u.open("reset")
@@ -175,19 +176,19 @@ func TestNewTask(t *testing.T) {
 	u.keys("o")
 	u.shows("New task", "◆ aml-service", "○ aml-panel")
 	u.send(tea.PasteMsg{Content: "Fix it \x1b[31mnow\x1b[0m\r\nsecond line"})
-	u.shows("Fix it now", "second line", "~/worktrees/Fix/aml-service")
+	u.shows("Fix it now", "second line", "New sandbox with me/aml-service", "2 more on GitHub")
 	u.keys("esc")
 	u.shows("Waiting for you")
 	u.keys("o")
 	u.shows("Fix it now")
-	u.keys("tab", "l", "space", "h", "space")
-	u.shows("○ aml-service", "◆ aml-panel", "~/worktrees/Fix/aml-panel")
+	u.keys("tab", "right", "space", "left", "space")
+	u.shows("○ aml-service", "◆ aml-panel", "New sandbox with me/aml-panel")
 	u.keys("space")
 	u.shows("● aml-service", "◆ aml-panel")
 	u.b.err = errBusy
 	u.keys("enter")
 	u.shows("busy")
-	if got := u.b.called(); got != "create /src/aml-panel,/src/aml-service Fix it now\nsecond line" {
+	if got := u.b.called(); got != "create me/aml-panel,me/aml-service Fix it now\nsecond line" {
 		t.Fatal(got)
 	}
 	u.keys("o")
@@ -201,6 +202,60 @@ func TestNewTask(t *testing.T) {
 	if got := u.m.draft.Value(); got != "" {
 		t.Fatal(got)
 	}
+}
+
+func TestRepositoriesOnGitHub(t *testing.T) {
+	u := newUI(t, 90, 30)
+	u.b.offline = errors.New("no network")
+	u.keys("o")
+	u.shows("no network (this is the list from Mar 10, 12:00)")
+	u.hides("aml-reports")
+	u.keys("tab")
+	u.shows("Only on GitHub", "○ aml-reports", "✗ aml-archive")
+	u.typed("ARC")
+	u.shows("Filter ARC", "aml-archive")
+	u.hides("aml-reports", "aml-docs")
+	u.keys("space")
+	u.shows("me/aml-archive: the repository is archived")
+	u.keys("backspace", "backspace", "backspace")
+	u.typed("rep")
+	u.keys("space")
+	u.shows("● aml-reports")
+	u.keys("esc", "tab")
+	u.typed("Task")
+	u.shows("● aml-reports", "1 more on GitHub")
+	u.keys("enter")
+	if got := u.b.called(); got != "create me/aml-service,me/aml-reports Task\nplan" {
+		t.Fatal(got)
+	}
+}
+
+func TestManyRepositoriesScroll(t *testing.T) {
+	u := newUI(t, 90, 24)
+	for i := range 300 {
+		e := u.b.over.Repos[3]
+		e.ID, e.Label = fmt.Sprint(i), fmt.Sprintf("repository-%d", i)
+		u.b.over.Repos = append(u.b.over.Repos, e)
+	}
+	u.sync()
+	u.keys("o", "tab")
+	for range 290 {
+		u.keys("right")
+	}
+	u.shows("repository-285")
+}
+
+func TestSetupAndReset(t *testing.T) {
+	u := newUI(t, 120, 30,
+		task("fresh", "Fresh task", state.Idle, func(it *Item) { it.Running, it.State.Run.Active = true, true }),
+		task("dropped", "Dropped task", state.Idle, nil))
+	u.shows("In progress", "setup", "to clean")
+	u.open("fresh")
+	u.shows("setup", "○ code")
+	u.open("dropped")
+	u.shows("Only its sandbox is left", "flow clean --task dropped")
+	u.keys("l")
+	u.shows("Only its sandbox is left")
 }
 
 func TestNewTaskNeedsRepository(t *testing.T) {
@@ -269,7 +324,7 @@ func TestOutdatedNote(t *testing.T) {
 func TestCodeNotes(t *testing.T) {
 	u := newUI(t, 120, 30)
 	u.open("mail")
-	u.shows("! 002.sql", "send.go", "form.go", "aml-panel", "+6", "−2", "✓ tests", "✗ review", "1/3", "container ●")
+	u.shows("! 002.sql", "send.go", "form.go", "aml-panel", "+6", "−2", "✓ tests", "✗ review", "1/3", "sandbox ●", "flow shell --task mail")
 	u.keys("J", "j", "i")
 	u.typed("why")
 	u.keys("enter", "j", "i")
@@ -298,7 +353,7 @@ func TestAccept(t *testing.T) {
 	u := newUI(t, 120, 30)
 	u.open("mail")
 	u.keys("a")
-	u.shows("merge aml-service → master, aml-panel → main? y/n", "aml-service master moved", "aml-panel main is behind origin", "1 critical file")
+	u.shows("merge and send to GitHub: aml-service → master, aml-panel → main? y/n", "aml-service master moved", "1 critical file")
 	u.keys("n", "a", "y")
 	if got := u.b.called(); got != "preview mail\npreview mail\nmerge mail" {
 		t.Fatal(got)
@@ -335,7 +390,7 @@ func TestStuck(t *testing.T) {
 	for r, want := range map[state.Reason][]string{
 		state.MaxLoops:     {"after 3 rounds"},
 		state.AuthError:    {"flow login"},
-		state.TrustChanged: {"flow trust"},
+		state.EnvError:     {"The command failed.", "flow doctor"},
 		state.TestCmdError: {"The command failed."},
 	} {
 		u.b.change("export", func(it *Item) {
@@ -454,7 +509,7 @@ func TestRunStopsWithContext(t *testing.T) {
 	defer w.Close()
 	var out bytes.Buffer
 	done := make(chan error, 1)
-	go func() { done <- Run(ctx, newUI(t, 80, 24).b, "", r, &out) }()
+	go func() { done <- Run(ctx, newUI(t, 80, 24).b, r, &out) }()
 	time.Sleep(200 * time.Millisecond)
 	cancel()
 	select {

@@ -10,7 +10,10 @@
 
 
 
+  Filter
   ◆ aml-service   ● aml-panel   ○ aml-docs
+  Only on GitHub
+  ○ aml-reports   ✗ aml-archive
 
 
 
@@ -21,10 +24,7 @@
 
 
 
+   ← →  move    space  select    a-z  filter    tab  prompt    enter  order plan
+   esc  back
 
-
-
-
-   h l  move    space  select    tab  prompt    enter  order plan    esc  back
-
-  ~/worktrees/Reset/aml-service                   waiting 3  running 1  queued 1  done 1
+  New sandbox with me/aml-service, me/aml-panel   waiting 3  running 1  queued 1  done 1

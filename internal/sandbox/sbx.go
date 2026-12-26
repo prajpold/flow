@@ -84,11 +84,11 @@ func (c CLI) run(ctx context.Context, limit time.Duration, log io.Writer, args .
 	case ctx.Err() != nil:
 		return nil, ctx.Err()
 	case errors.Is(err, exec.ErrNotFound):
-		return nil, fmt.Errorf("%w: Docker Sandboxes is not installed, run: %s", engine.ErrContainer, Setup)
+		return nil, fmt.Errorf("%w: Docker Sandboxes is not installed, run: %s", engine.ErrSandbox, Setup)
 	case limited.Err() != nil:
-		return nil, fmt.Errorf("%w: %s gave no result within %s", engine.ErrContainer, name, limit)
+		return nil, fmt.Errorf("%w: %s gave no result within %s", engine.ErrSandbox, name, limit)
 	}
-	return out.Bytes(), fmt.Errorf("%w: %s: %w: %s", engine.ErrContainer, name, err, termtext.Strip(errOut.String()))
+	return out.Bytes(), fmt.Errorf("%w: %s: %w: %s", engine.ErrSandbox, name, err, termtext.Strip(errOut.String()))
 }
 
 func (c CLI) answer(ctx context.Context, args ...string) (any, error) {
@@ -102,7 +102,7 @@ func (c CLI) answer(ctx context.Context, args ...string) (any, error) {
 func decode(data []byte, args []string) (any, error) {
 	var v any
 	if err := json.Unmarshal(data, &v); err != nil {
-		return nil, fmt.Errorf("%w: unexpected answer of sbx %s", engine.ErrContainer, strings.Join(args, " "))
+		return nil, fmt.Errorf("%w: unexpected answer of sbx %s", engine.ErrSandbox, strings.Join(args, " "))
 	}
 	return v, nil
 }
@@ -116,7 +116,7 @@ func (c CLI) version(ctx context.Context) (text string, major, minor int, err er
 	}
 	m := semver.FindSubmatch(data)
 	if m == nil {
-		return "", 0, 0, fmt.Errorf("%w: sbx version gave no version number", engine.ErrContainer)
+		return "", 0, 0, fmt.Errorf("%w: sbx version gave no version number", engine.ErrSandbox)
 	}
 	major, _ = strconv.Atoi(string(m[2]))
 	minor, _ = strconv.Atoi(string(m[3]))
@@ -194,7 +194,7 @@ func (c CLI) List(ctx context.Context) ([]Info, error) {
 	}
 	for _, i := range list {
 		if i.Name == "" || i.Status == "" {
-			return nil, fmt.Errorf("%w: sbx ls did not give the name and status of every sandbox", engine.ErrContainer)
+			return nil, fmt.Errorf("%w: sbx ls did not give the name and status of every sandbox", engine.ErrSandbox)
 		}
 	}
 	return list, nil
@@ -235,7 +235,7 @@ func (c CLI) stop(ctx context.Context, name string) error {
 	_, stopErr := c.run(ctx, stopTimeout, nil, "stop", name)
 	info, found, err = c.find(ctx, name)
 	if err == nil && found && !info.Stopped() {
-		err = fmt.Errorf("%w: sandbox %s is still %s", engine.ErrContainer, name, info.Status)
+		err = fmt.Errorf("%w: sandbox %s is still %s", engine.ErrSandbox, name, info.Status)
 	}
 	if err != nil {
 		return errors.Join(stopErr, err)
@@ -250,7 +250,7 @@ func (c CLI) remove(ctx context.Context, name string) error {
 	_, removeErr := c.run(ctx, stopTimeout, nil, "rm", "--force", name)
 	_, found, err := c.find(ctx, name)
 	if err == nil && found {
-		err = fmt.Errorf("%w: sandbox %s was not removed", engine.ErrContainer, name)
+		err = fmt.Errorf("%w: sandbox %s was not removed", engine.ErrSandbox, name)
 	}
 	if err != nil {
 		return errors.Join(removeErr, err)
@@ -290,7 +290,7 @@ func (c CLI) publish(ctx context.Context, name string, port int) (address string
 			return fmt.Sprintf("127.0.0.1:%d", p.Host), nil
 		}
 	}
-	return "", fmt.Errorf("%w: port %d was not published on 127.0.0.1", engine.ErrContainer, port)
+	return "", fmt.Errorf("%w: port %d was not published on 127.0.0.1", engine.ErrSandbox, port)
 }
 
 func (c CLI) unpublish(ctx context.Context, name string, port int) error {

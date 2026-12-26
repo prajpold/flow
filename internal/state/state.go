@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-const SchemaVersion = 1
+const SchemaVersion = 3
 
 type Phase string
 
@@ -62,15 +62,13 @@ const (
 	UsageLimit        Reason = "usage_limit"
 	AuthError         Reason = "auth_error"
 	ClaudeError       Reason = "claude_error"
-	ContainerError    Reason = "container_error"
+	EnvError          Reason = "env_error"
 	TestCmdError      Reason = "test_cmd_error"
 	PlanMissing       Reason = "plan_missing"
 	NoChanges         Reason = "no_changes"
 	ReviewUnreadable  Reason = "review_unreadable"
 	WorkspaceModified Reason = "workspace_modified"
-	TrustChanged      Reason = "trust_changed"
 	GitImportFailed   Reason = "git_import_failed"
-	GitChanged        Reason = "git_changed"
 	InternalError     Reason = "internal_error"
 )
 
@@ -78,6 +76,9 @@ type State struct {
 	SchemaVersion int     `json:"schema_version"`
 	Branch        string  `json:"branch"`
 	Slug          string  `json:"slug"`
+	Sandbox       string  `json:"sandbox"`
+	Abandoned     bool    `json:"abandoned,omitempty"`
+	ClaudeVersion string  `json:"claude_version,omitempty"`
 	Phase         Phase   `json:"phase"`
 	Step          Step    `json:"step"`
 	Round         int     `json:"round"`
@@ -93,42 +94,31 @@ type State struct {
 	Iteration  *Iteration `json:"iteration"`
 	HumanNotes bool       `json:"human_notes"`
 
-	Run          Run          `json:"run"`
-	Devcontainer Devcontainer `json:"devcontainer"`
-	UpdatedAt    time.Time    `json:"updated_at"`
+	Run       Run       `json:"run"`
+	UpdatedAt time.Time `json:"updated_at"`
 
 	StageSince time.Time     `json:"stage_since,omitzero"`
 	StageTimes map[Stage]int `json:"stage_times,omitempty"`
 }
 
 type Repo struct {
-	ID        string `json:"repo_id"`
-	Name      string `json:"name"`
-	Main      bool   `json:"main"`
-	Worktree  string `json:"worktree"`
-	GitDir    string `json:"git_dir"`
-	CommonDir string `json:"common_dir"`
-	Created   bool   `json:"created"`
-
+	ID             string `json:"repo_id"`
+	Name           string `json:"name"`
+	Main           bool   `json:"main"`
+	Dir            string `json:"dir"`
+	URL            string `json:"url"`
 	BaseBranch     string `json:"base_branch"`
 	BaseCommit     string `json:"base_commit"`
 	ImportedCommit string `json:"imported_commit"`
 	ImportPending  bool   `json:"import_pending"`
-	TrustHash      string `json:"trust_hash"`
 	VerifiedTree   string `json:"verified_tree"`
 	ApprovedCommit string `json:"approved_commit"`
 	MergeCommit    string `json:"merge_commit"`
+	PushedCommit   string `json:"pushed_commit,omitempty"`
 }
 
 func (r Repo) ToMerge() bool {
 	return r.ApprovedCommit != "" && r.ApprovedCommit != r.BaseCommit && r.MergeCommit == ""
-}
-
-func (r Repo) Workspace() Repo {
-	return Repo{
-		ID: r.ID, Name: r.Name, Main: r.Main, Worktree: r.Worktree,
-		GitDir: r.GitDir, CommonDir: r.CommonDir, Created: r.Created,
-	}
 }
 
 type Block struct {
@@ -163,11 +153,6 @@ type Run struct {
 	Deadline  time.Time `json:"deadline,omitzero"`
 }
 
-type Devcontainer struct {
-	WorkspaceFolder string `json:"workspace_folder"`
-	ContainerID     string `json:"container_id"`
-}
-
 func (s State) Clone() State {
 	s.Repos = slices.Clone(s.Repos)
 	s.StageTimes = maps.Clone(s.StageTimes)
@@ -189,8 +174,10 @@ func (s State) Merged() bool {
 	return s.Phase == Done && !slices.ContainsFunc(s.Repos, Repo.ToMerge)
 }
 
-func (s State) Uses(worktree string) bool {
-	return slices.ContainsFunc(s.Repos, func(r Repo) bool { return r.Worktree == worktree })
+func (s State) Unfinished() bool { return s.Phase != Idle && !s.Merged() }
+
+func (s State) sent() bool {
+	return !slices.ContainsFunc(s.Repos, func(r Repo) bool { return r.ToMerge() && r.PushedCommit != r.ApprovedCommit })
 }
 
 func (s State) check() error {
@@ -237,24 +224,29 @@ const (
 	ActReset      Action = "reset"
 	ActReplan     Action = "replan"
 	ActClean      Action = "clean"
+	ActPush       Action = "push"
+	ActShell      Action = "shell"
 )
 
 func (s State) Allowed() []Action {
 	switch s.Phase {
 	case Idle:
-		return []Action{ActPlan, ActReset, ActClean}
+		if s.Sandbox == "" {
+			return nil
+		}
+		return []Action{ActClean, ActShell, ActReset}
 	case PlanReview:
-		return []Action{ActApprove, ActEditPlan, ActReplan, ActPlan, ActReset}
+		return []Action{ActApprove, ActEditPlan, ActReplan, ActShell, ActReset}
 	case HumanReview:
-		return []Action{ActReview, ActRework, ActVerify, ActDone, ActReset}
+		return []Action{ActReview, ActRework, ActVerify, ActDone, ActPush, ActShell, ActReset}
 	case Done:
-		if s.Merged() && slices.ContainsFunc(s.Repos, func(r Repo) bool { return r.Created }) {
-			return []Action{ActClean, ActPlan, ActReset}
+		switch {
+		case s.Merged():
+			return []Action{ActClean, ActReview, ActReset}
+		case s.sent():
+			return []Action{ActMerge, ActPush, ActClean, ActVerify, ActReview, ActShell, ActReset}
 		}
-		if s.Merged() {
-			return []Action{ActPlan, ActReset, ActClean}
-		}
-		return []Action{ActMerge, ActVerify, ActPlan, ActReset}
+		return []Action{ActMerge, ActPush, ActVerify, ActReview, ActShell, ActReset}
 	case Blocked:
 		var out []Action
 		exhausted := s.LoopCount >= s.MaxLoops
@@ -271,7 +263,7 @@ func (s State) Allowed() []Action {
 				out = append(out, ActVerify)
 			}
 		}
-		return append(out, ActReview, ActEditPlan, ActReset)
+		return append(out, ActReview, ActEditPlan, ActShell, ActReset)
 	}
 	return nil
 }
@@ -292,9 +284,9 @@ func Slug(repoID, branch string) string {
 	return clean + "-" + shortHash(repoID+"\x00"+branch, 6)
 }
 
-func RepoID(name, commonGitDir string) string { return name + "-" + shortHash(commonGitDir, 12) }
+func RepoID(name, number string) string { return name + "-" + shortHash(number, 12) }
 
-func WorkspaceID(path string) string { return shortHash(path, 12) }
+func BranchID(branch string) string { return shortHash(branch, 12) }
 
 func shortHash(s string, n int) string {
 	sum := sha256.Sum256([]byte(s))

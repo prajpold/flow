@@ -42,18 +42,21 @@ const commitRules = `Git rules:
 const commitRulesMany = `
 - Each repository has its own history: commit separately in the directory of each changed repository.`
 
-func (p *prompt) repos(call engine.Call, note string) {
-	if len(call.Repos) < 2 {
+func (p *prompt) repos(list []Repo, note string) {
+	if len(list) < 2 {
 		return
 	}
 	var b strings.Builder
 	b.WriteString("The task covers several repositories, each in its own directory:\n")
-	for i, r := range call.Repos {
+	for i, r := range list {
 		fmt.Fprintf(&b, "- %s: %s", r.Name, r.Dir)
 		if i == 0 {
 			b.WriteString(" (main, you start here)")
 		}
 		b.WriteString("\n")
+		if r.Tools != "" {
+			fmt.Fprintf(&b, "  Your shell has other versions of the tools of this repository. Before its commands put: env %s\n", r.Tools)
+		}
 	}
 	b.WriteString(note)
 	p.text(b.String())
@@ -66,8 +69,8 @@ func (p *prompt) hint(text string) {
 	}
 }
 
-func rules(call engine.Call) string {
-	if len(call.Repos) < 2 {
+func rules(list []Repo) string {
+	if len(list) < 2 {
 		return commitRules
 	}
 	return commitRules + commitRulesMany
@@ -75,7 +78,7 @@ func rules(call engine.Call) string {
 
 const partialNote = `Note: the previous attempt at this step was interrupted. Part of the work may already be in the code and in commits. First check git log, git status and the code, then finish what is missing instead of starting over.`
 
-func planPrompt(req engine.PlanRequest) string {
+func planPrompt(req engine.PlanRequest, list []Repo) string {
 	p := newPrompt(`Prepare a plan for carrying out the task in this project. Do not change anything.
 
 First read the code the task concerns and the project rules. A human will read and approve the plan, and then another agent that does not know this conversation will carry it out. Include: the goal, the steps in order with the files to change, tests to add or change, risks, and questions the human should answer before the start. Be brief and specific.
@@ -83,7 +86,7 @@ First read the code the task concerns and the project rules. A human will read a
 Always write the plan in English, even when the task description is in another language.
 
 Return the whole plan as Markdown in the plan_markdown field.`)
-	p.repos(req.Call, "Read the rules and code of each repository the task concerns. For every step of the plan, say which repository it changes.")
+	p.repos(list, "Read the rules and code of each repository the task concerns. For every step of the plan, say which repository it changes.")
 	if strings.TrimSpace(req.Notes) != "" {
 		p.text("The human sent the previous plan back with notes. Write the whole plan again and carry out every note. Line numbers in the notes refer to the previous plan.")
 	}
@@ -96,10 +99,10 @@ Return the whole plan as Markdown in the plan_markdown field.`)
 	return p.String()
 }
 
-func implementPrompt(req engine.ImplementRequest) string {
+func implementPrompt(req engine.ImplementRequest, list []Repo) string {
 	p := newPrompt(`Carry out the approved plan in this project. Stay within its scope. Add or change the tests the plan calls for and check that they pass. Do not weaken existing tests to make them pass.`)
-	p.repos(req.Call, "The plan says which repository each step concerns.")
-	p.text(rules(req.Call))
+	p.repos(list, "The plan says which repository each step concerns.")
+	p.text(rules(list))
 	if req.Partial {
 		p.text(partialNote)
 	}
@@ -108,7 +111,7 @@ func implementPrompt(req engine.ImplementRequest) string {
 	return p.String()
 }
 
-func reviewPrompt(req engine.ReviewRequest) string {
+func reviewPrompt(req engine.ReviewRequest, list []Repo) string {
 	p := newPrompt(`Review the changes that another agent made according to the plan. You only have tools for reading.
 
 Check that the changes carry out the plan and have no bugs, security holes or unnecessary side effects. Read the files around the changes too, not only the diff. Check that the tests were not weakened: removed, skipped, given looser assertions or fitted to wrong behaviour.
@@ -117,8 +120,8 @@ Severity of a finding:
 - "blocking": only what must be fixed before the merge.
 - "minor": everything else.
 
-The verdict is FAIL when there is at least one "blocking" finding, otherwise PASS. In the file field give the path from the project directory, and in line the line number or null. Always write the summary and findings in English, even when the plan or the task is in another language.`)
-	p.repos(req.Call, "Paths in the diff and in the file field start with the repository name: <repository>/<file>. Also check that the changes in the repositories fit together.")
+The verdict is FAIL when there is at least one "blocking" finding, otherwise PASS. In the repo field give the repository name, or an empty text when there is only one. In the file field give the path from the project directory, and in line the line number or null. Always write the summary and findings in English, even when the plan or the task is in another language.`)
+	p.repos(list, "Paths in the diff and in the file field start with the repository name: <repository>/<file>. Also check that the changes in the repositories fit together.")
 	p.data("plan", req.Plan)
 	if req.Diff != "" {
 		p.data("diff", req.Diff)
@@ -135,10 +138,10 @@ The verdict is FAIL when there is at least one "blocking" finding, otherwise PAS
 	return p.String()
 }
 
-func fixPrompt(req engine.FixRequest) string {
+func fixPrompt(req engine.FixRequest, list []Repo) string {
 	p := newPrompt(`Fix the changes on the current branch according to the review and the tests. Fix failing tests and all "blocking" findings. Fix "minor" findings if that is simple and within the plan. Do not weaken tests to make them pass.`)
-	p.repos(req.Call, "Paths in the review start with the repository name.")
-	p.text(rules(req.Call))
+	p.repos(list, "Paths in the review start with the repository name.")
+	p.text(rules(list))
 	if req.Partial {
 		p.text(partialNote)
 	}
