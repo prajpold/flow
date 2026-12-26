@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prajpold/flow/internal/api"
 	"github.com/prajpold/flow/internal/config"
 	"github.com/prajpold/flow/internal/state"
 )
@@ -23,21 +24,23 @@ type Engine struct {
 
 	Host Host
 
-	Output io.Writer
+	Output  io.Writer
+	Changed func()
 }
 
 type session struct {
 	*Engine
 	*Tools
-	unlock    func()
-	leave     func() error
-	task      state.Task
-	st        state.State
-	cfg       []config.Repo
-	partial   bool
-	preparing bool
-	awake     bool
-	sent      bool
+	unlock  func()
+	leave   func() error
+	task    state.Task
+	st      state.State
+	cfg     []config.Repo
+	partial bool
+	awake   bool
+	sent    bool
+	unnote  func()
+	ctx     context.Context
 }
 
 func (e *Engine) open(ctx context.Context) (_ context.Context, _ *session, err error) {
@@ -64,7 +67,7 @@ func (e *Engine) open(ctx context.Context) (_ context.Context, _ *session, err e
 		stopWatching()
 		lock.Release()
 	}
-	s := &session{Engine: e, unlock: unlock, task: task, st: st, Tools: e.Host.Tools(st)}
+	s := &session{Engine: e, ctx: ctx, unlock: unlock, task: task, st: st, Tools: e.Host.Tools(st)}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, s.leaveSandbox())
@@ -96,6 +99,18 @@ func (s *session) configs() (out []config.Repo, err error) {
 	return out, nil
 }
 
+func (e *Engine) Recover(ctx context.Context) error {
+	st, err := e.current()
+	if err != nil || st.Legacy() || !st.Run.Active && !st.Phase.Working() {
+		return err
+	}
+	ctx, s, err := e.open(ctx)
+	if err != nil {
+		return err
+	}
+	return s.close(ctx)
+}
+
 func (e *Engine) current() (state.State, error) {
 	st, err := e.Store.Task(e.Slug).Load()
 	st.Slug = e.Slug
@@ -104,7 +119,23 @@ func (e *Engine) current() (state.State, error) {
 
 func (s *session) close(ctx context.Context) error {
 	defer s.unlock()
+	defer s.freeNotes()
 	return errors.Join(s.rest(ctx), s.leaveSandbox())
+}
+
+func (s *session) lockNotes(ctx context.Context) error {
+	lock, err := s.Store.LockNotes(ctx, s.Slug)
+	if err == nil {
+		s.unnote = lock.Release
+	}
+	return err
+}
+
+func (s *session) freeNotes() {
+	if s.unnote != nil {
+		s.unnote()
+		s.unnote = nil
+	}
 }
 
 func (s *session) wake(ctx context.Context) error {
@@ -138,6 +169,12 @@ func (s *session) recover(ctx context.Context) error {
 	if err := s.wake(ctx); err != nil {
 		return err
 	}
+	if s.st.Unprepared {
+		if err := s.Sandbox.Remove(ctx); err != nil {
+			return err
+		}
+		s.awake = false
+	}
 	if err := s.rest(ctx); err != nil {
 		return fmt.Errorf("work was interrupted earlier: %w", err)
 	}
@@ -158,7 +195,7 @@ func (s *session) recover(ctx context.Context) error {
 func (s *session) update(change func(*state.State)) error {
 	next := s.st.Clone()
 	change(&next)
-	if !next.Phase.Working() && !s.preparing {
+	if !next.Phase.Working() {
 		next.Run = state.Run{}
 	}
 	if next.Phase != state.AutoReview &&
@@ -175,12 +212,18 @@ func (s *session) update(change func(*state.State)) error {
 		return fmt.Errorf("saving the state: %w", err)
 	}
 	s.st = next
+	if s.Changed != nil {
+		s.Changed()
+	}
 	return nil
 }
 
 func (s *session) block(h *halt) error {
 	b := state.Block{
 		Reason: h.reason, Message: h.message, ResumePhase: s.st.Phase, RetryAfter: h.retryAfter,
+	}
+	if b.Reason == state.Interrupted && s.ctx != nil && errors.Is(context.Cause(s.ctx), ErrStopped) {
+		b.Reason, b.Message = state.Stopped, "stopped by the user"
 	}
 	if s.st.Phase == state.Blocked {
 		b.ResumePhase = s.st.Blocked.ResumePhase
@@ -220,82 +263,123 @@ func (e *Engine) Plan(ctx context.Context, description string) (err error) {
 		return err
 	}
 	defer release()
-	if err := s.update(func(st *state.State) { st.Phase, st.Run = state.Plan, active() }); err != nil {
-		return err
-	}
 	return s.loop(ctx)
 }
 
 func (s *session) create(ctx context.Context, description string) (release func(), err error) {
-	setup := func() {}
 	defer func() {
-		defer setup()
-		if err == nil {
+		if err == nil || s.st.Phase == state.Blocked {
 			return
 		}
-		if release != nil {
-			defer release()
+		if ctx.Err() != nil && s.st.PortBase != 0 {
+			err = s.block(asHalt(ctx.Err()))
+			return
 		}
-		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), shortTimeout)
-		defer cancel()
-		if s.awake {
-			if rmErr := s.Sandbox.Remove(c); rmErr != nil {
-				err = errors.Join(err, fmt.Errorf("files of the task were left in the sandbox, run: flow clean --task %s: %w", s.Slug, rmErr))
-				s.preparing = false
-				err = errors.Join(err, s.update(func(*state.State) {}))
-				return
-			}
-		}
-		s.awake = false
 		err = errors.Join(err, s.task.Delete())
 	}()
 	if err := s.task.Write(state.TaskFile, []byte(description)); err != nil {
-		return release, err
+		return nil, err
 	}
 	for i, c := range s.NewConfigs {
 		data, err := marshal(c)
 		if err != nil {
-			return release, err
+			return nil, err
 		}
 		if err := s.task.Write(state.ConfigPath(s.New.Repos[i].ID), data); err != nil {
-			return release, err
+			return nil, err
 		}
 	}
-	s.preparing, s.cfg = true, s.NewConfigs
+	s.cfg = s.NewConfigs
 	err = s.Store.ReservePorts(ctx, func(base int) error {
 		return s.update(func(st *state.State) {
 			slug := st.Slug
 			*st = s.New.Clone()
-			st.Slug, st.PortBase, st.Phase, st.Round, st.MaxLoops, st.Run = slug, base, state.Idle, 1, s.cfg[0].MaxLoops, active()
+			st.Slug, st.PortBase, st.Phase, st.Round, st.MaxLoops, st.Run = slug, base, state.Plan, 1, s.cfg[0].MaxLoops, active()
+			st.Unprepared = true
 		})
 	})
 	if err != nil {
-		return release, err
+		return nil, err
 	}
 	s.Tools = s.Host.Tools(s.st)
+	return s.equip(ctx, false)
+}
+
+func (s *session) equip(ctx context.Context, again bool) (release func(), err error) {
+	free, setup := func() {}, func() {}
+	defer func() {
+		defer func() { setup() }()
+		if err == nil {
+			return
+		}
+		defer free()
+		if !s.awake {
+			return
+		}
+		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), shortTimeout)
+		defer cancel()
+		rmErr := s.Sandbox.Remove(c)
+		if rmErr == nil {
+			s.awake = false
+			return
+		}
+		left := fmt.Errorf("files of the task were left in the sandbox, run: flow clean --task %s: %w", s.Slug, rmErr)
+		if ctx.Err() == nil {
+			err = s.block(asHalt(errors.Join(err, left)))
+		}
+	}()
 	if err := s.supported(ctx); err != nil {
-		return release, err
+		return nil, err
 	}
-	if release, err = s.slot(ctx); err != nil {
-		return release, err
+	slot, err := s.slot(ctx)
+	if err != nil {
+		return nil, err
 	}
+	free = slot
 	if err := s.wake(ctx); err != nil {
-		return release, err
+		return nil, err
 	}
-	if setup, err = s.Host.Setup(ctx); err != nil {
-		setup = func() {}
-		return release, err
+	own, err := s.Host.Setup(ctx)
+	if err != nil {
+		return nil, err
+	}
+	setup = own
+	if again {
+		if err := s.Sandbox.Remove(ctx); err != nil {
+			return nil, err
+		}
 	}
 	version, err := s.prepare(ctx)
 	if err != nil {
-		return release, err
+		return nil, err
 	}
 	if err := s.rest(ctx); err != nil {
-		return release, err
+		return nil, err
 	}
-	s.preparing = false
+	err = s.update(func(st *state.State) {
+		st.ClaudeVersion, st.Unprepared, st.Run = version, false, active()
+	})
+	if err != nil {
+		return nil, err
+	}
 	s.Tools = s.Host.Tools(s.st)
-	return release, s.update(func(st *state.State) { st.ClaudeVersion = version })
+	return free, nil
+}
+
+func (s *session) resumeUnprepared(ctx context.Context) error {
+	err := s.update(func(st *state.State) { st.Phase, st.Blocked, st.Run = state.Plan, nil, active() })
+	if err != nil {
+		return err
+	}
+	release, err := s.equip(ctx, true)
+	if s.st.Phase == state.Blocked {
+		return err
+	}
+	if err != nil {
+		return s.block(asHalt(err))
+	}
+	defer release()
+	return s.loop(ctx)
 }
 
 func (s *session) prepare(ctx context.Context) (version string, err error) {
@@ -319,14 +403,17 @@ func (s *session) prepare(ctx context.Context) (version string, err error) {
 	return "", err
 }
 
-func (e *Engine) Approve(ctx context.Context) error {
+func (e *Engine) Approve(ctx context.Context, seen api.PlanRef) error {
 	return e.withTask(ctx, state.ActApprove, func(ctx context.Context, s *session) error {
-		_, sum, found, err := s.task.Plan()
+		p, sum, found, err := s.task.Plan()
 		if err != nil {
 			return err
 		}
 		if !found {
 			return usage("there is no plan, ask for a new one with: flow replan \"<notes>\"")
+		}
+		if seen.Revision != p.Revision || seen.SHA != sum {
+			return coded(api.CodeStale, "the plan changed since you saw it, look at it again before you approve")
 		}
 		if err := s.requireAllClean(ctx); err != nil {
 			return err
@@ -335,14 +422,20 @@ func (e *Engine) Approve(ctx context.Context) error {
 	})
 }
 
-func (e *Engine) Replan(ctx context.Context, notes string) error {
+func (e *Engine) Replan(ctx context.Context, notes string, seen []api.Ref) error {
 	return e.withTask(ctx, state.ActReplan, func(ctx context.Context, s *session) error {
+		if err := s.lockNotes(ctx); err != nil {
+			return err
+		}
 		p, _, _, err := s.task.Plan()
 		if err != nil {
 			return err
 		}
 		comments, err := s.task.Comments()
 		if err != nil {
+			return err
+		}
+		if err := sameNotes(seen, api.DraftRefs(comments.Drafts)); err != nil {
 			return err
 		}
 		if comments.Send(p, notes); len(comments.SentFor(p.Revision)) == 0 {
@@ -418,8 +511,18 @@ func movedBase(ctx context.Context, git Repo, r state.Repo, head string) (string
 	return base, nil
 }
 
-func (e *Engine) Rework(ctx context.Context, notes string) error {
+func sameNotes(seen, now []api.Ref) error {
+	if seen == nil || api.SameRefs(seen, now) {
+		return nil
+	}
+	return coded(api.CodeNotesChanged, "the comments changed since you saw them, look at them again before you send them")
+}
+
+func (e *Engine) Rework(ctx context.Context, notes string, seen []api.Ref) error {
 	return e.withTask(ctx, state.ActRework, func(ctx context.Context, s *session) error {
+		if err := s.lockNotes(ctx); err != nil {
+			return err
+		}
 		saved, err := s.task.Read(state.HumanReviewFile)
 		if err != nil {
 			return err
@@ -428,7 +531,10 @@ func (e *Engine) Rework(ctx context.Context, notes string) error {
 		if err != nil {
 			return err
 		}
-		all := joinNotes(saved, state.NotesText(lines), notes)
+		if err := sameNotes(seen, api.NoteRefs(lines)); err != nil {
+			return err
+		}
+		all := joinNotes(saved, api.NotesText(lines), notes)
 		if all == "" {
 			return usage("no notes; use flow rework \"<notes>\"")
 		}
@@ -455,10 +561,10 @@ func (s *session) beforeHumanRound(ctx context.Context) error {
 }
 
 func (e *Engine) Resume(ctx context.Context, hint string) error {
-	return e.resume(ctx, state.ActResume, hint)
+	return e.resume(ctx, state.ActResume, hint, nil)
 }
 
-func (e *Engine) Retry(ctx context.Context, hint string) error {
+func (e *Engine) Retry(ctx context.Context, hint string, seen []api.Ref) error {
 	st, err := e.current()
 	if err != nil {
 		return err
@@ -467,16 +573,19 @@ func (e *Engine) Retry(ctx context.Context, hint string) error {
 	if !st.Allows(action) && st.Allows(state.ActResetLoops) {
 		action = state.ActResetLoops
 	}
-	return e.resume(ctx, action, hint)
+	return e.resume(ctx, action, hint, seen)
 }
 
-func (e *Engine) resume(ctx context.Context, action state.Action, hint string) error {
+func (e *Engine) resume(ctx context.Context, action state.Action, hint string, seen []api.Ref) error {
 	if st, err := e.current(); err != nil {
 		return err
 	} else if strings.TrimSpace(hint) != "" && st.Blocked != nil && st.Blocked.ResumePhase == state.AutoReview {
-		return e.Rework(ctx, hint)
+		return e.Rework(ctx, hint, seen)
 	}
 	return e.withTask(ctx, action, func(ctx context.Context, s *session) error {
+		if s.st.Unprepared {
+			return s.resumeUnprepared(ctx)
+		}
 		if s.st.Blocked.ResumePhase == state.Plan {
 			if err := s.requireAllClean(ctx); err != nil {
 				return err
@@ -546,7 +655,7 @@ func (e *Engine) Reset(ctx context.Context, force bool) error {
 		}
 		return s.update(func(st *state.State) {
 			old := *st
-			*st = state.State{Phase: state.Idle, Title: old.Title, Branch: old.Branch, Slug: old.Slug, PortBase: old.PortBase, Abandoned: force || old.Abandoned}
+			*st = state.State{Phase: state.Idle, Title: old.Title, Branch: old.Branch, Slug: old.Slug, PortBase: old.PortBase, Abandoned: force || old.Abandoned || old.Unprepared}
 			for _, r := range old.Repos {
 				st.Repos = append(st.Repos, state.Repo{
 					ID: r.ID, Name: r.Name, Main: r.Main, Dir: r.Dir, URL: r.URL, BaseBranch: r.BaseBranch, BaseCommit: r.BaseCommit, ImportedCommit: r.ImportedCommit,
@@ -556,8 +665,11 @@ func (e *Engine) Reset(ctx context.Context, force bool) error {
 	})
 }
 
-func (e *Engine) Done(ctx context.Context, force bool) error {
+func (e *Engine) Done(ctx context.Context, force bool, seen []api.Commit) error {
 	return e.withTask(ctx, state.ActDone, func(ctx context.Context, s *session) error {
+		if !slices.Equal(seen, s.st.Commits()) {
+			return coded(api.CodeStale, "the code changed since you saw it, look at it again before you accept")
+		}
 		approved, err := s.approved(ctx, force)
 		if err != nil {
 			return err
@@ -622,7 +734,7 @@ func (s *session) named(i int, err error) error {
 	name := s.st.Repos[i].Name
 	var u *UsageError
 	if errors.As(err, &u) {
-		return &UsageError{Message: name + ": " + u.Message, Verify: u.Verify}
+		return &UsageError{Message: name + ": " + u.Message, Code: u.Code}
 	}
 	return fmt.Errorf("%s: %w", name, err)
 }

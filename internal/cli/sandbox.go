@@ -5,6 +5,8 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
+
+	"github.com/prajpold/flow/internal/api"
 )
 
 func (a *app) sandboxCommand() *cobra.Command {
@@ -20,8 +22,8 @@ func (a *app) sandboxCommand() *cobra.Command {
 }
 
 func (a *app) sandboxStatus(ctx context.Context, _ []string) error {
-	s, err := a.Host.SandboxStatus(ctx)
-	if err != nil {
+	var s api.SandboxStatus
+	if err := a.call(ctx, api.CallSandbox, nil, &s); err != nil {
 		return err
 	}
 	switch {
@@ -61,7 +63,7 @@ func (a *app) sandboxStop(ctx context.Context, _ []string) error {
 	if err := a.confirm(ctx, "Stop the sandbox? Everything that runs in it ends, files stay."); err != nil {
 		return err
 	}
-	if err := a.Host.StopSandbox(ctx); err != nil {
+	if err := a.result(ctx, api.KindSandboxStop, nil, nil); err != nil {
 		return err
 	}
 	fmt.Fprintln(a.out, "The sandbox is stopped. The next work starts it again.")
@@ -79,7 +81,7 @@ func (a *app) sandboxReset(ctx context.Context, force bool) error {
 	if err := a.confirm(ctx, question); err != nil {
 		return err
 	}
-	if err := a.Host.ResetSandbox(ctx, force, a.err); err != nil {
+	if err := a.result(ctx, api.KindSandboxReset, api.Forced{Force: force}, nil); err != nil {
 		return err
 	}
 	fmt.Fprintln(a.out, "The sandbox is ready.")

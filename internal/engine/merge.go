@@ -8,26 +8,15 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/prajpold/flow/internal/api"
 	"github.com/prajpold/flow/internal/state"
 )
 
-type MergeInfo struct {
-	Branch string
-	Repos  []RepoMerge
-}
+type MergeInfo = api.MergeInfo
 
-type RepoMerge struct {
-	Name          string
-	Base          string
-	Commit        string
-	BaseHead      string
-	Commits       int
-	CriticalFiles []string
-	BaseMoved     bool
-	AlreadyMerged bool
-}
+type RepoMerge = api.RepoMerge
 
-type Merged struct{ Name, Base, Commit string }
+type Merged = api.Merged
 
 func (e *Engine) MergePreview(ctx context.Context) (info MergeInfo, err error) {
 	err = e.withTask(ctx, state.ActMerge, func(ctx context.Context, s *session) error {

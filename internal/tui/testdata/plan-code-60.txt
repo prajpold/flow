@@ -1,7 +1,7 @@
+  flow            blocked 3   working 1   idle 1   done 1
+
   Reset a forgotten password by email
   aml-service  feat/reset
-
-     database opens no account.
 
   Steps
   aml-service
@@ -27,4 +27,4 @@
    a  approve    s  send back    i  comment
    e  hide code    h  back
 
-  flow shell --task reset              5/12  ! 3  ~ 1  ✓ 1
+  ~/tasks/reset/aml-service                           5/12

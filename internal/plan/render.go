@@ -8,6 +8,7 @@ import (
 
 type View struct {
 	Plan     Plan            `json:"plan"`
+	SHA      string          `json:"sha256"`
 	Comments Comments        `json:"comments"`
 	Moved    map[string]bool `json:"moved"`
 	Done     int             `json:"done"`

@@ -5,23 +5,13 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/prajpold/flow/internal/api"
 	"github.com/prajpold/flow/internal/state"
 )
 
-type PushInfo struct {
-	Branch string
-	Repos  []RepoPush
-}
+type PushInfo = api.PushInfo
 
-type RepoPush struct {
-	Name          string
-	Commit        string
-	Commits       int
-	CriticalFiles []string
-	Verified      bool
-	Pushed        bool
-	URL           string
-}
+type RepoPush = api.RepoPush
 
 func (e *Engine) PushPreview(ctx context.Context) (info PushInfo, err error) {
 	err = e.withTask(ctx, state.ActPush, func(ctx context.Context, s *session) error {

@@ -4,7 +4,7 @@ A terminal tool in Go that takes Claude Code through a plan, implementation, tes
 
 ## Status
 
-The whole path works from the full-screen interface (`flow tui`) and from single commands: plan, implementation, tests, review, fixes, human approval, merge and push. The tests use a fake `sbx`, a fake `gh` and a fake Claude. Two tasks at once on one repository, and two tasks that change the same requirement, were also checked in a real Docker Sandbox with a fake Claude. A whole task with the real Claude has not been checked yet.
+The whole path works from the full-screen interface (`flow tui`) and from single commands: plan, implementation, tests, review, fixes, human approval, merge and push. The tests use a fake `sbx`, a fake `gh` and a fake Claude. Two tasks at once on one repository, and two tasks that change the same requirement, were also checked in a real Docker Sandbox with a fake Claude, and so were a window and a daemon killed during the work and during a merge. A whole task with the real Claude has not been checked yet.
 
 | Package | What it does |
 |---|---|
@@ -19,6 +19,10 @@ The whole path works from the full-screen interface (`flow tui`) and from single
 | `internal/tools` | tool versions in the sandbox, installed with mise |
 | `internal/claude` | Claude Code calls, reading the event stream, prompts |
 | `internal/host` | connects the engine to the real sandboxes, Git and Claude |
+| `internal/daemon` | the background process: runs all work, computes the state of every task, answers clients |
+| `internal/client` | connects commands and windows to the daemon and starts it when needed |
+| `internal/api` | the messages between the daemon and its clients |
+| `internal/sock` | the Unix socket, open only to your user |
 | `internal/cli` | commands, human confirmations, printing the state |
 | `internal/tui` | the full-screen interface |
 | `internal/termtext` | removes terminal control sequences from logs |
@@ -74,6 +78,14 @@ When there are several unfinished tasks, choose one with `--task <name>`. `flow 
 
 `flow clean` removes the task from the sandbox after a merge, a push or `flow reset`, never on its own: its worktree, processes, containers and volumes. It refuses when the task has uncommitted changes. The branch in flow's clone and the task archive stay.
 
+### The background process
+
+The work runs in a background process of flow, the daemon, not in the terminal. The first command starts it, and it ends on its own when it has had no work and no windows for 10 minutes. You can close the window or the terminal at any time: the tasks go on, and the next `flow tui` shows them. `Ctrl+C` in a command that shows progress ends only that view, and `flow cancel` stops the task. Several windows and commands can work side by side and show the same state.
+
+`flow daemon status` shows its version, windows and work, and `flow daemon stop` stops it after a question. Work interrupted that way, or by a crash, waits for `flow resume` or `r`. flow never repeats an interrupted merge on its own. After you build a new version of flow, the next command replaces the daemon as soon as it is idle. Its log is in `~/.local/share/flow/daemon.log`.
+
+Commands talk to the daemon over a Unix socket in `~/.local/share/flow`, which only your user can open. The daemon does not listen on the network, and the sandbox cannot reach the socket. After the Mac restarts, the daemon starts with the next command, not at login.
+
 ### The plan
 
 flow is for work you can already describe: the plan writes your description down as steps, evidence from the code, tests and changed requirements. Choices that you did not make are listed under Questions and decisions.
@@ -109,22 +121,31 @@ flow files set --repo name .env < .env
 
 `flow tui` shows all tasks. You act in three places: the prompt, the plan and the code. Everything in between runs on its own, for several tasks at once.
 
+The top bar counts the tasks, each of them once: `blocked` waits for you, `working` has an agent or tests running, `idle` waits in the queue or was stopped by you, `done` is finished. The bottom bar shows the worktree. It has a place for the 5-hour and 7-day limits of Claude, which stays empty for now, because flow does not read them yet.
+
 | Keys | What they do |
 |---|---|
 | `j` `k`, `gg` `G`, `^d` `^u` | move |
 | `l` or Enter, `h` or Esc | open, go back |
 | `o` | new task; Tab switches between the prompt and the repositories |
+| `b` `w` `i` `d`, `a` | on the list: only blocked, working, idle or done tasks, the same key again or `a` shows all |
+| `/` | search the list by name, repository, branch and status; Enter keeps the result, Esc clears it |
+| Space Space | find a task from any screen; Tab changes the state, Enter opens the task |
+| Space `d` | back to the list from any screen |
 | arrows, Space, letters | among the repositories: move, select, filter |
 | `a` | approve the plan, or accept the code and merge it on GitHub after one question; code that changed after the last check has to pass tests and review again |
 | `i`, `dd` | add or change a comment on a part of the plan or a line of the code, delete it |
 | `e`, `E` | in the plan: show the code a step refers to or what changes in a requirement, show all |
 | `s` | in the plan: look at your comment drafts and send them together; in the code: send it back with your comments |
 | `J` `K` | next, previous file |
-| `r`, `i` | retry stopped work, or retry it with a hint |
-| `x`, `L` | interrupt the work, show its log |
-| `?`, `q` | shortcuts, back or quit |
+| `x`, `r` | stop the work, resume it |
+| `i` | on a stuck task: resume it with a hint |
+| `X` | on the list: delete the task after one question; its worktree and uncommitted changes disappear, the branch stays |
+| `L` | show the log of the work |
+| `?`, `q` | shortcuts, back or close the window |
+| `Ctrl+C` | close the window from any screen |
 
-Work runs in the process that started it, so quitting interrupts it. flow asks first, saves the state, and `r` resumes the task later. Comments are saved in the task at once and wait there until you send them. A comment sent earlier stays next to the part of the plan it concerns.
+Closing the window does not stop the work. When the connection to the daemon breaks, the window says so and connects again; a comment written in the meantime stays in its field until it is saved. Comments are saved in the task at once and wait there until you send them. A comment sent earlier stays next to the part of the plan it concerns.
 
 ### Configuration
 
@@ -151,7 +172,7 @@ Work runs in the process that started it, so quitting interrupts it. flow asks f
 | `claude_extra_args` | extra arguments for Claude Code |
 | `timeouts` | time limits: `setup`, `plan`, `implement`, `tests`, `review`, `fix` |
 
-Exit codes: 0 success, 1 error or stopped work, 2 wrong usage, 3 another flow process is already working on the task, 130 interrupted by the user.
+Exit codes: 0 success, 1 error or stopped work, 2 wrong usage, 3 another flow process is already working on the task, 130 the task was stopped or interrupted, or `Ctrl+C` ended only the view.
 
 The plan, review, summaries and commit messages are always written in English, whatever the language of the task description.
 

@@ -1,9 +1,9 @@
+  flow                                                                        blocked 3   working 1   idle 1   done 1
+
   Export the report to CSV
   aml-service  feat/export
 
   ✗ The subscription limit is used up, it renews at 14:00.
-
-
 
 
 
@@ -27,4 +27,4 @@
 
    enter  send    esc  cancel
 
-  flow shell --task export                                           sandbox ●  waiting 3  running 1  queued 1  done 1
+  ~/tasks/export/aml-service

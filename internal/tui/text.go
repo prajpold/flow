@@ -56,6 +56,13 @@ func cleanLines(s string) []string {
 	return strings.Split(s, "\n")
 }
 
+func plain(lines []string, i int) string {
+	if i >= len(lines) {
+		return ""
+	}
+	return ansi.Strip(lines[i])
+}
+
 func (l line) width() int {
 	n := 0
 	for _, s := range l {

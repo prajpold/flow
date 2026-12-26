@@ -1,5 +1,4 @@
-  flow
-
+  flow            blocked 3   working 1   idle 1   done 1
 
   Waiting for you
   ● Reset a forgotten password by email
@@ -9,7 +8,7 @@
   ✗ Export the report to CSV
     ━━━ ━━━ ━━━ ━━━  stuck  aml-service  feat/export
 
-  In progress
+  Running
   ⠋ Audit log for logins
     ━━━ ━━━ ━━━ ━━━  tests 3m  aml-service  feat/audit
   ○ Rate limits
@@ -21,10 +20,11 @@
 
 
 
+  the flow daemon keeps stopping and is not started again
+  flow: another error
+  flow: cannot open the socket
 
+   l  open    X  delete    /  search    b w i d  filter
+   o  new    ?  shortcuts    ^r  reconnect
 
-  Quit? y/n   1 task will be interrupted
-
-   y  yes    n  no
-
-  reset                                      ! 3  ~ 1  ✓ 1
+  ~/tasks/reset/aml-service                            1/6

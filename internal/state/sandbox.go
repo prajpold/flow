@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+
+	"github.com/prajpold/flow/internal/api"
 )
 
 const (
@@ -21,16 +23,7 @@ const (
 	PortsPerTask = 100
 )
 
-type Sandbox struct {
-	Name          string              `json:"name"`
-	Memory        string              `json:"memory"`
-	CPUs          int                 `json:"cpus"`
-	Disk          string              `json:"disk"`
-	DockerDisk    string              `json:"docker_disk"`
-	Ready         bool                `json:"ready"`
-	ClaudeVersion string              `json:"claude_version,omitempty"`
-	AllowHosts    map[string][]string `json:"allow_hosts"`
-}
+type Sandbox = api.Sandbox
 
 func (s Store) root() Task { return Task{Dir: s.Root} }
 

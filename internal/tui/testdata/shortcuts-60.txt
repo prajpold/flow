@@ -1,3 +1,5 @@
+  flow            blocked 3   working 1   idle 1   done 1
+
   Shortcuts
 
 
@@ -7,9 +9,12 @@
   l enter   open
   h esc     back
   o         new task
-  q         back or quit
-  L         log
-  ?         shortcuts
+  /         search tasks
+  b w i d   blocked, working, idle, done
+  a         all tasks
+  space ×2  find a task
+  space d   dashboard
+  q         back, close the window
   a         approve plan, accept code
   i enter   add or change comment
   dd        delete comment
@@ -17,14 +22,9 @@
   E         show or hide all
   s         comment drafts, send back
   J K       next, previous file
-  r         retry
-  x         interrupt
-
-
-
-
-
+  r         resume, retry
+  x         stop
 
    esc  back
 
-  reset                                      ! 3  ~ 1  ✓ 1
+  ~/tasks/reset/aml-service

@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/prajpold/flow/internal/engine"
+	"github.com/prajpold/flow/internal/api"
 	"github.com/prajpold/flow/internal/termtext"
 )
 
@@ -20,7 +20,7 @@ func (a *app) needTerminal(name string) error {
 	if a.Interactive {
 		return nil
 	}
-	return &engine.UsageError{Message: fmt.Sprintf("flow %s needs a human confirmation in an interactive terminal", name)}
+	return api.Usage(fmt.Sprintf("flow %s needs a human confirmation in an interactive terminal", name))
 }
 
 func (a *app) confirm(ctx context.Context, question string) error {

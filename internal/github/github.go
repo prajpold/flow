@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/prajpold/flow/internal/api"
 )
 
 const (
@@ -26,18 +28,7 @@ var (
 	ErrNotFound    = errors.New("GitHub does not show this repository to your account")
 )
 
-type Repository struct {
-	ID            int64  `json:"id"`
-	Owner         string `json:"owner"`
-	Name          string `json:"name"`
-	DefaultBranch string `json:"default_branch"`
-	Private       bool   `json:"private"`
-	Archived      bool   `json:"archived"`
-	CanPush       bool   `json:"can_push"`
-	CloneURL      string `json:"clone_url"`
-}
-
-func (r Repository) FullName() string { return r.Owner + "/" + r.Name }
+type Repository = api.Repository
 
 type Client struct{ Bin string }
 

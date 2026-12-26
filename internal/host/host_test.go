@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prajpold/flow/internal/api"
 	"github.com/prajpold/flow/internal/config"
 	"github.com/prajpold/flow/internal/engine"
 	"github.com/prajpold/flow/internal/github"
@@ -240,7 +241,7 @@ func TestTwoReposFromPlanToMerge(t *testing.T) {
 	if status := l.sbx.Status(l.sandboxName()); status != "stopped" {
 		t.Fatal("after the plan the sandbox is", status)
 	}
-	must(t, c.Approve(ctx))
+	must(t, approve(ctx, c.Engine))
 	st, _, err := c.Status(ctx)
 	must(t, err)
 	if st.Phase != state.HumanReview || st.LoopCount != 2 || st.ClaudeVersion != "2.1.300" {
@@ -257,7 +258,7 @@ func TestTwoReposFromPlanToMerge(t *testing.T) {
 			t.Fatal("something reached GitHub before the approval:", got)
 		}
 	}
-	must(t, c.Done(ctx, false))
+	must(t, accept(ctx, c.Engine, false))
 	info, err := c.MergePreview(ctx)
 	must(t, err)
 	_, err = c.Merge(ctx, info)
@@ -287,8 +288,8 @@ func TestConflictIsResolvedInTheSandbox(t *testing.T) {
 	l := newLab(t, "api")
 	ctx := t.Context()
 	c := l.plan("Conflict", "api")
-	must(t, c.Approve(ctx))
-	must(t, c.Done(ctx, false))
+	must(t, approve(ctx, c.Engine))
+	must(t, accept(ctx, c.Engine, false))
 	l.save("me/api", map[string]string{"file": "other\n"})
 	if _, err := c.MergePreview(ctx); !errors.Is(err, engine.ErrMergeConflict) || !strings.Contains(err.Error(), "git merge origin/main") {
 		t.Fatal(err)
@@ -305,7 +306,7 @@ func TestConflictIsResolvedInTheSandbox(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(dir, "file"), []byte("other\nchange\nfix\n"), 0o600))
 	l.git(dir, "add", "file")
 	must(t, c.Verify(ctx))
-	must(t, c.Done(ctx, false))
+	must(t, accept(ctx, c.Engine, false))
 	info, err := c.MergePreview(ctx)
 	must(t, err)
 	_, err = c.Merge(ctx, info)
@@ -347,7 +348,7 @@ END`)
 	if !strings.Contains(string(hosts), "repo.example.com:443") || !strings.Contains(string(hosts), "nodejs.org:443") {
 		t.Fatalf("%s", hosts)
 	}
-	must(t, c.Approve(t.Context()))
+	must(t, approve(t.Context(), c.Engine))
 	st, _, _ := c.Status(t.Context())
 	if st.LastTests != state.Pass {
 		t.Fatalf("tests did not use their own tools: %+v", st)
@@ -505,7 +506,7 @@ func TestThirdTaskWaits(t *testing.T) {
 		running.Go(func() { results <- c.Plan(context.WithoutCancel(t.Context()), name) })
 		for i := 0; ; i++ {
 			st, _, err := c.Status(t.Context())
-			if err == nil && (st.Phase == state.Plan || st.Run.Queued) {
+			if err == nil && (st.Phase == state.Plan && !st.Unprepared || st.Run.Queued) {
 				break
 			}
 			if i == 1000 {
@@ -630,8 +631,8 @@ func TestTasksShareTheSandbox(t *testing.T) {
 		running.Wait()
 	})
 	errA, errB := make(chan error, 1), make(chan error, 1)
-	running.Go(func() { errA <- a.Approve(context.WithoutCancel(ctx)) })
-	running.Go(func() { errB <- b.Approve(context.WithoutCancel(ctx)) })
+	running.Go(func() { errA <- approve(context.WithoutCancel(ctx), a.Engine) })
+	running.Go(func() { errB <- approve(context.WithoutCancel(ctx), b.Engine) })
 	for i := 0; ; i++ {
 		_, errOne := os.Stat(filepath.Join(l.home(a), "works-"+a.Slug))
 		_, errTwo := os.Stat(filepath.Join(l.home(b), "works-"+b.Slug))
@@ -671,7 +672,7 @@ func TestSandboxReset(t *testing.T) {
 	l := newLab(t, "api", "web")
 	ctx := t.Context()
 	a, b := l.plan("First", "api"), l.plan("Second", "api", "web")
-	must(t, a.Approve(ctx))
+	must(t, approve(ctx, a.Engine))
 	dirty := filepath.Join(l.project(b, "web"), "new")
 	must(t, os.WriteFile(dirty, nil, 0o600))
 	if err := l.ResetSandbox(ctx, false, os.Stderr); engine.ExitCode(err) != 2 || !strings.Contains(err.Error(), "uncommitted changes in new") {
@@ -690,7 +691,7 @@ func TestSandboxReset(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 	must(t, a.Verify(ctx))
-	must(t, b.Approve(ctx))
+	must(t, approve(ctx, b.Engine))
 
 	must(t, l.box("", 0).Delete(ctx))
 	if err := a.Verify(ctx); err == nil || !strings.Contains(err.Error(), "flow sandbox reset") {
@@ -722,4 +723,20 @@ func TestRemovedRepoLosesItsHosts(t *testing.T) {
 	if left, _ := filepath.Glob(filepath.Join(l.sbx.Home("flow"), "repos", "*")); len(left) != 1 {
 		t.Fatal(left)
 	}
+}
+
+func approve(ctx context.Context, e *engine.Engine) error {
+	v, _, err := e.PlanView(ctx)
+	if err != nil {
+		return err
+	}
+	return e.Approve(ctx, api.PlanData{View: v}.Ref())
+}
+
+func accept(ctx context.Context, e *engine.Engine, force bool) error {
+	st, _, err := e.Status(ctx)
+	if err != nil {
+		return err
+	}
+	return e.Done(ctx, force, st.Commits())
 }

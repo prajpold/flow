@@ -21,6 +21,9 @@ const (
 type LockedError struct{ PID int }
 
 func (e *LockedError) Error() string {
+	if e.PID == os.Getpid() {
+		return "flow is already working on this task"
+	}
 	if e.PID == 0 {
 		return "another flow process is already working on this task"
 	}
@@ -131,4 +134,23 @@ func readPID(f *os.File) int {
 	data, _ := io.ReadAll(io.NewSectionReader(f, 0, 32))
 	pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
 	return pid
+}
+
+func (s Store) LockDaemon(ctx context.Context) (*Lock, error) {
+	return WaitLock(ctx, filepath.Join(s.Root, "daemon.lock"))
+}
+
+func (s Store) stopMark() string { return filepath.Join(s.Root, "daemon.stopped") }
+
+func (s Store) MarkDaemonStopped() error {
+	return os.WriteFile(s.stopMark(), []byte(strconv.FormatInt(time.Now().UnixNano(), 10)), 0o600)
+}
+
+func (s Store) DaemonStopped() time.Time {
+	data, _ := os.ReadFile(s.stopMark())
+	at, err := strconv.ParseInt(string(data), 10, 64)
+	if err != nil {
+		return time.Time{}
+	}
+	return time.Unix(0, at)
 }

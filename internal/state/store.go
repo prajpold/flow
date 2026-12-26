@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/prajpold/flow/internal/api"
 )
 
 const (
@@ -21,9 +23,9 @@ const (
 	ProgressFile    = "progress.txt"
 	ReviewFile      = "review.md"
 	HumanReviewFile = "human-review.md"
-	TestsLog        = "tests.log"
+	TestsLog        = api.TestsLog
 	TestsTail       = "tests-tail.txt"
-	AgentLog        = "agent.log"
+	AgentLog        = api.AgentLog
 	AgentJSONL      = "agent.jsonl"
 	NotesFile       = "notes.json"
 	legacyNotesFile = "plan-notes.md"
@@ -36,6 +38,8 @@ var artifacts = []string{
 	HumanReviewFile, TestsLog, TestsTail, AgentLog, AgentJSONL,
 	NotesFile, legacyNotesFile, HintFile,
 }
+
+const removingFile = "removing"
 
 type Store struct{ Root string }
 
@@ -100,20 +104,30 @@ func (t Task) Load() (State, error) {
 	if err := json.Unmarshal(data, &st); err != nil {
 		return State{}, fmt.Errorf("corrupted file %s: %w", t.Path(StateFile), err)
 	}
-	if st.SchemaVersion > 0 && st.SchemaVersion < legacyVersion {
+	if st.SchemaVersion > 0 && st.SchemaVersion < api.LegacyVersion {
 		return State{}, fmt.Errorf("task %s was made by an older flow and cannot be continued, its files are in %s", filepath.Base(t.Dir), t.Dir)
 	}
 	if st.SchemaVersion != SchemaVersion && !st.Legacy() {
 		return State{}, fmt.Errorf("file %s has version %d, but this flow supports %d",
 			t.Path(StateFile), st.SchemaVersion, SchemaVersion)
 	}
-	if err := st.check(); err != nil {
+	if err := st.Check(); err != nil {
 		return State{}, fmt.Errorf("corrupted file %s: %w", t.Path(StateFile), err)
 	}
+	_, err = os.Lstat(t.Path(removingFile))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return State{}, err
+	}
+	st.Removing = err == nil
 	return st, nil
 }
 
+func (t Task) MarkRemoving() error { return t.Write(removingFile, nil) }
+
+func (t Task) KeepAfterAll() error { return t.Remove(removingFile) }
+
 func (t Task) Save(st State) error {
+	st.Removing = false
 	data, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return err

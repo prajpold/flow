@@ -3,16 +3,11 @@ package engine
 import (
 	"context"
 
+	"github.com/prajpold/flow/internal/api"
 	"github.com/prajpold/flow/internal/state"
 )
 
-type RepoCode struct {
-	Name     string
-	Head     string
-	Diff     string
-	Files    []string
-	Critical []string
-}
+type RepoCode = api.RepoCode
 
 func (e *Engine) Code(ctx context.Context) ([]RepoCode, error) {
 	st, err := e.current()

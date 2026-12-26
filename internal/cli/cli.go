@@ -13,9 +13,10 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/prajpold/flow/internal/api"
+	"github.com/prajpold/flow/internal/client"
 	"github.com/prajpold/flow/internal/engine"
 	"github.com/prajpold/flow/internal/host"
-	"github.com/prajpold/flow/internal/state"
 	"github.com/prajpold/flow/internal/termtext"
 )
 
@@ -27,7 +28,8 @@ type Env struct {
 
 	Host   host.Host
 	Engine func(ctx context.Context, t host.Target) (*engine.Engine, error)
-	New    func(ctx context.Context, n host.NewTask) (*host.Created, error)
+	Client *client.Client
+	Daemon func(ctx context.Context) error
 	TUI    func(ctx context.Context) error
 }
 
@@ -38,8 +40,8 @@ type app struct {
 	logs    io.Writer
 	task    string
 	started bool
+	linked  bool
 	child   atomic.Bool
-	working atomic.Bool
 }
 
 func Run(ctx context.Context, env Env, args []string) int {
@@ -57,7 +59,7 @@ func Run(ctx context.Context, env Env, args []string) int {
 	root.SetErr(a.err)
 	err := root.ExecuteContext(ctx)
 	if err != nil && !a.started {
-		err = &engine.UsageError{Message: err.Error()}
+		err = api.Usage(err.Error())
 	}
 	if err != nil {
 		a.report(err)
@@ -66,10 +68,10 @@ func Run(ctx context.Context, env Env, args []string) int {
 }
 
 func (a *app) report(err error) {
-	var blocked *engine.BlockedError
+	var ended *viewEnded
 	switch {
-	case errors.As(err, &blocked):
-		fmt.Fprintln(a.err, "flow:", blocked)
+	case errors.As(err, &ended):
+		fmt.Fprintf(a.err, "\nflow: %s\n", ended)
 	case errors.Is(err, context.Canceled):
 		fmt.Fprintln(a.err, "flow: interrupted")
 	default:
@@ -88,9 +90,6 @@ func (a *app) handleSignals(ctx context.Context) (context.Context, func()) {
 			case s := <-ch:
 				if s == os.Interrupt && a.child.Load() {
 					continue
-				}
-				if ctx.Err() == nil && a.working.Load() {
-					fmt.Fprintln(a.err, "\nInterrupting. Stopping the work in the sandbox may take a moment.")
 				}
 				cancel()
 			case <-done:
@@ -143,7 +142,7 @@ func (a *app) root() *cobra.Command {
 		RunE: func(c *cobra.Command, args []string) error {
 			target, rest, err := root.Find(args)
 			if err != nil || len(rest) > 0 {
-				return &engine.UsageError{Message: fmt.Sprintf("unknown command %q", strings.Join(args, " "))}
+				return api.Usage(fmt.Sprintf("unknown command %q", strings.Join(args, " ")))
 			}
 			return target.Help()
 		},
@@ -151,10 +150,6 @@ func (a *app) root() *cobra.Command {
 	cobra.EnableCommandSorting = false
 	a.addCommands(root)
 	return root
-}
-
-func (a *app) engine(ctx context.Context, action state.Action) (*engine.Engine, error) {
-	return a.Engine(ctx, host.Target{Task: a.task, Action: action})
 }
 
 func command(use, short string, min, max int, run func(ctx context.Context, args []string) error) *cobra.Command {

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prajpold/flow/internal/api"
 	"github.com/prajpold/flow/internal/config"
 	"github.com/prajpold/flow/internal/sandbox"
 	"github.com/prajpold/flow/internal/state"
@@ -208,15 +209,7 @@ func (h Host) open() (out []state.State, err error) {
 	return out, err
 }
 
-type SandboxStatus struct {
-	Info    state.Sandbox
-	Found   bool
-	State   string
-	Changed bool
-	Free    uint64
-	Tasks   []state.State
-	Working []string
-}
+type SandboxStatus = api.SandboxStatus
 
 func (h Host) SandboxStatus(ctx context.Context) (s SandboxStatus, err error) {
 	user, err := h.Config()
@@ -340,6 +333,9 @@ func (h Host) ResetSandbox(ctx context.Context, force bool, log io.Writer) (err 
 	}
 	var failed []error
 	for _, st := range open {
+		if st.Unprepared {
+			continue
+		}
 		if ctx.Err() != nil {
 			return errors.Join(append(failed, ctx.Err())...)
 		}
@@ -353,7 +349,7 @@ func (h Host) ResetSandbox(ctx context.Context, force bool, log io.Writer) (err 
 
 func (h tasks) unsaved(ctx context.Context, info state.Sandbox, open []state.State) (lost []string) {
 	for _, st := range open {
-		if st.Abandoned || st.ClaudeVersion == "" && st.Phase == state.Idle && st.Round == 1 {
+		if st.Abandoned || st.Unprepared || st.ClaudeVersion == "" && st.Phase == state.Idle && st.Round == 1 {
 			continue
 		}
 		for i, clone := range h.task(st).clones {

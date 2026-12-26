@@ -8,8 +8,8 @@ import (
 )
 
 func Run(ctx context.Context, b Backend, in io.Reader, out io.Writer) error {
-	work, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	m := New(work, b)
+	view, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	m := New(view, b)
 	p := tea.NewProgram(m, tea.WithInput(in), tea.WithOutput(out), tea.WithoutSignalHandler())
 	stop := make(chan struct{})
 	go func() {

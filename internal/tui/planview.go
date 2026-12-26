@@ -1,12 +1,13 @@
 package tui
 
 import (
+	"context"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/prajpold/flow/internal/api"
 	"github.com/prajpold/flow/internal/plan"
-	"github.com/prajpold/flow/internal/state"
 )
 
 func (m *Model) wide() bool { return m.w >= 80 }
@@ -20,13 +21,13 @@ func (m *Model) page() *blocks {
 
 func (m *Model) draftCount() int { return len(m.data.plan.View.Comments.Drafts) }
 
-func (m *Model) draftOf(id string) string {
+func (m *Model) draftOf(id string) plan.Comment {
 	for _, c := range m.data.plan.View.Comments.Drafts {
 		if c.ID == id {
-			return c.Text
+			return c
 		}
 	}
-	return ""
+	return plan.Comment{ID: id}
 }
 
 func (m *Model) planContent(height int) ([]string, *tea.Cursor) {
@@ -91,29 +92,26 @@ func (m *Model) planMotion(k, double string) bool {
 }
 
 func (m *Model) editComment(id string) tea.Cmd {
-	cmd := m.edit("Comment", m.draftOf(id), func(text string) tea.Cmd {
-		m.saveDraft(id, text)
-		return nil
-	})
+	d := m.draftOf(id)
+	cmd := m.comment(d.Version, d.Text, m.draftSaver(id))
 	m.field.inline = true
 	return cmd
 }
 
-func (m *Model) saveDraft(id, text string) {
-	comments, err := m.b.Draft(m.data.slug, id, text)
-	if err != nil {
-		m.notice = clean(err.Error())
-		return
-	}
-	m.data.plan.View.Comments = comments
-	m.noteRev++
-	m.dataSeq++
-	if len(comments.Drafts) == 0 {
-		m.onDrafts = false
+func (m *Model) draftSaver(id string) saver {
+	b, slug, revision := m.b, m.data.slug, m.data.plan.View.Plan.Revision
+	return func(ctx context.Context, version, text string) (saved, error) {
+		comments, err := b.Draft(ctx, slug, plan.Comment{ID: id, Version: version, Revision: revision, Text: text})
+		return saved{slug: slug, comments: &comments}, err
 	}
 }
 
-func (m *Model) planKey(it Item, k, double string) tea.Cmd {
+func (m *Model) dropDraft(id string) tea.Cmd {
+	m.prev = ""
+	return m.save(&field{version: m.draftOf(id).Version, save: m.draftSaver(id)}, "")
+}
+
+func (m *Model) planKey(it api.Item, k, double string) tea.Cmd {
 	if m.planMotion(k, double) {
 		return nil
 	}
@@ -144,14 +142,14 @@ func (m *Model) planKey(it Item, k, double string) tea.Cmd {
 		if !m.canAccept(it) || m.data.problem != "" {
 			return nil
 		}
-		approve := func() tea.Cmd { return m.start(it, state.ActApprove, "") }
+		approve := func() tea.Cmd { return m.start(it, api.ActApprove, "") }
 		if n := m.draftCount(); n > 0 {
 			m.ask = &question{text: "Approve without sending " + plural(n, "comment") + "?", yes: approve}
 			return nil
 		}
 		return approve()
 	case "s":
-		if !m.can(it, state.ActReplan) {
+		if !m.can(it, api.ActReplan) {
 			return nil
 		}
 		if m.draftCount() > 0 {
@@ -162,32 +160,31 @@ func (m *Model) planKey(it Item, k, double string) tea.Cmd {
 			if text == "" {
 				return nil
 			}
-			return m.start(it, state.ActReplan, text)
+			return m.start(it, api.ActReplan, text)
 		})
 	case "i", "enter":
-		if at != nil && m.can(it, state.ActReplan) {
+		if at != nil && m.can(it, api.ActReplan) {
 			return m.editComment(at.id)
 		}
 	case "d":
-		if double == "dd" && at != nil && m.can(it, state.ActReplan) && m.draftOf(at.id) != "" {
-			m.prev = ""
-			m.saveDraft(at.id, "")
+		if double == "dd" && at != nil && m.can(it, api.ActReplan) && m.draftOf(at.id).Text != "" {
+			return m.dropDraft(at.id)
 		}
 	}
 	return nil
 }
 
-func (m *Model) draftsKey(it Item, k, double string) tea.Cmd {
+func (m *Model) draftsKey(it api.Item, k, double string) tea.Cmd {
 	if m.planMotion(k, double) {
 		return nil
 	}
 	at := m.drafts.current()
-	if at == nil || !m.can(it, state.ActReplan) {
+	if at == nil || !m.can(it, api.ActReplan) {
 		return nil
 	}
 	switch k {
 	case "s":
-		return m.start(it, state.ActReplan, "")
+		return m.start(it, api.ActReplan, "")
 	case "i", "enter":
 		return m.editComment(at.id)
 	case "l", "right":
@@ -196,27 +193,26 @@ func (m *Model) draftsKey(it Item, k, double string) tea.Cmd {
 			m.onDrafts = false
 		}
 	case "d":
-		if double == "dd" && m.draftOf(at.id) != "" {
-			m.prev = ""
-			m.saveDraft(at.id, "")
+		if double == "dd" && m.draftOf(at.id).Text != "" {
+			return m.dropDraft(at.id)
 		}
 	}
 	return nil
 }
 
-func (m *Model) planHints(it Item) (out []hint) {
+func (m *Model) planHints(it api.Item) (out []hint) {
 	at, n := m.page().current(), m.draftCount()
 	comment := func(new string) hint {
-		if at != nil && m.draftOf(at.id) != "" {
+		if at != nil && m.draftOf(at.id).Text != "" {
 			return hint{"i", "change comment"}
 		}
 		return hint{"i", new}
 	}
 	back := hint{"h", "back"}
 	if m.screen() == screenDrafts {
-		if m.can(it, state.ActReplan) {
+		if m.can(it, api.ActReplan) {
 			out = append(out, hint{"s", "send"}, comment("comment"))
-			if at != nil && m.draftOf(at.id) != "" {
+			if at != nil && m.draftOf(at.id).Text != "" {
 				out = append(out, hint{"dd", "delete"})
 			}
 		}
@@ -228,7 +224,7 @@ func (m *Model) planHints(it Item) (out []hint) {
 	if m.canAccept(it) {
 		out = append(out, hint{"a", "approve"})
 	}
-	if m.can(it, state.ActReplan) {
+	if m.can(it, api.ActReplan) {
 		if n > 0 {
 			out = append(out, hint{"s", plural(n, "draft")})
 		} else {

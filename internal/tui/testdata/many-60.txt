@@ -1,0 +1,30 @@
+  flow          blocked 13   working 1   idle 1   done 85
+
+   / report                                       9 tasks
+
+  Done
+  ✓ Filter the report 5
+    ━━━ ━━━ ━━━ ━━━  in master, Mar 8  aml-service  feat/…
+  ✓ Filter the report 15
+    ━━━ ━━━ ━━━ ━━━  in master, Mar 7  aml-service  feat/…
+  ✓ Filter the report 25
+    ━━━ ━━━ ━━━ ━━━  in master, Mar 7  aml-service  feat/…
+  ✓ Filter the report 35
+    ━━━ ━━━ ━━━ ━━━  in master, Mar 6  aml-service  feat/…
+  ✓ Filter the report 45
+    ━━━ ━━━ ━━━ ━━━  in master, Mar 6  aml-service  feat/…
+  ✓ Filter the report 55
+    ━━━ ━━━ ━━━ ━━━  in master, Mar 6  aml-service  feat/…
+  ✓ Filter the report 65
+    ━━━ ━━━ ━━━ ━━━  in master, Mar 5  aml-service  feat/…
+  ✓ Filter the report 75
+    ━━━ ━━━ ━━━ ━━━  in master, Mar 5  aml-service  feat/…
+  ✓ Filter the report 85
+    ━━━ ━━━ ━━━ ━━━  in master, Mar 4  aml-service  feat/…
+
+
+
+   l  open    X  delete    /  search    b w i d  filter
+   o  new    ?  shortcuts
+
+  ~/tasks/task-05/aml-service                          1/9

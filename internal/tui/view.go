@@ -11,8 +11,7 @@ import (
 
 	"image/color"
 
-	"github.com/prajpold/flow/internal/repos"
-	"github.com/prajpold/flow/internal/state"
+	"github.com/prajpold/flow/internal/api"
 )
 
 const (
@@ -27,18 +26,26 @@ var frames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "�
 
 func (m *Model) width() int { return max(1, m.w-2*margin) }
 
-func (m *Model) status(it Item) (string, color.Color) {
+func (m *Model) status(it api.Item) (string, color.Color) {
 	st := it.State
 	switch {
-	case m.running(it) && st.Run.Queued:
-		return "queued", m.p.off
-	case st.Phase == state.Idle && !m.running(it):
-		return "to clean", m.p.grey
+	case st.Removing:
+		return "deleting", m.p.grey
+	case it.Making != "":
+		return clean(it.Making), m.p.blue
+	case it.Ending:
+		return "finishing", m.p.blue
+	case m.queued(it):
+		return "queued", m.p.grey
 	case m.running(it):
 		return m.stage(st) + " " + minutes(m.now().Sub(since(st))), m.p.blue
-	case m.dead(it), st.Phase == state.Blocked:
+	case st.Phase == api.Idle:
+		return "reset", m.p.grey
+	case st.Stopped():
+		return "stopped", m.p.grey
+	case m.dead(it), st.Phase == api.Blocked:
 		return "stuck", m.p.red
-	case st.Phase == state.PlanReview:
+	case st.Phase == api.PlanReview:
 		text := "review plan"
 		if it.Drafts > 0 {
 			if m.w < 60 {
@@ -49,24 +56,27 @@ func (m *Model) status(it Item) (string, color.Color) {
 		return text, m.p.peach
 	case st.Merged():
 		return "in " + clean(st.Main().BaseBranch) + ", " + st.UpdatedAt.Local().Format("Jan 2"), m.p.grey
-	}
-	if st.Main().PushedCommit != "" && st.Phase == state.Done {
-		return "pushed", m.p.grey
+	case st.Phase == api.Done && slices.ContainsFunc(st.Repos, func(r api.Repo) bool { return r.MergeCommit != "" }):
+		return "partly merged", m.p.peach
+	case st.Phase == api.Done && st.Main().PushedCommit != "":
+		return "pushed", m.p.peach
+	case st.Phase == api.Done:
+		return "to merge", m.p.peach
 	}
 	return "review code", m.p.peach
 }
 
-func (m *Model) stage(st state.State) string {
-	if st.Phase == state.Idle {
+func (m *Model) stage(st api.State) string {
+	if st.Phase == api.Idle || st.Unprepared {
 		return "setup"
 	}
-	if st.Phase == state.AutoReview && st.Step == state.StepFix {
+	if st.Phase == api.AutoReview && st.Step == api.StepFix {
 		return "fixes"
 	}
 	return string(st.Stage())
 }
 
-func since(st state.State) time.Time {
+func since(st api.State) time.Time {
 	if st.StageSince.IsZero() {
 		return st.UpdatedAt
 	}
@@ -84,34 +94,36 @@ func minutes(d time.Duration) string {
 	return fmt.Sprintf("%dh %dm", n/60, n%60)
 }
 
-func (m *Model) mark(it Item) span {
+func (m *Model) mark(it api.Item) span {
 	switch {
-	case m.running(it) && it.State.Run.Queued:
+	case m.queued(it):
 		return span{text: "○", fg: m.p.off}
 	case m.running(it):
 		return span{text: frames[m.spin%len(frames)], fg: m.p.blue}
-	case m.dead(it), it.State.Phase == state.Blocked:
+	case it.State.Stopped():
+		return span{text: "■", fg: m.p.grey}
+	case m.dead(it), it.State.Phase == api.Blocked:
 		return span{text: "✗", fg: m.p.red}
-	case it.State.Phase == state.Idle:
-		return span{text: "○", fg: m.p.off}
+	case it.State.Phase == api.Idle:
+		return span{text: "■", fg: m.p.off}
 	case it.State.Merged():
 		return span{text: "✓", fg: m.p.green}
 	}
 	return span{text: "●", fg: m.p.peach}
 }
 
-func (m *Model) bar(it Item) line {
-	at := slices.Index(state.Stages, it.State.Stage())
-	if it.State.Phase == state.Idle {
+func (m *Model) bar(it api.Item) line {
+	at := slices.Index(api.Stages, it.State.Stage())
+	if it.State.Phase == api.Idle {
 		at = -1
 	} else if at < 0 {
-		at = len(state.Stages)
+		at = len(api.Stages)
 	}
-	if m.running(it) && it.State.Run.Queued {
+	if m.queued(it) {
 		at--
 	}
 	var out line
-	for i := range state.Stages {
+	for i := range api.Stages {
 		if i > 0 {
 			out = append(out, span{text: " "})
 		}
@@ -124,7 +136,7 @@ func (m *Model) bar(it Item) line {
 	return out
 }
 
-func (m *Model) where(it Item, all bool) line {
+func (m *Model) where(it api.Item, all bool) line {
 	name := clean(it.Label)
 	if len(it.State.Repos) > 1 {
 		if all {
@@ -146,12 +158,12 @@ func pad(l line, width int) line {
 }
 
 func (m *Model) listRows() []row {
-	titles := []string{"Waiting for you", "In progress", "Done"}
+	titles := []string{"Waiting for you", "Running", "Stopped", "Done"}
 	var out []row
-	last := group(-1)
+	last := section(-1)
 	for _, slug := range m.slugs {
 		it, _ := m.item(slug)
-		if g := m.group(it); g != last {
+		if g := m.section(it); g != last {
 			title := row{lines: []line{{{text: titles[g], fg: m.p.grey}}}}
 			if last >= 0 {
 				title.lines = append([]line{nil}, title.lines...)
@@ -161,7 +173,7 @@ func (m *Model) listRows() []row {
 		}
 		text, c := m.status(it)
 		r := row{pick: true, quote: slug}
-		name := line{{text: it.Name, fg: m.p.text}}
+		name := m.marked(it.Name, m.filter, span{fg: m.p.text})
 		info := append(append(m.bar(it), span{text: "  "}), span{text: text, fg: c})
 		if m.w >= 112 {
 			l := append(line{m.mark(it), {text: " "}}, pad(name, nameWidth)...)
@@ -223,6 +235,18 @@ func (m *Model) hints() []hint {
 	switch {
 	case m.ask != nil:
 		return []hint{{"y", "yes"}, {"n", "no"}}
+	case m.find != nil:
+		text := "all"
+		if m.find.group != "" {
+			text = string(m.find.group)
+		}
+		return []hint{{"enter", "open"}, {"tab", text}, {"esc", "close"}}
+	case m.leader:
+		out := []hint{{"space", ""}, {"space", "find task"}}
+		if m.making || m.help || m.screen() != screenList {
+			out = append(out, hint{"d", "dashboard"})
+		}
+		return append(out, hint{"esc", "cancel"})
 	case m.field != nil && (m.field.label == "Comment" || m.field.inline):
 		return []hint{{"enter", "save"}, {"esc", "cancel"}}
 	case m.field != nil:
@@ -239,16 +263,27 @@ func (m *Model) hints() []hint {
 		}
 		return []hint{{"enter", "order plan"}, {"tab", "repositories"}, {"esc", "back"}}
 	case screenProgress:
-		return []hint{{"L", "log"}, {"x", "interrupt"}, {"h", "back"}}
+		var out []hint
+		if it.Making == "" {
+			out = append(out, hint{"L", "log"})
+		}
+		if !it.State.Removing && !it.Ending {
+			out = append(out, hint{"x", "stop"})
+		}
+		return append(out, hint{"h", "back"})
 	case screenStuck:
 		var out []hint
-		if m.can(it, state.ActResume) || m.can(it, state.ActResetLoops) {
-			out = append(out, hint{"r", "retry"})
+		if m.canRetry(it) {
+			text := "retry"
+			if it.State.Stopped() {
+				text = "resume"
+			}
+			out = append(out, hint{"r", text})
 		}
 		if m.canHint(it) {
 			out = append(out, hint{"i", "hint"})
 		}
-		if it.State.Phase != state.Idle {
+		if it.State.Allows(api.ActReview) {
 			out = append(out, hint{"l", "code"})
 		}
 		return append(out, hint{"h", "back"})
@@ -262,18 +297,41 @@ func (m *Model) hints() []hint {
 		if m.canAccept(it) {
 			out = append(out, hint{"a", "accept"})
 		}
-		if m.can(it, state.ActRework) {
+		if m.can(it, api.ActRework) {
 			out = append(out, send, hint{"i", "comment"})
 		}
 		return append(out, hint{"J K", "file"}, hint{"h", "back"})
 	}
-	return []hint{{"o", "new"}, {"l", "open"}, {"?", "shortcuts"}}
+	if m.filter.typing {
+		return []hint{{"enter", "keep"}, {"esc", "clear"}}
+	}
+	var out []hint
+	if at, ok := m.item(m.sel); ok {
+		out = append(out, hint{"l", "open"})
+		if m.running(at) && !at.State.Removing && !at.Ending {
+			out = append(out, hint{"x", "stop"})
+		}
+		if at.State.Stopped() && m.can(at, api.ActResume) {
+			out = append(out, hint{"r", "resume"})
+		}
+		if at.Making == "" && !at.State.Removing {
+			out = append(out, hint{"X", "delete"})
+		}
+	}
+	return append(out, hint{"/", "search"}, hint{"b w i d", "filter"}, hint{"o", "new"}, hint{"?", "shortcuts"})
 }
 
 func (m *Model) hintLines() []line {
 	var parts []line
-	for _, h := range m.hints() {
+	for i, h := range m.hints() {
+		if i == 0 && m.leader && m.find == nil {
+			parts = append(parts, line{{text: " " + h.key + " ", fg: m.p.field, bg: m.p.text, bold: true}})
+			continue
+		}
 		parts = append(parts, line{{text: " " + h.key + " ", fg: m.p.text, bg: m.p.field}, {text: " " + h.text, fg: m.p.grey}})
+	}
+	if m.over.Link.Down {
+		parts = append(parts, line{{text: " ^r ", fg: m.p.text, bg: m.p.field}, {text: " reconnect", fg: m.p.grey}})
 	}
 	return flow(parts, m.width())
 }
@@ -296,6 +354,20 @@ func flow(parts []line, width int) []line {
 func (m *Model) block() (out []string, cursor *tea.Cursor) {
 	w := m.width()
 	add := func(l line) { out = append(out, l.render(w, nil)) }
+	if l := m.over.Link; l.Failed && m.ask == nil {
+		for _, one := range wrap(line{{text: clean(l.Text), fg: m.p.red}}, min(w, textWidth), 0) {
+			add(one)
+		}
+		tail := cleanLines(l.Log)
+		for _, s := range tail[max(0, len(tail)-6):] {
+			add(line{{text: s, fg: m.p.grey}})
+		}
+	}
+	if m.notice != "" && m.ask == nil {
+		for _, one := range wrap(line{{text: m.notice, fg: m.p.red}}, min(w, textWidth), 0) {
+			add(one)
+		}
+	}
 	switch {
 	case m.ask != nil:
 		parts := []line{{{text: m.ask.text, fg: m.p.text, bold: true}, {text: " y/n", fg: m.p.grey}}}
@@ -313,13 +385,9 @@ func (m *Model) block() (out []string, cursor *tea.Cursor) {
 		m.field.area.SetHeight(2)
 		cursor = m.field.area.Cursor()
 		if cursor != nil {
-			cursor.Y++
+			cursor.Y += len(out)
 		}
 		out = append(out, area(m.field.area.View(), w, 2, m.p.field)...)
-	case m.notice != "":
-		for _, one := range wrap(line{{text: m.notice, fg: m.p.red}}, min(w, textWidth), 0) {
-			add(one)
-		}
 	}
 	if len(out) > 0 {
 		out = append(out, "")
@@ -342,7 +410,7 @@ func area(view string, width, height int, bg color.Color) []string {
 
 func (m *Model) contentHeight() int {
 	block, _ := m.block()
-	return max(0, m.h-3-m.bottom(len(block)))
+	return max(0, m.h-1-len(m.header())-m.bottom(len(block)))
 }
 
 func (m *Model) bottom(block int) int { return 1 + block + len(m.hintLines()) + 2 }
@@ -362,12 +430,17 @@ func (m *Model) draw() (string, *tea.Cursor) {
 	head := m.header()
 	height := m.contentHeight()
 	content, inner := m.content(height)
+	if m.find != nil {
+		content, inner, cursor = m.finderView(append(slices.Clone(head), content...), height+len(head)), nil, nil
+		height, head = height+len(head), nil
+	}
 	if len(content) > height {
 		content = content[:height]
 	}
 	for len(content) < height {
 		content = append(content, "")
 	}
+	head = append([]string{""}, head...)
 	out := append(head, content...)
 	out = append(out, "")
 	if inner != nil {
@@ -387,6 +460,7 @@ func (m *Model) draw() (string, *tea.Cursor) {
 			out[i] = left + s
 		}
 	}
+	out[0] = m.topBar()
 	out = append(out, m.bottomBar())
 	if drop := len(out) - m.h; drop > 0 {
 		out = out[min(drop, len(out)):]
@@ -405,7 +479,7 @@ func (m *Model) draw() (string, *tea.Cursor) {
 
 func (m *Model) header() []string {
 	w := m.width()
-	title, sub, third := line{{text: "flow", fg: m.p.purple, bold: true}}, line(nil), line(nil)
+	title, sub, third := line(nil), line(nil), line(nil)
 	on := m.screen()
 	switch {
 	case m.help:
@@ -424,14 +498,20 @@ func (m *Model) header() []string {
 			third = m.checks(it.State)
 		}
 	}
-	return []string{title.render(w, nil), sub.render(w, nil), third.render(w, nil)}
+	if on == screenList && !m.help {
+		if !m.filter.typing && m.filter.query == "" {
+			return []string{""}
+		}
+		return []string{"", m.searchLine(m.filter, len(m.slugs), w, m.filter.typing).render(w, nil), ""}
+	}
+	return []string{"", title.render(w, nil), sub.render(w, nil), third.render(w, nil)}
 }
 
-func (m *Model) checks(st state.State) line {
+func (m *Model) checks(st api.State) line {
 	var out line
 	for _, c := range []struct {
 		name string
-		v    state.Verdict
+		v    api.Verdict
 	}{{"tests", st.LastTests}, {"review", st.LastReview}} {
 		if c.v == "" {
 			continue
@@ -439,7 +519,7 @@ func (m *Model) checks(st state.State) line {
 		if len(out) > 0 {
 			out = append(out, span{text: "  "})
 		}
-		if c.v == state.Pass {
+		if c.v == api.Pass {
 			out = append(out, span{text: "✓ " + c.name, fg: m.p.green})
 		} else {
 			out = append(out, span{text: "✗ " + c.name, fg: m.p.red})
@@ -484,6 +564,13 @@ func (m *Model) content(height int) ([]string, *tea.Cursor) {
 	}
 	if height < 1 {
 		return nil, nil
+	}
+	if len(m.slugs) == 0 {
+		text := "No tasks yet"
+		if len(m.order) > 0 {
+			text = "No tasks match"
+		}
+		return draw([]line{{{text: text, fg: m.p.grey}}}), nil
 	}
 	return m.list.view(height, w, m.p.cursor), nil
 }
@@ -531,7 +618,7 @@ func (m *Model) picks(width int) (out []line, at int) {
 		return []line{{{text: text, fg: m.p.grey}}}, 0
 	}
 	if m.onRepos {
-		out = append(out, line{{text: "Filter ", fg: m.p.grey}, {text: m.filter, fg: m.p.text}})
+		out = append(out, line{{text: "Filter ", fg: m.p.grey}, {text: m.pick, fg: m.p.text}})
 	}
 	var parts []line
 	remote, hidden := false, 0
@@ -552,11 +639,11 @@ func (m *Model) picks(width int) (out []line, at int) {
 		case picked > 0:
 			sign, c = "● ", m.p.turquoise
 		}
-		if r.Access != repos.Local && !m.onRepos && picked < 0 {
+		if r.Access != api.Local && !m.onRepos && picked < 0 {
 			hidden++
 			continue
 		}
-		if r.Access != repos.Local && !remote {
+		if r.Access != api.Local && !remote {
 			remote = true
 			finish()
 			out = append(out, line{{text: "Only on GitHub", fg: m.p.grey}})
@@ -577,11 +664,15 @@ func (m *Model) picks(width int) (out []line, at int) {
 	return out, at
 }
 
-func (m *Model) progress(it Item, height int) []line {
+func (m *Model) progress(it api.Item, height int) []line {
 	st := it.State
-	at := max(0, slices.Index(state.Stages, st.Stage()))
+	if it.Making != "" || it.State.Removing || it.Ending {
+		text, c := m.status(it)
+		return []line{{m.mark(it), {text: " " + text, fg: c}}}
+	}
+	at := max(0, slices.Index(api.Stages, st.Stage()))
 	var out []line
-	for i, s := range state.Stages {
+	for i, s := range api.Stages {
 		mark, name, time, c := span{text: "○", fg: m.p.off}, string(s), "", m.p.off
 		if secs, ok := st.StageTimes[s]; ok && i < at {
 			time = minutes(secondsOf(secs))
@@ -594,7 +685,7 @@ func (m *Model) progress(it Item, height int) []line {
 		case i == at:
 			mark, name, c = m.mark(it), m.stage(st), m.p.text
 			time = minutes(m.now().Sub(since(st)))
-			if s == state.StageCode && it.All > 0 {
+			if s == api.StageCode && it.All > 0 {
 				time += fmt.Sprintf("  %d/%d", it.Done, it.All)
 			}
 		}
@@ -613,20 +704,20 @@ func (m *Model) progress(it Item, height int) []line {
 
 func secondsOf(n int) time.Duration { return time.Duration(n) * time.Second }
 
-func (m *Model) stuck(it Item) []line {
-	b := state.Block{Reason: state.Interrupted}
+func (m *Model) stuck(it api.Item) []line {
+	b := api.Block{Reason: api.Interrupted}
 	if it.State.Blocked != nil {
 		b = *it.State.Blocked
 	}
 	text, command := reason(b, it.State.MaxLoops, m.now())
-	if it.State.Phase == state.Idle {
-		text, command = "This task was reset or its setup was interrupted. Only its files in the sandbox are left.", "flow clean --task "+it.State.Slug
+	if it.State.Phase == api.Idle {
+		text, command = "This task was reset. Only its files in the sandbox are left, delete it with X on the list.", ""
 	}
 	if m.dead(it) {
 		text = "The flow process that did this work was killed."
 	}
 	limit := 6
-	if b.Reason == state.AgentPaused {
+	if b.Reason == api.AgentPaused {
 		limit = max(limit, m.contentHeight()-2)
 	}
 	var lines []line
@@ -639,7 +730,8 @@ func (m *Model) stuck(it Item) []line {
 	for i := range lines {
 		mark := span{text: "  "}
 		if i == 0 {
-			mark = span{text: "✗ ", fg: m.p.red}
+			mark = m.mark(it)
+			mark.text += " "
 		}
 		lines[i] = append(line{mark}, lines[i]...)
 	}
@@ -649,31 +741,28 @@ func (m *Model) stuck(it Item) []line {
 	return lines
 }
 
-func reason(b state.Block, loops int, now time.Time) (text, command string) {
+func reason(b api.Block, loops int, now time.Time) (text, command string) {
 	switch b.Reason {
-	case state.MaxLoops:
+	case api.MaxLoops:
 		return "Tests or review still fail after " + plural(loops, "round") + " of fixes.", ""
-	case state.Interrupted:
+	case api.Stopped:
+		return "You stopped this task.", ""
+	case api.Interrupted:
 		return "The work was interrupted.", ""
-	case state.UsageLimit:
+	case api.UsageLimit:
 		if b.RetryAfter.IsZero() {
 			return "The subscription limit is used up.", ""
 		}
-		at := b.RetryAfter.Local()
-		layout := "15:04"
-		if y, d := at.Year(), at.YearDay(); y != now.Local().Year() || d != now.Local().YearDay() {
-			layout = "Jan 2, 15:04"
-		}
-		return "The subscription limit is used up, it renews at " + at.Format(layout) + ".", ""
-	case state.AuthError:
+		return "The subscription limit is used up, it renews at " + when(b.RetryAfter, now) + ".", ""
+	case api.AuthError:
 		return "Claude did not accept the login.", "flow login"
-	case state.EnvError:
+	case api.EnvError:
 		command = "flow doctor"
-	case state.AgentPaused:
+	case api.AgentPaused:
 		return strings.TrimSpace(b.Message), ""
-	case state.PlanInvalid:
+	case api.PlanInvalid:
 		return "The plan does not pass the checks, also after a correction. " + sentence(clean(b.Message)), ""
-	case state.OpenSpecFailed:
+	case api.OpenSpecFailed:
 		return "The code is ready, but OpenSpec did not archive the change. " + sentence(clean(b.Message)), ""
 	}
 	text = clean(b.Message)
@@ -776,46 +865,108 @@ func (m *Model) files(height int) []string {
 }
 
 func (m *Model) barLeft() line {
-	if m.quitting && len(m.jobs) > 0 {
-		return line{{text: "Saving the state", fg: m.p.grey}}
-	}
-	for _, j := range m.jobs {
-		if j.progress != nil && j.progress.Load() != nil {
-			return line{{text: j.name + ": " + clean(*j.progress.Load()), fg: m.p.grey}}
-		}
+	if m.over.Link.Down && !m.over.Link.Failed {
+		return line{{text: clean(m.over.Link.Text) + ", trying again", fg: m.p.red}}
 	}
 	if m.msg.text != "" && m.now().Before(m.msg.until) {
 		return line{{text: m.msg.text, fg: m.msg.color}}
 	}
-	text := ""
-	switch on := m.screen(); on {
+	text, id := "", m.open
+	switch m.screen() {
 	case screenNew:
 		if names := m.names(); len(names) > 0 {
 			text = "New task in " + strings.Join(names, ", ")
 		}
 	case screenList:
-		text = m.sel
-	default:
-		if it, ok := m.item(m.open); ok {
-			text = "flow shell --task " + it.State.Slug
-			if !it.State.Allows(state.ActShell) || m.running(it) {
-				text = it.State.Slug
-			}
-		}
+		id = m.sel
+	}
+	if it, ok := m.item(id); ok && !m.making {
+		text = it.Path
 	}
 	return line{{text: clean(text), fg: m.p.grey}}
 }
 
-func (m *Model) bottomBar() string {
-	n := map[group]int{}
-	queued := 0
+func (m *Model) topBar() string {
+	n := map[api.Group]int{}
 	for _, it := range m.over.Items {
-		if m.running(it) && it.State.Run.Queued {
-			queued++
+		n[it.Group]++
+	}
+	active := api.Group("")
+	if m.find != nil {
+		active = m.find.group
+	} else if m.screen() == screenList {
+		active = m.filter.group
+	}
+	colors := map[api.Group]color.Color{api.GroupBlocked: m.p.peach, api.GroupWorking: m.p.blue, api.GroupIdle: m.p.grey, api.GroupDone: m.p.green}
+	var right line
+	for i, s := range states {
+		text, c := fmt.Sprintf("%s %d", s.group, n[s.group]), colors[s.group]
+		if m.w < 50 {
+			text = fmt.Sprintf("%s %d", s.sign, n[s.group])
+		}
+		if n[s.group] == 0 {
+			c = m.p.grey
+		}
+		one := span{text: " " + text + " ", fg: c}
+		if s.group == active {
+			one = span{text: one.text, fg: m.p.field, bg: m.p.text, bold: true}
+		}
+		if i > 0 {
+			right = append(right, span{text: " "})
+		}
+		right = append(right, one)
+	}
+	return m.edge(line{{text: "flow", fg: m.p.purple, bold: true}}, right)
+}
+
+func (m *Model) edge(left, right line) string {
+	side := span{text: strings.Repeat(" ", margin)}
+	l := append(append(line{side}, both(left, right, m.width())...), side)
+	return l.render(max(1, m.w), m.p.field)
+}
+
+func when(at, now time.Time) string {
+	at, now = at.Local(), now.Local()
+	if at.Year() != now.Year() || at.YearDay() != now.YearDay() {
+		return at.Format("Jan 2, 15:04")
+	}
+	return at.Format("15:04")
+}
+
+func (m *Model) limits() (out []line) {
+	known := m.over.Limits.Current(m.now())
+	if known == nil || m.over.Link.Down {
+		return nil
+	}
+	size := 10
+	if m.w < 80 {
+		size = 5
+	}
+	for _, one := range []struct {
+		name string
+		l    *api.Limit
+	}{{"5h", known.FiveHours}, {"7d", known.SevenDays}} {
+		if one.l == nil {
 			continue
 		}
-		n[m.group(it)]++
+		c, text := m.p.grey, fmt.Sprintf("%d%%", one.l.Percent)
+		if one.l.Percent >= 80 {
+			c = m.p.peach
+			if !one.l.ResetsAt.IsZero() {
+				text += " " + when(one.l.ResetsAt, m.now())
+			}
+		}
+		if one.l.Percent >= 100 {
+			c = m.p.red
+		}
+		full := max(1, min(size, (one.l.Percent*size+50)/100))
+		out = append(out, line{{text: one.name + " ", fg: c}, {text: strings.Repeat("━", full), fg: c},
+			{text: strings.Repeat("━", size-full), fg: m.p.off}, {text: " " + text, fg: c}})
 	}
+	return out
+}
+
+func (m *Model) bottomBar() string {
 	var right line
 	add := func(l ...span) {
 		if len(right) > 0 {
@@ -824,13 +975,21 @@ func (m *Model) bottomBar() string {
 		right = append(right, l...)
 	}
 	on := m.screen()
-	if c := m.data.code; on == screenCode && c != nil && len(c.files) > 0 && !m.help {
+	c := m.data.code
+	switch {
+	case m.find != nil:
+		if list := m.found(); len(list) > 0 {
+			add(span{text: fmt.Sprintf("%d/%d", slices.Index(list, m.find.sel)+1, len(list)), fg: m.p.grey})
+		}
+	case m.help:
+	case on == screenList && len(m.slugs) > 0:
+		add(span{text: fmt.Sprintf("%d/%d", slices.Index(m.slugs, m.sel)+1, len(m.slugs)), fg: m.p.grey})
+	case on == screenCode && c != nil && len(c.files) > 0:
 		add(span{text: fmt.Sprintf("%d/%d", m.file+1, len(c.files)), fg: m.p.turquoise})
 		if r := m.body.current(); r != nil {
 			add(span{text: fmt.Sprintf("%d:%d", m.body.cur+1, len(m.body.list)), fg: m.p.grey})
 		}
-	}
-	if m.data.loaded && !m.help && (on == screenPlan || on == screenDrafts) {
+	case m.data.loaded && (on == screenPlan || on == screenDrafts):
 		if at, all := m.steps.position(); on == screenPlan && all > 0 {
 			add(span{text: fmt.Sprintf("%d/%d", at, all), fg: m.p.grey})
 		}
@@ -838,51 +997,53 @@ func (m *Model) bottomBar() string {
 			add(span{text: plural(n, "draft"), fg: m.p.peach})
 		}
 	}
-	if it, ok := m.item(m.open); ok && m.w >= 84 && it.State.PortBase != 0 {
-		c := m.p.off
-		if m.running(it) && !it.State.Run.Queued {
-			c = m.p.green
+	left := m.barLeft()
+	for _, l := range m.limits() {
+		if m.w >= 60 || left.width()+right.width()+l.width()+4 <= m.width() {
+			add(l...)
 		}
-		add(span{text: "sandbox ", fg: m.p.grey}, span{text: "●", fg: c})
 	}
-	if m.w < 70 {
-		add(span{text: fmt.Sprintf("! %d", n[waiting]), fg: m.p.peach})
-		add(span{text: fmt.Sprintf("~ %d", n[working]), fg: m.p.blue})
-		add(span{text: fmt.Sprintf("✓ %d", n[finished]), fg: m.p.green})
-	} else {
-		add(span{text: fmt.Sprintf("waiting %d", n[waiting]), fg: m.p.peach})
-		add(span{text: fmt.Sprintf("running %d", n[working]), fg: m.p.blue})
-		if queued > 0 {
-			add(span{text: fmt.Sprintf("queued %d", queued), fg: m.p.grey})
-		}
-		add(span{text: fmt.Sprintf("done %d", n[finished]), fg: m.p.green})
-	}
-	l := both(m.barLeft(), right, m.width())
-	l = append(append(line{{text: strings.Repeat(" ", margin)}}, l...), span{text: strings.Repeat(" ", margin)})
-	return l.render(max(1, m.w), m.p.field)
+	return m.edge(left, right)
 }
 
 func (m *Model) helpLines() []line {
 	left := []hint{
 		{"j k", "down, up"}, {"gg G", "first, last"}, {"^d ^u", "half a page"}, {"l enter", "open"},
-		{"h esc", "back"}, {"o", "new task"}, {"q", "back or quit"}, {"L", "log"}, {"?", "shortcuts"},
+		{"h esc", "back"}, {"o", "new task"}, {"/", "search tasks"}, {"b w i d", "blocked, working, idle, done"},
+		{"a", "all tasks"}, {"space ×2", "find a task"}, {"space d", "dashboard"}, {"q", "back, close the window"},
 	}
 	right := []hint{
 		{"a", "approve plan, accept code"}, {"i enter", "add or change comment"}, {"dd", "delete comment"},
-		{"e", "show or hide details"}, {"E", "show or hide all"}, {"s", "comment drafts, send back"}, {"J K", "next, previous file"}, {"r", "retry"}, {"x", "interrupt"},
+		{"e", "show or hide details"}, {"E", "show or hide all"}, {"s", "comment drafts, send back"}, {"J K", "next, previous file"}, {"r", "resume, retry"}, {"x", "stop"},
+		{"X", "delete the task"}, {"L", "log"}, {"?", "shortcuts"},
 	}
 	one := func(h hint) line {
 		return append(pad(line{{text: h.key, fg: m.p.text, bold: true}}, 10), span{text: h.text, fg: m.p.grey})
+	}
+	slug := "<task>"
+	if it, ok := m.item(m.open); ok && it.State.Slug != "" {
+		slug = it.State.Slug
+	}
+	commands := []line{nil, {{text: "In a terminal", fg: m.p.purple, bold: true}}}
+	for _, s := range []string{"flow shell --task " + slug, "flow login", "flow repo add <owner/name>", "flow files set --repo <name> <path>"} {
+		commands = append(commands, line{{text: s, fg: m.p.blue}})
 	}
 	var out []line
 	if m.w < 80 {
 		for _, h := range append(left, right...) {
 			out = append(out, one(h))
 		}
-		return out
+		return append(out, commands...)
 	}
-	for i := range left {
-		out = append(out, append(pad(one(left[i]), 36), one(right[i])...))
+	for i := range max(len(left), len(right)) {
+		l := pad(nil, 42)
+		if i < len(left) {
+			l = pad(one(left[i]), 42)
+		}
+		if i < len(right) {
+			l = append(l, one(right[i])...)
+		}
+		out = append(out, l)
 	}
-	return out
+	return append(out, commands...)
 }

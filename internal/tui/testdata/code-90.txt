@@ -1,3 +1,5 @@
+  flow                                          blocked 3   working 1   idle 1   done 1
+
   Déjà vu crème brûlée 日本語 in message titles                                    +6 −2
   aml-service aml-panel  feat/mail
   ✓ tests  ✗ review
@@ -23,8 +25,6 @@
 
 
 
-
-
    a  accept    s  send back (1)    i  comment    J K  file    h  back
 
-  flow shell --task mail     2/3  4:7  sandbox ●  waiting 3  running 1  queued 1  done 1
+  ~/tasks/mail/aml-service                                                      2/3  4:7

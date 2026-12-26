@@ -10,34 +10,19 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/prajpold/flow/internal/engine"
-	"github.com/prajpold/flow/internal/repos"
-	"github.com/prajpold/flow/internal/state"
+	"github.com/prajpold/flow/internal/api"
 )
 
-type statusJSON struct {
-	State   state.State    `json:"state"`
-	Running bool           `json:"running"`
-	Allowed []state.Action `json:"allowed"`
-}
-
 func (a *app) status(ctx context.Context, asJSON bool) error {
-	e, err := a.engine(ctx, "")
+	t, err := a.target(ctx, "")
 	if err != nil {
 		return err
 	}
-	if !asJSON {
-		return a.showState(ctx, e)
+	if asJSON {
+		return a.writeJSON(t)
 	}
-	st, running, err := e.Status(ctx)
-	if err != nil {
-		return err
-	}
-	out := statusJSON{State: st, Running: running, Allowed: []state.Action{}}
-	if !running {
-		out.Allowed = append(out.Allowed, st.Allowed()...)
-	}
-	return a.writeJSON(out)
+	fmt.Fprint(a.out, describe(t.State, t.Running))
+	return nil
 }
 
 func (a *app) writeJSON(v any) error {
@@ -51,12 +36,12 @@ func (a *app) writeJSON(v any) error {
 	return err
 }
 
-func (a *app) statusAll(asJSON bool) error {
+func (a *app) statusAll(ctx context.Context, asJSON bool) error {
 	if a.task != "" {
-		return &engine.UsageError{Message: "--all excludes --task"}
+		return api.Usage("--all excludes --task")
 	}
-	all, err := repos.Tasks(a.Host.Store(), time.Now())
-	if err != nil {
+	var all api.TaskList
+	if err := a.call(ctx, api.CallTasks, nil, &all); err != nil {
 		return err
 	}
 	if asJSON {
@@ -66,7 +51,7 @@ func (a *app) statusAll(asJSON bool) error {
 	return nil
 }
 
-func describeAll(all repos.Overview) string {
+func describeAll(all api.TaskList) string {
 	var b strings.Builder
 	line := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
 	if len(all.Tasks) == 0 {
@@ -106,26 +91,26 @@ func escapeControls(data []byte) []byte {
 	return b.Bytes()
 }
 
-func (a *app) showState(ctx context.Context, e *engine.Engine) error {
-	st, running, err := e.Status(ctx)
-	if err != nil {
+func (a *app) showState(ctx context.Context, slug string) error {
+	var t api.Task
+	if err := a.callTask(ctx, slug, "", &t); err != nil {
 		return err
 	}
-	fmt.Fprint(a.out, describe(st, running))
+	fmt.Fprint(a.out, describe(t.State, t.Running))
 	return nil
 }
 
-func describe(st state.State, running bool) string {
+func describe(st api.State, running bool) string {
 	var b strings.Builder
 	line := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
 	line("%s %s", st.Label(), st.Branch)
 	if st.Title != "" {
 		line("Title: %s", st.Title)
 	}
-	if st.Phase == state.AutoReview && st.Step != "" {
+	if st.Phase == api.AutoReview && st.Step != "" {
 		line("Step: %s, round %d", st.Step, st.Round)
 	}
-	if st.Phase == state.Blocked {
+	if st.Phase == api.Blocked {
 		line("Reason: %s", st.Blocked.Message)
 		if t := st.Blocked.RetryAfter; !t.IsZero() {
 			line("Try again after: %s", localTime(t))
@@ -146,11 +131,11 @@ func describe(st state.State, running bool) string {
 	return b.String()
 }
 
-func progress(st state.State, running bool) string {
+func progress(st api.State, running bool) string {
 	switch {
 	case running && st.Run.Queued:
 		return "Waiting for a free place, other tasks are working. Interrupt it with: flow cancel"
-	case running && st.Phase == state.Idle:
+	case running && (st.Phase == api.Idle || st.Unprepared):
 		return "Preparing the sandbox. Interrupt it with: flow cancel"
 	case running:
 		return "Work in progress. Interrupt it with: flow cancel"
@@ -160,25 +145,25 @@ func progress(st state.State, running bool) string {
 	return "Next: " + next(st)
 }
 
-func next(st state.State) string {
+func next(st api.State) string {
 	allowed := st.Allowed()
 	if len(allowed) == 0 {
 		return `flow plan "<description>"`
 	}
 	a := allowed[0]
-	if slices.Contains(allowed, state.ActResume) {
-		a = state.ActResume
+	if slices.Contains(allowed, api.ActResume) {
+		a = api.ActResume
 	}
 	cmd := "flow " + string(a)
-	if st.Blocked != nil && a == state.ActResume {
+	if st.Blocked != nil && a == api.ActResume {
 		switch st.Blocked.Reason {
-		case state.AuthError:
+		case api.AuthError:
 			return "flow login, then " + cmd
-		case state.EnvError:
+		case api.EnvError:
 			return "flow doctor, then " + cmd
-		case state.AgentPaused:
+		case api.AgentPaused:
 			return cmd + ` "<answer>"`
-		case state.PlanInvalid:
+		case api.PlanInvalid:
 			return cmd + ` "<hint>"`
 		}
 	}

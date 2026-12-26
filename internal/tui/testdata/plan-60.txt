@@ -1,3 +1,5 @@
+  flow            blocked 3   working 1   idle 1   done 1
+
   Reset a forgotten password by email
   aml-service  feat/reset
 
@@ -21,10 +23,8 @@
      ▸ login.go:23 +1 !
      │ Do not say which addresses exist.              sent
      │ limit it also per address                     draft
-  aml-panel
-  3. Link to the form from the login page.
 
    a  approve    s  1 draft    i  change comment
    e  show code    h  back
 
-  flow shell --task reset     5/12  1 draft  ! 3  ~ 1  ✓ 1
+  ~/tasks/reset/aml-service                  5/12  1 draft

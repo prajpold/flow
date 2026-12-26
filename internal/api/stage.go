@@ -1,6 +1,11 @@
-package state
+package api
 
 import "time"
+
+const (
+	AgentLog = "agent.log"
+	TestsLog = "tests.log"
+)
 
 type Stage string
 

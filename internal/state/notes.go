@@ -1,25 +1,20 @@
 package state
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"strings"
+	"path/filepath"
+	"slices"
+
+	"github.com/prajpold/flow/internal/plan"
 )
 
-type Note struct {
-	Repo  string `json:"repo,omitempty"`
-	File  string `json:"file,omitempty"`
-	Old   bool   `json:"old,omitempty"`
-	Line  int    `json:"line"`
-	Quote string `json:"quote"`
-	Text  string `json:"text"`
-}
-
-func (n Note) Same(o Note) bool {
-	return n.Repo == o.Repo && n.File == o.File && n.Old == o.Old && n.Line == o.Line && n.Quote == o.Quote
+func (s Store) LockNotes(ctx context.Context, slug string) (*Lock, error) {
+	return WaitLock(ctx, filepath.Join(s.Root, "locks", "notes-"+slug+".lock"))
 }
 
 func (t Task) Notes() ([]Note, error) {
@@ -31,14 +26,54 @@ func (t Task) Notes() ([]Note, error) {
 	if err := json.Unmarshal([]byte(text), &notes); err != nil {
 		return nil, fmt.Errorf("corrupted file %s: %w", t.Path(NotesFile), err)
 	}
+	for i := range notes {
+		n := &notes[i]
+		if n.ID == "" {
+			n.ID = fmt.Sprintf("note-%d", i+1)
+		}
+		n.Version = n.Hash()
+	}
 	return notes, nil
 }
 
-func (t Task) SaveNotes(notes []Note) error {
+func (t Task) SaveNote(n Note) ([]Note, error) {
+	notes, err := t.Notes()
+	if err != nil {
+		return nil, err
+	}
+	seen := n.Version
+	n.Version = n.Hash()
+	i := slices.IndexFunc(notes, func(o Note) bool { return o.ID == n.ID })
+	switch {
+	case n.ID == "":
+		return nil, errors.New("the comment has no id")
+	case i < 0 && n.Text == "":
+		return notes, nil
+	case i < 0 && seen != "":
+		return nil, &plan.Conflict{Gone: true}
+	case i < 0:
+		notes = append(notes, n)
+	case notes[i].Version == n.Version:
+		return notes, nil
+	case notes[i].Version != seen:
+		return nil, &plan.Conflict{Text: notes[i].Text, Version: notes[i].Version}
+	case n.Text == "":
+		notes = slices.Delete(notes, i, i+1)
+	default:
+		notes[i] = n
+	}
+	return notes, t.saveNotes(notes)
+}
+
+func (t Task) saveNotes(notes []Note) error {
 	if len(notes) == 0 {
 		return t.Remove(NotesFile)
 	}
-	data, err := json.MarshalIndent(notes, "", "  ")
+	saved := slices.Clone(notes)
+	for i := range saved {
+		saved[i].Version = ""
+	}
+	data, err := json.MarshalIndent(saved, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -50,23 +85,4 @@ func (t Task) Remove(name string) error {
 		return err
 	}
 	return nil
-}
-
-func NotesText(notes []Note) string {
-	var parts []string
-	for _, n := range notes {
-		if n.File == "" {
-			continue
-		}
-		where := n.File
-		if n.Repo != "" {
-			where = n.Repo + "/" + where
-		}
-		where = fmt.Sprintf("%s, line %d", where, n.Line)
-		if n.Old {
-			where += " before the change"
-		}
-		parts = append(parts, fmt.Sprintf("%s:\n> %s\n\n%s", where, n.Quote, strings.TrimSpace(n.Text)))
-	}
-	return strings.Join(parts, "\n\n")
 }
