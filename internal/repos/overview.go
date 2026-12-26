@@ -2,31 +2,16 @@ package repos
 
 import (
 	"slices"
-	"strings"
 	"time"
 
+	"github.com/prajpold/flow/internal/api"
 	"github.com/prajpold/flow/internal/state"
 )
 
-type Overview struct {
-	LimitUntil time.Time `json:"usage_limit_until,omitzero"`
-	Tasks      []Task    `json:"tasks"`
-	Errors     []string  `json:"errors"`
-}
-
-type Task struct {
-	State   state.State    `json:"state"`
-	Running bool           `json:"running"`
-	Allowed []state.Action `json:"allowed"`
-}
-
-func (t Task) Names() string {
-	var out []string
-	for _, r := range t.State.Repos {
-		out = append(out, r.Name)
-	}
-	return strings.Join(out, ", ")
-}
+type (
+	Overview = api.TaskList
+	Task     = api.Task
+)
 
 func Tasks(store state.Store, now time.Time) (Overview, error) {
 	slugs, err := store.Slugs()

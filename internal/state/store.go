@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/prajpold/flow/internal/api"
 )
 
 const (
@@ -21,9 +23,9 @@ const (
 	ProgressFile    = "progress.txt"
 	ReviewFile      = "review.md"
 	HumanReviewFile = "human-review.md"
-	TestsLog        = "tests.log"
+	TestsLog        = api.TestsLog
 	TestsTail       = "tests-tail.txt"
-	AgentLog        = "agent.log"
+	AgentLog        = api.AgentLog
 	AgentJSONL      = "agent.jsonl"
 	NotesFile       = "notes.json"
 	legacyNotesFile = "plan-notes.md"
@@ -100,14 +102,14 @@ func (t Task) Load() (State, error) {
 	if err := json.Unmarshal(data, &st); err != nil {
 		return State{}, fmt.Errorf("corrupted file %s: %w", t.Path(StateFile), err)
 	}
-	if st.SchemaVersion > 0 && st.SchemaVersion < legacyVersion {
+	if st.SchemaVersion > 0 && st.SchemaVersion < api.LegacyVersion {
 		return State{}, fmt.Errorf("task %s was made by an older flow and cannot be continued, its files are in %s", filepath.Base(t.Dir), t.Dir)
 	}
 	if st.SchemaVersion != SchemaVersion && !st.Legacy() {
 		return State{}, fmt.Errorf("file %s has version %d, but this flow supports %d",
 			t.Path(StateFile), st.SchemaVersion, SchemaVersion)
 	}
-	if err := st.check(); err != nil {
+	if err := st.Check(); err != nil {
 		return State{}, fmt.Errorf("corrupted file %s: %w", t.Path(StateFile), err)
 	}
 	return st, nil

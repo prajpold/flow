@@ -5,7 +5,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 
-	"github.com/prajpold/flow/internal/state"
+	"github.com/prajpold/flow/internal/api"
 )
 
 type row struct {
@@ -98,7 +98,7 @@ func (r *rows) view(height, width int, cursor color.Color) []string {
 	return out
 }
 
-func attach(notes []state.Note, count int, find func(state.Note) (int, bool), mine func(state.Note) bool) map[int][]int {
+func attach(notes []api.Note, count int, find func(api.Note) (int, bool), mine func(api.Note) bool) map[int][]int {
 	at := map[int][]int{}
 	for i, n := range notes {
 		if count == 0 || !mine(n) {
@@ -111,7 +111,7 @@ func attach(notes []state.Note, count int, find func(state.Note) (int, bool), mi
 	return at
 }
 
-func noteRows(notes []state.Note, at []int, outdated func(state.Note) bool, width int, p palette) []row {
+func noteRows(notes []api.Note, at []int, outdated func(api.Note) bool, width int, p palette) []row {
 	var out []row
 	for _, i := range at {
 		n := notes[i]

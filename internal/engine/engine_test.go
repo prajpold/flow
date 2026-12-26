@@ -28,7 +28,7 @@ func TestHappyPathToMerge(t *testing.T) {
 	if len(w.agent) != 0 || w.head[branch] != "c0" {
 		t.Fatal("the plan left a commit before its approval")
 	}
-	must(t, e.Approve(ctx))
+	must(t, approve(ctx, e))
 	w.wantCalls("plan", "implement", "tests", "review")
 	st := w.wantPhase(e, state.HumanReview)
 	if st.LoopCount != 1 || st.LastVerdict != state.Pass || st.Main().VerifiedTree != "impl-2+archive" || st.Step != "" {
@@ -43,7 +43,7 @@ func TestHappyPathToMerge(t *testing.T) {
 
 	_, err := e.MergePreview(ctx)
 	wantCode(t, err, 2)
-	must(t, e.Done(ctx, false))
+	must(t, accept(ctx, e, false))
 	info, err := e.MergePreview(ctx)
 	must(t, err)
 	if m := info.Repos[0]; m.Commits != 4 || m.Base != "main" || m.BaseMoved || m.AlreadyMerged {
@@ -74,7 +74,7 @@ func TestPlanRefusals(t *testing.T) {
 	wantCode(t, e.Plan(t.Context(), "again"), 2)
 	w.wantPhase(e, state.PlanReview)
 	_, other := newWorld(t)
-	wantCode(t, other.Approve(t.Context()), 2)
+	wantCode(t, approve(t.Context(), other), 2)
 	wantCode(t, other.Reset(t.Context(), true), 2)
 }
 
@@ -129,12 +129,12 @@ func TestPreparationTimeout(t *testing.T) {
 func TestIsolationIsCheckedBeforeEveryPhase(t *testing.T) {
 	w, e := newWorld(t)
 	w.planned(e)
-	must(t, e.Approve(t.Context()))
+	must(t, approve(t.Context(), e))
 	if w.checks != 5 || w.stops < 6 {
 		t.Fatalf("%d checks, %d stops", w.checks, w.stops)
 	}
 	w.checkErr, w.calls = errors.New("ssh forwarding is on"), nil
-	w.wantBlocked(e, e.Rework(t.Context(), "x"), state.EnvError)
+	w.wantBlocked(e, e.Rework(t.Context(), "x", nil), state.EnvError)
 	if err := e.Shell(t.Context(), nil, nil, nil, nil); err == nil || w.shells != 0 {
 		t.Fatal("a shell in a sandbox that is not isolated")
 	}
@@ -149,7 +149,7 @@ func TestSandboxThatDoesNotStop(t *testing.T) {
 	w, e := newWorld(t)
 	w.planned(e)
 	w.stopErr = errors.New("sbx does not respond")
-	err := e.Approve(t.Context())
+	err := approve(t.Context(), e)
 	if st := w.state(e); ExitCode(err) != 1 || st.Phase != state.Blocked || st.Blocked.Reason != state.EnvError {
 		t.Fatal(err, st)
 	}
@@ -171,7 +171,7 @@ func TestLoopLimit(t *testing.T) {
 			e = w.engine()
 			w.verdicts = []state.Verdict{state.Fail}
 			w.planned(e)
-			err := e.Approve(t.Context())
+			err := approve(t.Context(), e)
 			wantCode(t, err, 1)
 			st := w.wantBlocked(e, err, state.MaxLoops)
 			w.wantCalls(want...)
@@ -189,7 +189,7 @@ func TestResetLoopsThenResume(t *testing.T) {
 	w, e := newWorld(t)
 	w.verdicts = []state.Verdict{state.Fail, state.Fail, state.Pass}
 	w.planned(e)
-	w.wantBlocked(e, e.Approve(t.Context()), state.MaxLoops)
+	w.wantBlocked(e, approve(t.Context(), e), state.MaxLoops)
 	must(t, e.ResetLoops(t.Context()))
 	st := w.wantPhase(e, state.Blocked)
 	if st.LoopCount != 0 || st.Round != 2 {
@@ -216,7 +216,7 @@ func TestVerdictNeedsTestsAndNoBlockingFindings(t *testing.T) {
 			w, e := newWorld(t)
 			setup(w)
 			w.planned(e)
-			w.wantBlocked(e, e.Approve(t.Context()), state.MaxLoops)
+			w.wantBlocked(e, approve(t.Context(), e), state.MaxLoops)
 			if !strings.HasSuffix(w.read(e, state.ReviewFile), "VERDICT: FAIL\n") {
 				t.Fatal("review.md has a wrong verdict")
 			}
@@ -247,7 +247,7 @@ func TestBadTestCommandBlocks(t *testing.T) {
 		w, e := newWorld(t)
 		w.testCode = []int{code}
 		w.planned(e)
-		st := w.wantBlocked(e, e.Approve(t.Context()), state.TestCmdError)
+		st := w.wantBlocked(e, approve(t.Context(), e), state.TestCmdError)
 		if st.LoopCount != 0 || slices.Contains(w.calls, "review") {
 			t.Fatalf("state %+v, calls %v", st, w.calls)
 		}
@@ -258,7 +258,7 @@ func TestTaskUsesConfigCopy(t *testing.T) {
 	w, e := newWorld(t)
 	w.planned(e)
 	w.config = `{"test_cmd": "true"}`
-	must(t, w.engine().Approve(t.Context()))
+	must(t, approve(t.Context(), w.engine()))
 	if !slices.Equal(w.testCmds, []string{"make test"}) {
 		t.Fatalf("test commands: %v", w.testCmds)
 	}
@@ -270,7 +270,7 @@ func TestUsageLimitKeepsIteration(t *testing.T) {
 		return Review{}, &ClaudeFailure{Reason: state.UsageLimit, Message: "limit", RetryAfter: retryAt}
 	}
 	w.planned(e)
-	st := w.wantBlocked(e, e.Approve(t.Context()), state.UsageLimit)
+	st := w.wantBlocked(e, approve(t.Context(), e), state.UsageLimit)
 	if st.LoopCount != 0 || st.Step != state.StepReview || !st.Blocked.RetryAfter.Equal(retryAt) {
 		t.Fatalf("state: %+v %+v", st, st.Blocked)
 	}
@@ -284,7 +284,7 @@ func TestResumeReviewRepeatsTestsAfterEdit(t *testing.T) {
 	w, e := newWorld(t)
 	w.onReview = func(context.Context) (Review, error) { return Review{}, errors.New("crash") }
 	w.planned(e)
-	w.wantBlocked(e, e.Approve(t.Context()), state.ClaudeError)
+	w.wantBlocked(e, approve(t.Context(), e), state.ClaudeError)
 	w.agentCommits("by hand")
 	w.onReview, w.calls = nil, nil
 	must(t, e.Resume(t.Context(), ""))
@@ -302,7 +302,7 @@ func TestUnreadableReviewRetriedOnce(t *testing.T) {
 			w, e := newWorld(t)
 			w.onReview = func(context.Context) (Review, error) { return answer() }
 			w.planned(e)
-			st := w.wantBlocked(e, e.Approve(t.Context()), state.ReviewUnreadable)
+			st := w.wantBlocked(e, approve(t.Context(), e), state.ReviewUnreadable)
 			if st.LoopCount != 0 || len(w.reviews) != 2 {
 				t.Fatalf("loop_count %d, attempts %d", st.LoopCount, len(w.reviews))
 			}
@@ -330,7 +330,7 @@ func TestWorkspaceModified(t *testing.T) {
 		w, e := newWorld(t)
 		w.onTests = func(context.Context) (int, error) { w.work = "report"; return 0, nil }
 		w.planned(e)
-		w.wantBlocked(e, e.Approve(t.Context()), state.WorkspaceModified)
+		w.wantBlocked(e, approve(t.Context(), e), state.WorkspaceModified)
 		w.onTests = nil
 		st := w.wantBlocked(e, e.Resume(t.Context(), ""), state.WorkspaceModified)
 		if !strings.Contains(st.Blocked.Message, "report") || !strings.Contains(st.Blocked.Message, "flow verify") {
@@ -348,7 +348,7 @@ func TestWorkspaceModified(t *testing.T) {
 			return Review{Verdict: state.Pass}, nil
 		}
 		w.planned(e)
-		st := w.wantBlocked(e, e.Approve(t.Context()), state.WorkspaceModified)
+		st := w.wantBlocked(e, approve(t.Context(), e), state.WorkspaceModified)
 		if st.LoopCount != 0 || st.Main().VerifiedTree != "" {
 			t.Fatalf("state: %+v", st)
 		}
@@ -366,7 +366,7 @@ func TestPlanMissingAndNoChanges(t *testing.T) {
 	must(t, e.Resume(t.Context(), ""))
 	w.wantPhase(e, state.PlanReview)
 	w.onImplement = func(context.Context) error { w.tick(); return nil }
-	w.wantBlocked(e, e.Approve(t.Context()), state.NoChanges)
+	w.wantBlocked(e, approve(t.Context(), e), state.NoChanges)
 }
 
 func TestAuthErrorRunsNoClaude(t *testing.T) {
@@ -395,7 +395,7 @@ func TestDivergedHistoryKeepsBranch(t *testing.T) {
 		return nil
 	}
 	w.planned(e)
-	st := w.wantBlocked(e, e.Approve(t.Context()), state.GitImportFailed)
+	st := w.wantBlocked(e, approve(t.Context(), e), state.GitImportFailed)
 	if w.head[branch] != human || !st.ImportPending() {
 		t.Fatalf("branch %s, state %+v", w.head[branch], st)
 	}
@@ -408,11 +408,11 @@ func TestReworkRound(t *testing.T) {
 	w, e := newWorld(t)
 	ctx := t.Context()
 	w.reviewed(e)
-	wantCode(t, e.Rework(ctx, "  "), 2)
-	must(t, e.Store.Task(slug).SaveNotes([]state.Note{{File: "a.go", Line: 1, Text: "note on a line"}}))
+	wantCode(t, e.Rework(ctx, "  ", nil), 2)
+	saveNotes(t, e.Store.Task(slug), []state.Note{{File: "a.go", Line: 1, Text: "note on a line"}})
 	w.calls = nil
 	w.verdicts = []state.Verdict{state.Fail, state.Pass}
-	must(t, e.Rework(ctx, "note from the argument"))
+	must(t, e.Rework(ctx, "note from the argument", nil))
 	w.wantCalls("fix", "tests", "review", "fix", "tests", "review")
 	st := w.wantPhase(e, state.HumanReview)
 	if st.Round != 2 || st.LoopCount != 2 || st.HumanNotes {
@@ -423,7 +423,7 @@ func TestReworkRound(t *testing.T) {
 			t.Fatalf("notes: %q", f.HumanNotes)
 		}
 	}
-	wantCode(t, e.Rework(ctx, ""), 2)
+	wantCode(t, e.Rework(ctx, "", nil), 2)
 }
 
 func TestVerifyCommitsAndMovesBase(t *testing.T) {
@@ -453,20 +453,20 @@ func TestDoneChecksCode(t *testing.T) {
 	ctx := t.Context()
 	w.reviewed(e)
 	w.work = "dirty"
-	wantCode(t, e.Done(ctx, false), 2)
-	wantCode(t, e.Done(ctx, true), 2)
+	wantCode(t, accept(ctx, e, false), 2)
+	wantCode(t, accept(ctx, e, true), 2)
 	w.agentCommits("unchecked")
-	wantCode(t, e.Done(ctx, true), 2)
+	wantCode(t, accept(ctx, e, true), 2)
 	w.onReview = func(context.Context) (Review, error) { return Review{}, errors.New("crash") }
 	w.wantBlocked(e, e.Verify(ctx), state.ClaudeError)
-	wantCode(t, e.Done(ctx, true), 2)
+	wantCode(t, accept(ctx, e, true), 2)
 }
 
 func TestMergeRefusals(t *testing.T) {
 	setup := func(t *testing.T) (*world, *Engine, MergeInfo) {
 		w, e := newWorld(t)
 		w.reviewed(e)
-		must(t, e.Done(t.Context(), false))
+		must(t, accept(t.Context(), e, false))
 		info, err := e.MergePreview(t.Context())
 		must(t, err)
 		return w, e, info
@@ -572,7 +572,7 @@ func TestInterrupt(t *testing.T) {
 		cancel()
 		return hang(ctx)
 	}
-	err := e.Approve(ctx)
+	err := approve(ctx, e)
 	wantCode(t, err, 130)
 	st := w.wantBlocked(e, err, state.Interrupted)
 	if w.trees[w.head[branch]] != "part" || st.ImportPending() || w.work != "half" {
@@ -596,7 +596,7 @@ func TestTimeout(t *testing.T) {
 			return hang(ctx)
 		}
 		begin := time.Now()
-		st := w.wantBlocked(e, e.Approve(t.Context()), state.Timeout)
+		st := w.wantBlocked(e, approve(t.Context(), e), state.Timeout)
 		if d := time.Since(begin); d != time.Hour {
 			t.Fatalf("took %s", d)
 		}
@@ -633,7 +633,7 @@ func TestInterruptedTestsAreNotAFailure(t *testing.T) {
 	w.planned(e)
 	ctx, cancel := context.WithCancel(t.Context())
 	w.onTests = func(context.Context) (int, error) { cancel(); return 130, nil }
-	st := w.wantBlocked(e, e.Approve(ctx), state.Interrupted)
+	st := w.wantBlocked(e, approve(ctx, e), state.Interrupted)
 	if st.LoopCount != 0 || st.Step != state.StepTests || st.LastVerdict != "" {
 		t.Fatalf("state: %+v", st)
 	}
@@ -649,7 +649,7 @@ func TestRecoveryAfterKill(t *testing.T) {
 		}
 		e := w.engine()
 		w.planned(e)
-		e.Approve(t.Context())
+		approve(t.Context(), e)
 		return
 	}
 	w, e := newWorld(t)
@@ -669,7 +669,7 @@ func TestRecoveryAfterKill(t *testing.T) {
 	if st, running, err := e.Status(t.Context()); err != nil || running || st.Phase != state.AutoReview || !st.Run.Active {
 		t.Fatalf("status: %+v %v %v", st, running, err)
 	}
-	wantCode(t, e.Done(t.Context(), false), 2)
+	wantCode(t, accept(t.Context(), e, false), 2)
 	st := w.wantPhase(e, state.Blocked)
 	if st.Blocked.Reason != state.Interrupted || st.LoopCount != 0 {
 		t.Fatalf("state: %+v %+v", st, st.Blocked)
@@ -710,7 +710,7 @@ func TestResetSavesPendingCommits(t *testing.T) {
 			w.importErr = errors.New("rejected")
 			return nil
 		}
-		w.wantBlocked(e, e.Approve(t.Context()), state.GitImportFailed)
+		w.wantBlocked(e, approve(t.Context(), e), state.GitImportFailed)
 		return w, e
 	}
 	t.Run("imports", func(t *testing.T) {
@@ -750,7 +750,7 @@ func TestPush(t *testing.T) {
 	w.planned(e)
 	_, err := e.PushPreview(ctx)
 	wantCode(t, err, 2)
-	must(t, e.Approve(ctx))
+	must(t, approve(ctx, e))
 	info, err := e.PushPreview(ctx)
 	must(t, err)
 	if p := info.Repos[0]; !p.Verified || p.Pushed || p.Commits != 4 || p.URL == "" || p.Commit != w.head[branch] {
@@ -772,7 +772,7 @@ func TestPush(t *testing.T) {
 	w.wantPhase(e, state.HumanReview)
 	wantCode(t, e.Clean(ctx), 2)
 
-	must(t, e.Done(ctx, false))
+	must(t, accept(ctx, e, false))
 	info, err = e.PushPreview(ctx)
 	must(t, err)
 	if !info.Repos[0].Pushed {

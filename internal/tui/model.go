@@ -14,9 +14,8 @@ import (
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/prajpold/flow/internal/engine"
-	"github.com/prajpold/flow/internal/repos"
-	"github.com/prajpold/flow/internal/state"
+	"github.com/prajpold/flow/internal/api"
+	"github.com/prajpold/flow/internal/plan"
 )
 
 type screen int
@@ -35,6 +34,7 @@ const (
 	spinEvery    = 120 * time.Millisecond
 	refreshEvery = 700 * time.Millisecond
 	messageFor   = 8 * time.Second
+	saveWithin   = 5 * time.Second
 )
 
 type job struct {
@@ -48,7 +48,19 @@ type field struct {
 	area  textarea.Model
 	send  func(string) tea.Cmd
 
-	inline bool
+	save    saver
+	version string
+	saving  bool
+	unsaved bool
+	inline  bool
+}
+
+type saver func(ctx context.Context, version, text string) (saved, error)
+
+type saved struct {
+	slug     string
+	notes    *[]api.Note
+	comments *plan.Comments
 }
 
 type question struct {
@@ -86,7 +98,7 @@ type Model struct {
 	open     string
 	making   bool
 	peek     bool
-	phase    state.Phase
+	phase    api.Phase
 	log      bool
 	logText  string
 	help     bool
@@ -126,10 +138,10 @@ type Model struct {
 type taskData struct {
 	slug    string
 	stamp   time.Time
-	phase   state.Phase
+	phase   api.Phase
 	loaded  bool
-	plan    PlanData
-	notes   []state.Note
+	plan    api.PlanData
+	notes   []api.Note
 	code    *codeView
 	problem string
 }
@@ -159,18 +171,23 @@ type (
 		cancel                context.CancelFunc
 		err                   error
 	}
+	savedMsg struct {
+		field *field
+		saved saved
+		err   error
+	}
 	workMsg struct {
 		key, name string
 		err       error
 	}
 	previewMsg struct {
 		key, slug string
-		info      engine.MergeInfo
+		info      api.MergeInfo
 		err       error
 	}
 	mergedMsg struct {
 		key, name string
-		done      []engine.Merged
+		done      []api.Merged
 		err       error
 	}
 )
@@ -247,6 +264,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.refreshOnce()
 	case createdMsg:
 		return m, m.created(msg)
+	case savedMsg:
+		return m, m.saved(msg)
 	case workMsg:
 		delete(m.jobs, msg.key)
 		if it, ok := m.item(msg.key); ok {
@@ -298,17 +317,17 @@ func (m *Model) spinner() tea.Cmd {
 
 func (m *Model) running(it Item) bool {
 	_, mine := m.jobs[it.State.Slug]
-	return (it.State.Phase.Working() || it.State.Phase == state.Idle) && (it.Running || mine)
+	return (it.State.Phase.Working() || it.State.Phase == api.Idle) && (it.Running || mine)
 }
 
 func (m *Model) dead(it Item) bool { return it.State.Phase.Working() && !m.running(it) }
 
-func (m *Model) can(it Item, a state.Action) bool {
+func (m *Model) can(it Item, a api.Action) bool {
 	if _, busy := m.jobs[it.State.Slug]; busy || it.Running {
 		return false
 	}
 	if m.dead(it) {
-		return a == state.ActResume
+		return a == api.ActResume
 	}
 	return it.State.Allows(a)
 }
@@ -325,7 +344,7 @@ func (m *Model) group(it Item) group {
 	switch {
 	case m.running(it):
 		return working
-	case it.State.Merged(), it.State.Phase == state.Idle:
+	case it.State.Merged(), it.State.Phase == api.Idle:
 		return finished
 	}
 	return waiting
@@ -351,11 +370,11 @@ func (m *Model) screen() screen {
 	switch {
 	case m.running(it):
 		return screenProgress
-	case it.State.Phase == state.Idle, (m.dead(it) || it.State.Phase == state.Blocked) && !m.peek:
+	case it.State.Phase == api.Idle, (m.dead(it) || it.State.Phase == api.Blocked) && !m.peek:
 		return screenStuck
-	case it.State.Phase == state.PlanReview && m.onDrafts:
+	case it.State.Phase == api.PlanReview && m.onDrafts:
 		return screenDrafts
-	case it.State.Phase == state.PlanReview:
+	case it.State.Phase == api.PlanReview:
 		return screenPlan
 	}
 	return screenCode
@@ -408,7 +427,11 @@ func (m *Model) apply(msg overviewMsg) tea.Cmd {
 		if !ok {
 			m.back()
 		} else if m.phase != it.State.Phase {
-			m.phase, m.peek, m.onDrafts, m.field, m.ask, m.notice = it.State.Phase, false, false, nil, nil, ""
+			lost := ""
+			if f := m.field; f != nil && f.save != nil && strings.TrimSpace(f.area.Value()) != "" {
+				lost = "The task moved on and your comment was not saved: " + clean(strings.Join(strings.Fields(f.area.Value()), " "))
+			}
+			m.phase, m.peek, m.onDrafts, m.field, m.ask, m.notice = it.State.Phase, false, false, nil, nil, lost
 		}
 	}
 	if m.screen() != was {
@@ -443,7 +466,7 @@ func (m *Model) arrange() {
 
 func (m *Model) load(force bool) tea.Cmd {
 	it, ok := m.item(m.open)
-	if !ok || m.running(it) || it.State.Phase == state.Idle {
+	if !ok || m.running(it) || it.State.Phase == api.Idle {
 		return nil
 	}
 	st := it.State
@@ -465,11 +488,11 @@ func (m *Model) load(force bool) tea.Cmd {
 	return func() tea.Msg {
 		data.loaded, data.problem = true, ""
 		var err error
-		if data.notes, err = b.Notes(data.slug); err == nil {
-			if data.phase == state.PlanReview {
+		if data.notes, err = b.Notes(ctx, data.slug); err == nil {
+			if data.phase == api.PlanReview {
 				data.plan, err = b.Plan(ctx, data.slug)
 			} else {
-				var list []engine.RepoCode
+				var list []api.RepoCode
 				if list, err = b.Code(ctx, data.slug); err == nil {
 					data.code = newCode(list)
 				}
@@ -497,9 +520,9 @@ func (m *Model) loadLog() tea.Cmd {
 	if !ok || !m.log || m.screen() != screenProgress {
 		return nil
 	}
-	name := state.AgentLog
-	if it.State.Stage() == state.StageTests {
-		name = state.TestsLog
+	name := api.AgentLog
+	if it.State.Stage() == api.StageTests {
+		name = api.TestsLog
 	}
 	b, slug := m.b, m.open
 	return func() tea.Msg {
@@ -512,8 +535,7 @@ func (m *Model) loadLog() tea.Cmd {
 }
 
 func (m *Model) fail(name string, err error) {
-	var blocked *engine.BlockedError
-	if err == nil || errors.As(err, &blocked) || errors.Is(err, context.Canceled) {
+	if code := api.CodeOf(err); code == "" || code == api.CodeBlocked || code == api.CodeCanceled {
 		return
 	}
 	m.notice = clean(err.Error())
@@ -522,7 +544,7 @@ func (m *Model) fail(name string, err error) {
 	}
 }
 
-func (m *Model) start(it Item, action state.Action, text string) tea.Cmd {
+func (m *Model) start(it Item, action api.Action, text string) tea.Cmd {
 	slug := it.State.Slug
 	if !m.can(it, action) {
 		return nil
@@ -530,10 +552,18 @@ func (m *Model) start(it Item, action state.Action, text string) tea.Cmd {
 	ctx, cancel := context.WithCancel(m.ctx)
 	m.jobs[slug] = job{cancel: cancel, name: it.Name}
 	m.say("Starting", m.p.grey)
+	act := api.Act{Task: slug, Action: action, Text: text}
+	if m.data.loaded && m.data.slug == slug {
+		act.Plan = m.data.plan.Ref()
+		act.Notes = api.NoteRefs(m.data.notes)
+		if action == api.ActReplan {
+			act.Notes = api.DraftRefs(m.data.plan.View.Comments.Drafts)
+		}
+	}
 	b := m.b
 	return tea.Batch(m.background(func() tea.Msg {
 		defer cancel()
-		return workMsg{slug, it.Name, b.Act(ctx, slug, action, text)}
+		return workMsg{slug, it.Name, b.Act(ctx, act)}
 	}), m.spinner())
 }
 
@@ -604,11 +634,10 @@ func (m *Model) previewed(msg previewMsg) tea.Cmd {
 	if m.open != msg.slug || !ok || m.data.code == nil {
 		return nil
 	}
-	var refused *engine.UsageError
-	if errors.As(msg.err, &refused) && refused.Verify {
+	if api.CodeOf(msg.err) == api.CodeNeedsVerify {
 		m.ask = &question{text: "run tests and review again?", warnings: []string{"the code changed after the last check"}, yes: func() tea.Cmd {
 			it, _ := m.item(msg.slug)
-			return m.start(it, state.ActVerify, "")
+			return m.start(it, api.ActVerify, "")
 		}}
 		return nil
 	}
@@ -620,7 +649,7 @@ func (m *Model) previewed(msg previewMsg) tea.Cmd {
 	many := len(it.State.Repos) > 1
 	critical := 0
 	for _, r := range msg.info.Repos {
-		i := slices.IndexFunc(m.data.code.repos, func(c engine.RepoCode) bool { return c.Name == r.Name })
+		i := slices.IndexFunc(m.data.code.repos, func(c api.RepoCode) bool { return c.Name == r.Name })
 		if i < 0 || m.data.code.repos[i].Head != r.Commit {
 			m.notice = "The code changed since you opened it. Look at it again before you accept."
 			return m.load(true)
@@ -705,9 +734,9 @@ func plural(n int, word string) string {
 	return fmt.Sprintf("%d %ss", n, word)
 }
 
-func (m *Model) repos() []repos.Entry {
+func (m *Model) repos() []api.Entry {
 	want := strings.ToLower(m.filter)
-	var out []repos.Entry
+	var out []api.Entry
 	for _, r := range m.over.Repos {
 		if strings.Contains(strings.ToLower(r.Repository.FullName()), want) {
 			out = append(out, r)
@@ -716,10 +745,10 @@ func (m *Model) repos() []repos.Entry {
 	return out
 }
 
-func (m *Model) repo(id string) (repos.Entry, bool) {
-	i := slices.IndexFunc(m.over.Repos, func(r repos.Entry) bool { return r.ID == id && r.Refusal == "" })
+func (m *Model) repo(id string) (api.Entry, bool) {
+	i := slices.IndexFunc(m.over.Repos, func(r api.Entry) bool { return r.ID == id && r.Refusal == "" })
 	if i < 0 {
-		return repos.Entry{}, false
+		return api.Entry{}, false
 	}
 	return m.over.Repos[i], true
 }
@@ -731,12 +760,12 @@ func (m *Model) defaultRepos() {
 		}
 	}
 	for _, r := range m.over.Repos {
-		if len(m.picked) == 0 && r.Access == repos.Local && r.Refusal == "" {
+		if len(m.picked) == 0 && r.Access == api.Local && r.Refusal == "" {
 			m.picked = []string{r.ID}
 		}
 	}
 	if len(m.picked) > 0 {
-		m.pickAt = max(0, slices.IndexFunc(m.repos(), func(r repos.Entry) bool { return r.ID == m.picked[0] }))
+		m.pickAt = max(0, slices.IndexFunc(m.repos(), func(r api.Entry) bool { return r.ID == m.picked[0] }))
 	}
 }
 

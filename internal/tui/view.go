@@ -11,8 +11,7 @@ import (
 
 	"image/color"
 
-	"github.com/prajpold/flow/internal/repos"
-	"github.com/prajpold/flow/internal/state"
+	"github.com/prajpold/flow/internal/api"
 )
 
 const (
@@ -32,13 +31,13 @@ func (m *Model) status(it Item) (string, color.Color) {
 	switch {
 	case m.running(it) && st.Run.Queued:
 		return "queued", m.p.off
-	case st.Phase == state.Idle && !m.running(it):
+	case st.Phase == api.Idle && !m.running(it):
 		return "to clean", m.p.grey
 	case m.running(it):
 		return m.stage(st) + " " + minutes(m.now().Sub(since(st))), m.p.blue
-	case m.dead(it), st.Phase == state.Blocked:
+	case m.dead(it), st.Phase == api.Blocked:
 		return "stuck", m.p.red
-	case st.Phase == state.PlanReview:
+	case st.Phase == api.PlanReview:
 		text := "review plan"
 		if it.Drafts > 0 {
 			if m.w < 60 {
@@ -50,23 +49,23 @@ func (m *Model) status(it Item) (string, color.Color) {
 	case st.Merged():
 		return "in " + clean(st.Main().BaseBranch) + ", " + st.UpdatedAt.Local().Format("Jan 2"), m.p.grey
 	}
-	if st.Main().PushedCommit != "" && st.Phase == state.Done {
+	if st.Main().PushedCommit != "" && st.Phase == api.Done {
 		return "pushed", m.p.grey
 	}
 	return "review code", m.p.peach
 }
 
-func (m *Model) stage(st state.State) string {
-	if st.Phase == state.Idle {
+func (m *Model) stage(st api.State) string {
+	if st.Phase == api.Idle {
 		return "setup"
 	}
-	if st.Phase == state.AutoReview && st.Step == state.StepFix {
+	if st.Phase == api.AutoReview && st.Step == api.StepFix {
 		return "fixes"
 	}
 	return string(st.Stage())
 }
 
-func since(st state.State) time.Time {
+func since(st api.State) time.Time {
 	if st.StageSince.IsZero() {
 		return st.UpdatedAt
 	}
@@ -90,9 +89,9 @@ func (m *Model) mark(it Item) span {
 		return span{text: "○", fg: m.p.off}
 	case m.running(it):
 		return span{text: frames[m.spin%len(frames)], fg: m.p.blue}
-	case m.dead(it), it.State.Phase == state.Blocked:
+	case m.dead(it), it.State.Phase == api.Blocked:
 		return span{text: "✗", fg: m.p.red}
-	case it.State.Phase == state.Idle:
+	case it.State.Phase == api.Idle:
 		return span{text: "○", fg: m.p.off}
 	case it.State.Merged():
 		return span{text: "✓", fg: m.p.green}
@@ -101,17 +100,17 @@ func (m *Model) mark(it Item) span {
 }
 
 func (m *Model) bar(it Item) line {
-	at := slices.Index(state.Stages, it.State.Stage())
-	if it.State.Phase == state.Idle {
+	at := slices.Index(api.Stages, it.State.Stage())
+	if it.State.Phase == api.Idle {
 		at = -1
 	} else if at < 0 {
-		at = len(state.Stages)
+		at = len(api.Stages)
 	}
 	if m.running(it) && it.State.Run.Queued {
 		at--
 	}
 	var out line
-	for i := range state.Stages {
+	for i := range api.Stages {
 		if i > 0 {
 			out = append(out, span{text: " "})
 		}
@@ -242,13 +241,13 @@ func (m *Model) hints() []hint {
 		return []hint{{"L", "log"}, {"x", "interrupt"}, {"h", "back"}}
 	case screenStuck:
 		var out []hint
-		if m.can(it, state.ActResume) || m.can(it, state.ActResetLoops) {
+		if m.can(it, api.ActResume) || m.can(it, api.ActResetLoops) {
 			out = append(out, hint{"r", "retry"})
 		}
 		if m.canHint(it) {
 			out = append(out, hint{"i", "hint"})
 		}
-		if it.State.Phase != state.Idle {
+		if it.State.Phase != api.Idle {
 			out = append(out, hint{"l", "code"})
 		}
 		return append(out, hint{"h", "back"})
@@ -262,7 +261,7 @@ func (m *Model) hints() []hint {
 		if m.canAccept(it) {
 			out = append(out, hint{"a", "accept"})
 		}
-		if m.can(it, state.ActRework) {
+		if m.can(it, api.ActRework) {
 			out = append(out, send, hint{"i", "comment"})
 		}
 		return append(out, hint{"J K", "file"}, hint{"h", "back"})
@@ -296,6 +295,11 @@ func flow(parts []line, width int) []line {
 func (m *Model) block() (out []string, cursor *tea.Cursor) {
 	w := m.width()
 	add := func(l line) { out = append(out, l.render(w, nil)) }
+	if m.notice != "" && m.ask == nil {
+		for _, one := range wrap(line{{text: m.notice, fg: m.p.red}}, min(w, textWidth), 0) {
+			add(one)
+		}
+	}
 	switch {
 	case m.ask != nil:
 		parts := []line{{{text: m.ask.text, fg: m.p.text, bold: true}, {text: " y/n", fg: m.p.grey}}}
@@ -313,13 +317,9 @@ func (m *Model) block() (out []string, cursor *tea.Cursor) {
 		m.field.area.SetHeight(2)
 		cursor = m.field.area.Cursor()
 		if cursor != nil {
-			cursor.Y++
+			cursor.Y += len(out)
 		}
 		out = append(out, area(m.field.area.View(), w, 2, m.p.field)...)
-	case m.notice != "":
-		for _, one := range wrap(line{{text: m.notice, fg: m.p.red}}, min(w, textWidth), 0) {
-			add(one)
-		}
 	}
 	if len(out) > 0 {
 		out = append(out, "")
@@ -427,11 +427,11 @@ func (m *Model) header() []string {
 	return []string{title.render(w, nil), sub.render(w, nil), third.render(w, nil)}
 }
 
-func (m *Model) checks(st state.State) line {
+func (m *Model) checks(st api.State) line {
 	var out line
 	for _, c := range []struct {
 		name string
-		v    state.Verdict
+		v    api.Verdict
 	}{{"tests", st.LastTests}, {"review", st.LastReview}} {
 		if c.v == "" {
 			continue
@@ -439,7 +439,7 @@ func (m *Model) checks(st state.State) line {
 		if len(out) > 0 {
 			out = append(out, span{text: "  "})
 		}
-		if c.v == state.Pass {
+		if c.v == api.Pass {
 			out = append(out, span{text: "✓ " + c.name, fg: m.p.green})
 		} else {
 			out = append(out, span{text: "✗ " + c.name, fg: m.p.red})
@@ -552,11 +552,11 @@ func (m *Model) picks(width int) (out []line, at int) {
 		case picked > 0:
 			sign, c = "● ", m.p.turquoise
 		}
-		if r.Access != repos.Local && !m.onRepos && picked < 0 {
+		if r.Access != api.Local && !m.onRepos && picked < 0 {
 			hidden++
 			continue
 		}
-		if r.Access != repos.Local && !remote {
+		if r.Access != api.Local && !remote {
 			remote = true
 			finish()
 			out = append(out, line{{text: "Only on GitHub", fg: m.p.grey}})
@@ -579,9 +579,9 @@ func (m *Model) picks(width int) (out []line, at int) {
 
 func (m *Model) progress(it Item, height int) []line {
 	st := it.State
-	at := max(0, slices.Index(state.Stages, st.Stage()))
+	at := max(0, slices.Index(api.Stages, st.Stage()))
 	var out []line
-	for i, s := range state.Stages {
+	for i, s := range api.Stages {
 		mark, name, time, c := span{text: "○", fg: m.p.off}, string(s), "", m.p.off
 		if secs, ok := st.StageTimes[s]; ok && i < at {
 			time = minutes(secondsOf(secs))
@@ -594,7 +594,7 @@ func (m *Model) progress(it Item, height int) []line {
 		case i == at:
 			mark, name, c = m.mark(it), m.stage(st), m.p.text
 			time = minutes(m.now().Sub(since(st)))
-			if s == state.StageCode && it.All > 0 {
+			if s == api.StageCode && it.All > 0 {
 				time += fmt.Sprintf("  %d/%d", it.Done, it.All)
 			}
 		}
@@ -614,19 +614,19 @@ func (m *Model) progress(it Item, height int) []line {
 func secondsOf(n int) time.Duration { return time.Duration(n) * time.Second }
 
 func (m *Model) stuck(it Item) []line {
-	b := state.Block{Reason: state.Interrupted}
+	b := api.Block{Reason: api.Interrupted}
 	if it.State.Blocked != nil {
 		b = *it.State.Blocked
 	}
 	text, command := reason(b, it.State.MaxLoops, m.now())
-	if it.State.Phase == state.Idle {
+	if it.State.Phase == api.Idle {
 		text, command = "This task was reset or its setup was interrupted. Only its files in the sandbox are left.", "flow clean --task "+it.State.Slug
 	}
 	if m.dead(it) {
 		text = "The flow process that did this work was killed."
 	}
 	limit := 6
-	if b.Reason == state.AgentPaused {
+	if b.Reason == api.AgentPaused {
 		limit = max(limit, m.contentHeight()-2)
 	}
 	var lines []line
@@ -649,13 +649,13 @@ func (m *Model) stuck(it Item) []line {
 	return lines
 }
 
-func reason(b state.Block, loops int, now time.Time) (text, command string) {
+func reason(b api.Block, loops int, now time.Time) (text, command string) {
 	switch b.Reason {
-	case state.MaxLoops:
+	case api.MaxLoops:
 		return "Tests or review still fail after " + plural(loops, "round") + " of fixes.", ""
-	case state.Interrupted:
+	case api.Interrupted:
 		return "The work was interrupted.", ""
-	case state.UsageLimit:
+	case api.UsageLimit:
 		if b.RetryAfter.IsZero() {
 			return "The subscription limit is used up.", ""
 		}
@@ -665,15 +665,15 @@ func reason(b state.Block, loops int, now time.Time) (text, command string) {
 			layout = "Jan 2, 15:04"
 		}
 		return "The subscription limit is used up, it renews at " + at.Format(layout) + ".", ""
-	case state.AuthError:
+	case api.AuthError:
 		return "Claude did not accept the login.", "flow login"
-	case state.EnvError:
+	case api.EnvError:
 		command = "flow doctor"
-	case state.AgentPaused:
+	case api.AgentPaused:
 		return strings.TrimSpace(b.Message), ""
-	case state.PlanInvalid:
+	case api.PlanInvalid:
 		return "The plan does not pass the checks, also after a correction. " + sentence(clean(b.Message)), ""
-	case state.OpenSpecFailed:
+	case api.OpenSpecFailed:
 		return "The code is ready, but OpenSpec did not archive the change. " + sentence(clean(b.Message)), ""
 	}
 	text = clean(b.Message)
@@ -798,7 +798,7 @@ func (m *Model) barLeft() line {
 	default:
 		if it, ok := m.item(m.open); ok {
 			text = "flow shell --task " + it.State.Slug
-			if !it.State.Allows(state.ActShell) || m.running(it) {
+			if !it.State.Allows(api.ActShell) || m.running(it) {
 				text = it.State.Slug
 			}
 		}

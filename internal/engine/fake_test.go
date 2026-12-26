@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prajpold/flow/internal/api"
 	"github.com/prajpold/flow/internal/config"
 	"github.com/prajpold/flow/internal/openspec"
 	"github.com/prajpold/flow/internal/state"
@@ -629,7 +630,7 @@ func (w *world) planned(e *Engine) {
 func (w *world) reviewed(e *Engine) {
 	w.t.Helper()
 	w.planned(e)
-	must(w.t, e.Approve(w.t.Context()))
+	must(w.t, approve(w.t.Context(), e))
 	w.wantPhase(e, state.HumanReview)
 }
 
@@ -639,3 +640,28 @@ func hang(ctx context.Context) error {
 }
 
 var retryAt = time.Date(2027, 1, 1, 15, 0, 0, 0, time.UTC)
+
+func approve(ctx context.Context, e *Engine) error {
+	v, _, err := e.PlanView(ctx)
+	if err != nil {
+		return err
+	}
+	return e.Approve(ctx, api.PlanData{View: v}.Ref())
+}
+
+func accept(ctx context.Context, e *Engine, force bool) error {
+	st, _, err := e.Status(ctx)
+	if err != nil {
+		return err
+	}
+	return e.Done(ctx, force, st.Commits())
+}
+
+func saveNotes(t *testing.T, task state.Task, notes []state.Note) {
+	t.Helper()
+	for i, n := range notes {
+		n.ID = fmt.Sprint("n", i)
+		_, err := task.SaveNote(n)
+		must(t, err)
+	}
+}

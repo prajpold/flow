@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prajpold/flow/internal/api"
 	"github.com/prajpold/flow/internal/config"
 	"github.com/prajpold/flow/internal/sandbox"
 	"github.com/prajpold/flow/internal/state"
@@ -208,15 +209,7 @@ func (h Host) open() (out []state.State, err error) {
 	return out, err
 }
 
-type SandboxStatus struct {
-	Info    state.Sandbox
-	Found   bool
-	State   string
-	Changed bool
-	Free    uint64
-	Tasks   []state.State
-	Working []string
-}
+type SandboxStatus = api.SandboxStatus
 
 func (h Host) SandboxStatus(ctx context.Context) (s SandboxStatus, err error) {
 	user, err := h.Config()

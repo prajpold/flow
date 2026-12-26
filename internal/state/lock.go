@@ -21,6 +21,9 @@ const (
 type LockedError struct{ PID int }
 
 func (e *LockedError) Error() string {
+	if e.PID == os.Getpid() {
+		return "flow is already working on this task"
+	}
 	if e.PID == 0 {
 		return "another flow process is already working on this task"
 	}

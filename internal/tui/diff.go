@@ -10,8 +10,7 @@ import (
 	"github.com/alecthomas/chroma/v2"
 	"github.com/alecthomas/chroma/v2/lexers"
 
-	"github.com/prajpold/flow/internal/engine"
-	"github.com/prajpold/flow/internal/state"
+	"github.com/prajpold/flow/internal/api"
 )
 
 type diffLine struct {
@@ -36,7 +35,7 @@ type diffFile struct {
 }
 
 type codeView struct {
-	repos      []engine.RepoCode
+	repos      []api.RepoCode
 	files      []diffFile
 	added, cut int
 }
@@ -45,7 +44,7 @@ const maxHighlight = 4000
 
 var hunk = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
 
-func newCode(list []engine.RepoCode) *codeView {
+func newCode(list []api.RepoCode) *codeView {
 	c := &codeView{repos: list}
 	for i, r := range list {
 		files := parseDiff(r.Diff)
@@ -181,11 +180,11 @@ func (c *codeView) repo(f diffFile) string {
 	return c.repos[f.repo].Name
 }
 
-func (c *codeView) owns(i int, n state.Note) bool {
+func (c *codeView) owns(i int, n api.Note) bool {
 	return n.File == c.files[i].name && n.Repo == c.repo(c.files[i])
 }
 
-func (c *codeView) shows(i int, n state.Note) bool {
+func (c *codeView) shows(i int, n api.Note) bool {
 	if n.File == "" {
 		return false
 	}
@@ -200,12 +199,12 @@ func (c *codeView) shows(i int, n state.Note) bool {
 	return i == 0
 }
 
-func diffRows(c *codeView, at int, notes []state.Note, width int, p palette) []row {
+func diffRows(c *codeView, at int, notes []api.Note, width int, p palette) []row {
 	f := c.files[at]
-	same := func(l diffLine, n state.Note) bool {
+	same := func(l diffLine, n api.Note) bool {
 		return n.Old == (l.kind == '-') && n.Line == l.number() && clean(l.text) == n.Quote
 	}
-	marks := attach(notes, len(f.lines), func(n state.Note) (int, bool) {
+	marks := attach(notes, len(f.lines), func(n api.Note) (int, bool) {
 		if !c.owns(at, n) {
 			return 0, false
 		}
@@ -222,7 +221,7 @@ func diffRows(c *codeView, at int, notes []state.Note, width int, p palette) []r
 			}
 		}
 		return near, false
-	}, func(n state.Note) bool { return c.shows(at, n) })
+	}, func(n api.Note) bool { return c.shows(at, n) })
 	paint := highlight(f, p)
 	var out []row
 	for i, l := range f.lines {
@@ -243,7 +242,7 @@ func diffRows(c *codeView, at int, notes []state.Note, width int, p palette) []r
 			r.lines = wrap(append(line{sign}, paint[i]...), width, 2)
 		}
 		out = append(out, r)
-		out = append(out, noteRows(notes, marks[i], func(n state.Note) bool { return !c.owns(at, n) || !same(l, n) }, width, p)...)
+		out = append(out, noteRows(notes, marks[i], func(n api.Note) bool { return !c.owns(at, n) || !same(l, n) }, width, p)...)
 	}
 	return out
 }

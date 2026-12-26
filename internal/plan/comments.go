@@ -1,17 +1,41 @@
 package plan
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 )
 
 type Comment struct {
 	ID       string `json:"id"`
+	Version  string `json:"version,omitempty"`
 	Revision int    `json:"revision"`
 	Text     string `json:"text"`
 	Quote    string `json:"quote,omitempty"`
+}
+
+func (c Comment) hash() string { return Version(strconv.Itoa(c.Revision), c.Text, c.Quote) }
+
+func Version(parts ...string) string {
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+type Conflict struct {
+	Text    string
+	Version string
+	Gone    bool
+}
+
+func (e *Conflict) Error() string {
+	if e.Gone {
+		return "this comment was deleted in another window"
+	}
+	return "this comment was changed in another window"
 }
 
 type Round struct {
@@ -32,27 +56,41 @@ func ParseComments(text string) (Comments, error) {
 	if err := strict([]byte(text), &c); err != nil {
 		return c, fmt.Errorf("the saved comments are not readable: %w", err)
 	}
+	for i := range c.Drafts {
+		c.Drafts[i].Version = c.Drafts[i].hash()
+	}
 	return c, nil
 }
 
 func (c Comments) Marshal() ([]byte, error) {
+	c.Drafts = slices.Clone(c.Drafts)
+	for i := range c.Drafts {
+		c.Drafts[i].Version = ""
+	}
 	data, err := json.MarshalIndent(c, "", "  ")
 	return append(data, '\n'), err
 }
 
-func (c *Comments) Draft(p Plan, id, text string) {
-	text = strings.TrimSpace(text)
+func (c *Comments) Draft(p Plan, id, version, text string) error {
 	i := slices.IndexFunc(c.Drafts, func(d Comment) bool { return d.ID == id })
 	quote, known := p.Quote(id)
+	next := Comment{ID: id, Revision: p.Revision, Text: strings.TrimSpace(text), Quote: quote}
+	next.Version = next.hash()
 	switch {
-	case text == "" && i >= 0:
+	case i < 0 && next.Text == "" || i >= 0 && c.Drafts[i].Text == next.Text:
+	case i < 0 && version != "":
+		return &Conflict{Gone: true}
+	case i >= 0 && c.Drafts[i].Version != version:
+		return &Conflict{Text: c.Drafts[i].Text, Version: c.Drafts[i].Version}
+	case next.Text == "":
 		c.Drafts = slices.Delete(c.Drafts, i, i+1)
-	case text == "" || !known && id != General:
+	case !known && id != General:
 	case i >= 0:
-		c.Drafts[i] = Comment{ID: id, Revision: p.Revision, Text: text, Quote: quote}
+		c.Drafts[i] = next
 	default:
-		c.Drafts = append(c.Drafts, Comment{ID: id, Revision: p.Revision, Text: text, Quote: quote})
+		c.Drafts = append(c.Drafts, next)
 	}
+	return nil
 }
 
 func (c *Comments) Send(p Plan, extra string) {
@@ -62,9 +100,13 @@ func (c *Comments) Send(p Plan, extra string) {
 	if len(c.Drafts) == 0 {
 		return
 	}
+	drafts := slices.Clone(c.Drafts)
+	for i := range drafts {
+		drafts[i].Version = ""
+	}
 	round := c.SentFor(p.Revision)
 	c.Sent = slices.DeleteFunc(c.Sent, func(r Round) bool { return r.Revision == p.Revision })
-	c.Sent = append(c.Sent, Round{Revision: p.Revision, Comments: append(round, c.Drafts...)})
+	c.Sent = append(c.Sent, Round{Revision: p.Revision, Comments: append(round, drafts...)})
 	c.Drafts = nil
 }
 

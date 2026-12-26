@@ -12,11 +12,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/prajpold/flow/internal/engine"
-	"github.com/prajpold/flow/internal/github"
+	"github.com/prajpold/flow/internal/api"
 	"github.com/prajpold/flow/internal/plan"
-	"github.com/prajpold/flow/internal/repos"
-	"github.com/prajpold/flow/internal/state"
 )
 
 var clock = time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)
@@ -77,7 +74,7 @@ index 0..3
 +-- expires after an hour
 `
 
-func behaviorPlan() PlanData {
+func behaviorPlan() api.PlanData {
 	v := sampleView()
 	v.Comments = plan.Comments{}
 	v.Plan.Behavior = []plan.Requirement{
@@ -97,18 +94,19 @@ func behaviorPlan() PlanData {
 			Reason: "Users no longer call.", Migration: "The link on the login page.",
 			Before: []string{"The panel SHALL show the phone number.", "#### Scenario: Help", "- **WHEN** a user opens help", "- **THEN** the number is there"}},
 	}
-	return PlanData{View: v}
+	return api.PlanData{View: v}
 }
 
 type fakeBackend struct {
 	mu      sync.Mutex
 	over    Overview
-	notes   map[string][]state.Note
-	plans   map[string]PlanData
-	code    []engine.RepoCode
-	info    engine.MergeInfo
+	notes   map[string][]api.Note
+	plans   map[string]api.PlanData
+	code    []api.RepoCode
+	info    api.MergeInfo
 	err     error
 	log     string
+	act     api.Act
 	last    []string
 	calls   []string
 	started chan string
@@ -154,12 +152,12 @@ func (f *fakeBackend) work(ctx context.Context, slug string) error {
 	if !f.block {
 		return f.failAct
 	}
-	f.change(slug, func(it *Item) { it.State.Phase, it.State.Blocked, it.Running = state.Implement, nil, true })
+	f.change(slug, func(it *Item) { it.State.Phase, it.State.Blocked, it.Running = api.Implement, nil, true })
 	f.started <- slug
 	<-ctx.Done()
 	f.change(slug, func(it *Item) {
-		it.Running, it.State.Phase = false, state.Blocked
-		it.State.Blocked = &state.Block{Reason: state.Interrupted, ResumePhase: state.Implement}
+		it.Running, it.State.Phase = false, api.Blocked
+		it.State.Blocked = &api.Block{Reason: api.Interrupted, ResumePhase: api.Implement}
 	})
 	f.mu.Lock()
 	f.stopped = append(f.stopped, slug)
@@ -176,50 +174,77 @@ func (f *fakeBackend) Create(ctx context.Context, names []string, text string, p
 	return "new", nil, func() error { f.call("plan"); return f.work(ctx, "new") }, nil
 }
 
-func (f *fakeBackend) Act(ctx context.Context, slug string, a state.Action, text string) error {
-	f.call("act", slug, string(a), text)
-	return f.work(ctx, slug)
+func (f *fakeBackend) Act(ctx context.Context, a api.Act) error {
+	f.act = a
+	f.call("act", a.Task, string(a.Action), a.Text)
+	return f.work(ctx, a.Task)
 }
 
 func (f *fakeBackend) Cancel(slug string) error { f.call("cancel", slug); return nil }
 
-func (f *fakeBackend) Plan(_ context.Context, slug string) (PlanData, error) {
+func (f *fakeBackend) Plan(_ context.Context, slug string) (api.PlanData, error) {
 	return f.plans[slug], nil
 }
 
-func (f *fakeBackend) Draft(slug, id, text string) (plan.Comments, error) {
+func (f *fakeBackend) Draft(_ context.Context, slug string, c plan.Comment) (plan.Comments, error) {
 	if f.err != nil {
 		return plan.Comments{}, f.err
 	}
 	d := f.plans[slug]
 	d.View.Comments.Drafts = slices.Clone(d.View.Comments.Drafts)
-	d.View.Comments.Draft(d.View.Plan, id, text)
+	if err := d.View.Comments.Draft(d.View.Plan, c.ID, c.Version, c.Text); err != nil {
+		return plan.Comments{}, conflict(err)
+	}
 	f.plans[slug] = d
 	return d.View.Comments, nil
 }
 
-func (f *fakeBackend) Notes(slug string) ([]state.Note, error) { return f.notes[slug], nil }
-
-func (f *fakeBackend) SaveNotes(slug string, notes []state.Note) error {
-	f.notes[slug] = notes
-	return nil
+func conflict(err error) error {
+	var c *plan.Conflict
+	errors.As(err, &c)
+	return &api.Error{Code: api.CodeNoteConflict, Message: err.Error(), Current: &api.Current{Text: c.Text, Version: c.Version, Gone: c.Gone}}
 }
 
-func (f *fakeBackend) Code(context.Context, string) ([]engine.RepoCode, error) { return f.code, nil }
+func (f *fakeBackend) Notes(_ context.Context, slug string) ([]api.Note, error) {
+	return slices.Clone(f.notes[slug]), nil
+}
 
-func (f *fakeBackend) Preview(_ context.Context, slug string) (engine.MergeInfo, error) {
+func (f *fakeBackend) SaveNote(_ context.Context, slug string, n api.Note) ([]api.Note, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	list, seen := slices.Clone(f.notes[slug]), n.Version
+	n.Version = n.Hash()
+	i := slices.IndexFunc(list, func(o api.Note) bool { return o.ID == n.ID })
+	switch {
+	case i < 0:
+		list = append(list, n)
+	case list[i].Version != seen:
+		return nil, conflict(&plan.Conflict{Text: list[i].Text, Version: list[i].Version})
+	case n.Text == "":
+		list = slices.Delete(list, i, i+1)
+	default:
+		list[i] = n
+	}
+	f.notes[slug] = list
+	return slices.Clone(list), nil
+}
+
+func (f *fakeBackend) Code(context.Context, string) ([]api.RepoCode, error) { return f.code, nil }
+
+func (f *fakeBackend) Preview(_ context.Context, slug string) (api.MergeInfo, error) {
 	f.call("preview", slug)
 	return f.info, f.err
 }
 
-func (f *fakeBackend) Merge(_ context.Context, slug string, info engine.MergeInfo) ([]engine.Merged, error) {
+func (f *fakeBackend) Merge(_ context.Context, slug string, info api.MergeInfo) ([]api.Merged, error) {
 	f.call("merge", slug)
 	if f.err != nil {
 		return nil, f.err
 	}
-	var out []engine.Merged
+	var out []api.Merged
 	for _, r := range info.Repos {
-		out = append(out, engine.Merged{Name: r.Name, Base: r.Base})
+		out = append(out, api.Merged{Name: r.Name, Base: r.Base})
 	}
 	return out, nil
 }
@@ -230,10 +255,10 @@ func (f *fakeBackend) LastRepos() []string { return f.last }
 
 func (f *fakeBackend) SaveLastRepos(ids []string) error { f.last = ids; return nil }
 
-func task(slug, name string, phase state.Phase, change func(*Item)) Item {
-	it := Item{Name: name, Label: "aml-service", State: state.State{
+func task(slug, name string, phase api.Phase, change func(*Item)) Item {
+	it := Item{Name: name, Label: "aml-service", State: api.State{
 		Slug: slug, Branch: "feat/" + slug, Phase: phase, MaxLoops: 3, UpdatedAt: clock.Add(-3 * time.Minute),
-		Repos: []state.Repo{{ID: "service", Name: "aml-service", Main: true, BaseBranch: "master",
+		Repos: []api.Repo{{ID: "service", Name: "aml-service", Main: true, BaseBranch: "master",
 			BaseCommit: "base", Dir: "aml-service"}},
 		PortBase: 20000,
 	}}
@@ -245,29 +270,29 @@ func task(slug, name string, phase state.Phase, change func(*Item)) Item {
 
 func samples() []Item {
 	return []Item{
-		task("reset", "Reset a forgotten password by email", state.PlanReview, nil),
-		task("mail", "Déjà vu crème brûlée 日本語 in message titles", state.HumanReview, func(it *Item) {
-			it.State.LastTests, it.State.LastReview = state.Pass, state.Fail
-			it.State.Repos = append(it.State.Repos, state.Repo{ID: "panel", Name: "aml-panel", BaseBranch: "main"})
+		task("reset", "Reset a forgotten password by email", api.PlanReview, nil),
+		task("mail", "Déjà vu crème brûlée 日本語 in message titles", api.HumanReview, func(it *Item) {
+			it.State.LastTests, it.State.LastReview = api.Pass, api.Fail
+			it.State.Repos = append(it.State.Repos, api.Repo{ID: "panel", Name: "aml-panel", BaseBranch: "main"})
 			it.State.UpdatedAt = clock.Add(-time.Hour)
 		}),
-		task("export", "Export the report to CSV", state.Blocked, func(it *Item) {
-			it.State.Blocked = &state.Block{Reason: state.UsageLimit, ResumePhase: state.Implement, RetryAfter: clock.Add(2 * time.Hour)}
+		task("export", "Export the report to CSV", api.Blocked, func(it *Item) {
+			it.State.Blocked = &api.Block{Reason: api.UsageLimit, ResumePhase: api.Implement, RetryAfter: clock.Add(2 * time.Hour)}
 			it.State.UpdatedAt = clock.Add(-2 * time.Hour)
 		}),
-		task("audit", "Audit log for logins", state.AutoReview, func(it *Item) {
+		task("audit", "Audit log for logins", api.AutoReview, func(it *Item) {
 			it.Running = true
-			it.State.Step, it.State.Run.Active = state.StepTests, true
+			it.State.Step, it.State.Run.Active = api.StepTests, true
 			it.State.StageSince = clock.Add(-3 * time.Minute)
 			it.Done, it.All = 3, 7
-			it.State.StageTimes = map[state.Stage]int{state.StagePlan: 130, state.StageCode: 720}
+			it.State.StageTimes = map[api.Stage]int{api.StagePlan: 130, api.StageCode: 720}
 		}),
-		task("limits", "Rate limits", state.Implement, func(it *Item) {
+		task("limits", "Rate limits", api.Implement, func(it *Item) {
 			it.Running = true
 			it.State.Run.Active, it.State.Run.Queued = true, true
 			it.State.UpdatedAt = clock.Add(-4 * time.Minute)
 		}),
-		task("old", "Upgrade the linter", state.Done, func(it *Item) {
+		task("old", "Upgrade the linter", api.Done, func(it *Item) {
 			it.State.Repos[0].ApprovedCommit, it.State.Repos[0].MergeCommit = "c", "m"
 			it.State.UpdatedAt = clock.Add(-48 * time.Hour)
 		}),
@@ -289,21 +314,21 @@ func newUI(t *testing.T, w, h int, items ...Item) *ui {
 		items = samples()
 	}
 	b := &fakeBackend{
-		notes: map[string][]state.Note{}, plans: map[string]PlanData{"reset": {View: sampleView()}}, started: make(chan string, 9),
-		code: []engine.RepoCode{
+		notes: map[string][]api.Note{}, plans: map[string]api.PlanData{"reset": {View: sampleView()}}, started: make(chan string, 9),
+		code: []api.RepoCode{
 			{Name: "aml-service", Head: "s1", Diff: diffText, Critical: []string{"migrations/002.sql"}},
 			{Name: "aml-panel", Head: "p1", Diff: strings.ReplaceAll(diffText[:strings.Index(diffText, "diff --git a/migr")], "send", "form")},
 		},
-		info: engine.MergeInfo{Branch: "feat/mail", Repos: []engine.RepoMerge{
+		info: api.MergeInfo{Branch: "feat/mail", Repos: []api.RepoMerge{
 			{Name: "aml-service", Base: "master", Commit: "s1", CriticalFiles: []string{"x"}, BaseMoved: true},
 			{Name: "aml-panel", Base: "main", Commit: "p1"},
 		}},
 	}
 	b.over.Items = items
 	for _, n := range []string{"service", "panel", "docs", "reports", "archive"} {
-		e := repos.Entry{ID: n, Repository: github.Repository{Owner: "me", Name: "aml-" + n}, Label: "aml-" + n, Access: repos.Local}
+		e := api.Entry{ID: n, Repository: api.Repository{Owner: "me", Name: "aml-" + n}, Label: "aml-" + n, Access: api.Local}
 		if n == "reports" || n == "archive" {
-			e.Access = repos.GitHubOnly
+			e.Access = api.GitHubOnly
 		}
 		if n == "archive" {
 			e.Refusal = "the repository is archived"
@@ -455,4 +480,7 @@ func (u *ui) hides(bad ...string) {
 	}
 }
 
-var errBusy = errors.New("busy")
+var (
+	errBusy     = errors.New("busy")
+	errConflict = errors.New("merge conflict")
+)

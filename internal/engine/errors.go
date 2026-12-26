@@ -7,22 +7,28 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prajpold/flow/internal/api"
+	"github.com/prajpold/flow/internal/plan"
 	"github.com/prajpold/flow/internal/state"
 )
 
 type UsageError struct {
 	Message string
-	Verify  bool
+	Code    api.Code
 }
 
 func (e *UsageError) Error() string { return e.Message }
 
 func usage(format string, args ...any) error {
-	return &UsageError{Message: fmt.Sprintf(format, args...)}
+	return coded(api.CodeUsage, format, args...)
 }
 
 func needsVerify(format string, args ...any) error {
-	return &UsageError{Message: fmt.Sprintf(format, args...), Verify: true}
+	return coded(api.CodeNeedsVerify, format, args...)
+}
+
+func coded(code api.Code, format string, args ...any) error {
+	return &UsageError{Message: fmt.Sprintf(format, args...), Code: code}
 }
 
 func notAllowed(st state.State, a state.Action) error {
@@ -42,28 +48,51 @@ func (e *BlockedError) Error() string {
 	return fmt.Sprintf("work stopped (%s): %s", e.Reason, e.Message)
 }
 
-func ExitCode(err error) int {
+func Wire(err error) *api.Error {
 	var (
+		w *api.Error
 		u *UsageError
+		c *plan.Conflict
 		l *state.LockedError
 		b *BlockedError
 	)
 	switch {
 	case err == nil:
-		return 0
+		return nil
+	case errors.As(err, &w):
+		return w
 	case errors.As(err, &u):
-		return 2
-	case errors.As(err, &l):
-		return 3
-	case errors.As(err, &b):
-		if b.Reason == state.Interrupted {
-			return 130
+		code := u.Code
+		if code == "" {
+			code = api.CodeUsage
 		}
-		return 1
+		return &api.Error{Code: code, Message: err.Error()}
+	case errors.As(err, &c):
+		return &api.Error{Code: api.CodeNoteConflict, Message: err.Error(), Current: &api.Current{Text: c.Text, Version: c.Version, Gone: c.Gone}}
+	case errors.As(err, &l):
+		return &api.Error{Code: api.CodeLocked, Message: err.Error()}
+	case errors.As(err, &b):
+		return &api.Error{Code: api.CodeBlocked, Message: b.Error(), Block: &b.Block}
 	case errors.Is(err, context.Canceled):
-		return 130
+		return &api.Error{Code: api.CodeCanceled, Message: "interrupted"}
 	}
-	return 1
+	code := api.CodeInternal
+	switch {
+	case errors.Is(err, ErrMergeConflict):
+		code = api.CodeMergeConflict
+	case errors.Is(err, ErrProtected):
+		code = api.CodeProtected
+	case errors.Is(err, ErrSandbox):
+		code = api.CodeSandbox
+	}
+	return &api.Error{Code: code, Message: err.Error()}
+}
+
+func ExitCode(err error) int {
+	if err == nil {
+		return 0
+	}
+	return Wire(err).Exit()
 }
 
 type halt struct {

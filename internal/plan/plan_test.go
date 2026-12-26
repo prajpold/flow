@@ -2,6 +2,7 @@ package plan
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -168,26 +169,48 @@ func TestEvidence(t *testing.T) {
 func TestComments(t *testing.T) {
 	p := build(t, valid, nil)
 	var c Comments
-	c.Draft(p, "step-1", " first ")
-	c.Draft(p, "step-1", "second")
-	c.Draft(p, "step-77", "nobody")
-	c.Draft(p, General, "all of it")
+	draft := func(id, version, text string) {
+		t.Helper()
+		if err := c.Draft(p, id, version, text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	draft("step-1", "", " first ")
+	old := c.Drafts[0].Version
+	draft("step-1", old, "second")
+	draft("step-1", old, "second")
+	draft("step-77", "", "nobody")
+	draft(General, "", "all of it")
 	if len(c.Drafts) != 2 || c.Drafts[0].Text != "second" || c.Drafts[0].Quote != "Show a message." {
 		t.Fatalf("%+v", c.Drafts)
 	}
+	for _, version := range []string{old, ""} {
+		var taken *Conflict
+		if err := c.Draft(p, "step-1", version, "third"); !errors.As(err, &taken) || taken.Text != "second" || taken.Version != c.Drafts[0].Version {
+			t.Fatal(err)
+		}
+	}
 	data, _ := c.Marshal()
+	if strings.Contains(string(data), "version") || c.Drafts[0].Version == "" {
+		t.Fatalf("%s", data)
+	}
 	c, err := ParseComments(string(data))
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Draft(p, General, "")
+	version := c.Drafts[1].Version
+	draft(General, version, "")
+	var gone *Conflict
+	if err := c.Draft(p, General, version, "again"); !errors.As(err, &gone) || !gone.Gone {
+		t.Fatal(err)
+	}
 	c.Send(p, "extra")
 	c.Send(p, "")
 	if len(c.Drafts) != 0 || len(c.SentFor(1)) != 2 || Text(c.SentFor(1)) != "step-1:\n> Show a message.\n\nsecond\n\ngeneral\n\nextra" {
 		t.Errorf("%+v %q", c, Text(c.SentFor(1)))
 	}
 	p.Behavior = nil
-	c.Draft(p, NoBehavior, "It does change.")
+	draft(NoBehavior, "", "It does change.")
 	if len(c.Drafts) != 1 || c.Drafts[0].Quote != NoBehaviorText || p.Label(NoBehavior) != "Behavior" {
 		t.Errorf("%+v", c.Drafts)
 	}

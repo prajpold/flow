@@ -1,6 +1,9 @@
 package tui
 
 import (
+	"context"
+	"crypto/rand"
+	"errors"
 	"slices"
 	"strings"
 
@@ -9,7 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
-	"github.com/prajpold/flow/internal/state"
+	"github.com/prajpold/flow/internal/api"
 )
 
 func (m *Model) newArea() textarea.Model {
@@ -39,7 +42,16 @@ func (m *Model) style(a *textarea.Model) {
 }
 
 func (m *Model) edit(label, text string, send func(string) tea.Cmd) tea.Cmd {
-	m.field = &field{label: label, area: m.newArea(), send: send}
+	return m.openField(&field{label: label, send: send}, text)
+}
+
+func (m *Model) comment(version, text string, save saver) tea.Cmd {
+	return m.openField(&field{label: "Comment", version: version, save: save}, text)
+}
+
+func (m *Model) openField(f *field, text string) tea.Cmd {
+	f.area = m.newArea()
+	m.field = f
 	m.field.area.SetWidth(m.width())
 	m.field.area.SetHeight(2)
 	m.field.area.SetValue(text)
@@ -113,8 +125,15 @@ func (m *Model) fieldKey(k string, msg tea.KeyPressMsg) tea.Cmd {
 		m.field = nil
 	case "enter":
 		f := m.field
+		if f.saving {
+			return nil
+		}
+		text := strings.TrimSpace(f.area.Value())
+		if f.save != nil {
+			return m.save(f, text)
+		}
 		m.field = nil
-		return f.send(strings.TrimSpace(f.area.Value()))
+		return f.send(text)
 	default:
 		return m.typed(msg)
 	}
@@ -275,22 +294,22 @@ func (m *Model) taskKey(k, double string) tea.Cmd {
 	case screenStuck:
 		switch k {
 		case "r":
-			return m.start(it, state.ActResume, "")
+			return m.start(it, api.ActResume, "")
 		case "i":
 			if m.canHint(it) {
 				label := "Hint"
-				if b := it.State.Blocked; b != nil && b.Reason == state.AgentPaused {
+				if b := it.State.Blocked; b != nil && b.Reason == api.AgentPaused {
 					label = "Answer"
 				}
 				return m.edit(label, "", func(text string) tea.Cmd {
 					if text == "" {
 						return nil
 					}
-					return m.start(it, state.ActResume, text)
+					return m.start(it, api.ActResume, text)
 				})
 			}
 		case "l", "enter", "right":
-			if it.State.Phase == state.Idle {
+			if it.State.Phase == api.Idle {
 				return nil
 			}
 			m.peek = true
@@ -314,7 +333,7 @@ func (m *Model) taskKey(k, double string) tea.Cmd {
 }
 
 func (m *Model) canHint(it Item) bool {
-	return m.can(it, state.ActResume) || m.can(it, state.ActResetLoops) || m.can(it, state.ActRework)
+	return m.can(it, api.ActResume) || m.can(it, api.ActResetLoops) || m.can(it, api.ActRework)
 }
 
 func (m *Model) interrupt(it Item) tea.Cmd {
@@ -331,13 +350,13 @@ func (m *Model) interrupt(it Item) tea.Cmd {
 
 func (m *Model) canAccept(it Item) bool {
 	if m.screen() == screenPlan {
-		return m.can(it, state.ActApprove)
+		return m.can(it, api.ActApprove)
 	}
-	return m.can(it, state.ActDone) || m.can(it, state.ActMerge)
+	return m.can(it, api.ActDone) || m.can(it, api.ActMerge)
 }
 
 func (m *Model) reviewKey(it Item, k, double string) tea.Cmd {
-	const back = state.ActRework
+	const back = api.ActRework
 	switch k {
 	case "J", "K":
 		if m.data.code != nil {
@@ -377,7 +396,8 @@ func (m *Model) reviewKey(it Item, k, double string) tea.Cmd {
 	case "d":
 		if r := m.body.current(); double == "dd" && r != nil && len(r.notes) > 0 && m.can(it, back) {
 			m.prev = ""
-			m.saveNotes(slices.Delete(slices.Clone(m.data.notes), r.notes[0], r.notes[0]+1))
+			note := m.data.notes[r.notes[0]]
+			return m.save(&field{version: note.Version, save: m.noteSaver(note)}, "")
 		}
 	}
 	return nil
@@ -394,39 +414,80 @@ func (m *Model) editNote() tea.Cmd {
 		return nil
 	}
 	target := *r
-	note, at := state.Note{}, -1
+	note := api.Note{ID: rand.Text()}
 	if len(target.notes) > 0 {
-		at = target.notes[0]
-		note = m.data.notes[at]
+		note = m.data.notes[target.notes[0]]
 	}
 	if target.line > 0 {
 		note.Line, note.Quote, note.Old = target.line, target.quote, target.old
 		f := m.data.code.files[m.file]
 		note.Repo, note.File = m.data.code.repo(f), f.name
 	}
-	return m.edit("Comment", note.Text, func(text string) tea.Cmd {
-		notes := slices.Clone(m.data.notes)
-		note.Text = text
-		switch {
-		case text == "" && at >= 0:
-			notes = slices.Delete(notes, at, at+1)
-		case text == "":
-		case at >= 0:
-			notes[at] = note
-		default:
-			notes = append(notes, note)
-		}
-		m.saveNotes(notes)
+	return m.comment(note.Version, note.Text, m.noteSaver(note))
+}
+
+func (m *Model) noteSaver(note api.Note) saver {
+	b, slug := m.b, m.data.slug
+	return func(ctx context.Context, version, text string) (saved, error) {
+		note.Version, note.Text = version, text
+		notes, err := b.SaveNote(ctx, slug, note)
+		return saved{slug: slug, notes: &notes}, err
+	}
+}
+
+func (m *Model) save(f *field, text string) tea.Cmd {
+	if text == "" && f.version == "" {
+		m.field = nil
 		return nil
+	}
+	f.saving, m.notice = true, ""
+	version, ctx := f.version, m.ctx
+	return m.background(func() tea.Msg {
+		ctx, cancel := context.WithTimeout(ctx, saveWithin)
+		defer cancel()
+		result, err := f.save(ctx, version, text)
+		return savedMsg{field: f, saved: result, err: err}
 	})
 }
 
-func (m *Model) saveNotes(notes []state.Note) {
-	if err := m.b.SaveNotes(m.data.slug, notes); err != nil {
-		m.notice = clean(err.Error())
-		return
+func (m *Model) saved(msg savedMsg) tea.Cmd {
+	f, open := msg.field, m.field == msg.field
+	f.saving = false
+	if msg.err == nil {
+		if open {
+			m.field = nil
+		}
+		if msg.saved.slug != m.data.slug {
+			return nil
+		}
+		if msg.saved.notes != nil {
+			m.data.notes = *msg.saved.notes
+		}
+		if msg.saved.comments != nil {
+			m.data.plan.View.Comments = *msg.saved.comments
+			m.onDrafts = m.onDrafts && m.draftCount() > 0
+		}
+		m.noteRev++
+		m.dataSeq++
+		return nil
 	}
-	m.data.notes = notes
-	m.noteRev++
-	m.dataSeq++
+	var refused *api.Error
+	switch {
+	case !errors.As(msg.err, &refused) || refused.Current == nil:
+		f.unsaved = true
+		m.notice = "The comment is not saved: " + clean(msg.err.Error())
+		if open {
+			m.notice += ". Press enter to try again."
+		}
+	case refused.Current.Gone:
+		f.version = ""
+		m.notice = "This comment was deleted in another window. Enter saves yours again, esc drops it."
+	default:
+		f.version = refused.Current.Version
+		m.notice = "This comment was changed in another window to: " + clean(strings.Join(strings.Fields(refused.Current.Text), " "))
+		if open {
+			m.notice += ". Enter saves yours instead, esc keeps the other one."
+		}
+	}
+	return m.load(true)
 }

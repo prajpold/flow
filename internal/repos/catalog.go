@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prajpold/flow/internal/api"
 	"github.com/prajpold/flow/internal/github"
 	"github.com/prajpold/flow/internal/gitx"
 	"github.com/prajpold/flow/internal/state"
@@ -25,12 +26,12 @@ const (
 	refreshAfter   = 10 * time.Minute
 )
 
-type Access string
+type Access = api.Access
 
 const (
-	Local      Access = "local"
-	GitHubOnly Access = "GitHub only"
-	NoAccess   Access = "no access"
+	Local      = api.Local
+	GitHubOnly = api.GitHubOnly
+	NoAccess   = api.NoAccess
 )
 
 type GitHub interface {
@@ -62,13 +63,7 @@ type catalogFile struct {
 	Known
 }
 
-type Entry struct {
-	ID         string            `json:"repo_id"`
-	Repository github.Repository `json:"repository"`
-	Label      string            `json:"label"`
-	Access     Access            `json:"access"`
-	Refusal    string            `json:"refusal,omitempty"`
-}
+type Entry = api.Entry
 
 type AmbiguousError struct {
 	Name    string

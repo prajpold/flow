@@ -29,7 +29,7 @@ func TestPlanTravelsThroughTheRepository(t *testing.T) {
 	if w.guided != 1 || w.plans[0].Guides[0].Guides[0].Instruction != "Write "+w.state(e).Change {
 		t.Fatalf("the plan did not get the OpenSpec instructions: %+v", w.plans[0].Guides)
 	}
-	st := w.wantBlocked(e, e.Approve(t.Context()), state.AgentPaused)
+	st := w.wantBlocked(e, approve(t.Context(), e), state.AgentPaused)
 	if !strings.Contains(st.Blocked.Message, "Which port should it use?") || st.LoopCount != 0 || st.Blocked.ResumePhase != state.Implement {
 		t.Fatalf("%+v", st.Blocked)
 	}
@@ -54,7 +54,7 @@ func TestPlanTravelsThroughTheRepository(t *testing.T) {
 	w.wantCalls("plan", "implement", "implement", "tests", "review")
 
 	w.calls = nil
-	must(t, e.Rework(t.Context(), "rename it"))
+	must(t, e.Rework(t.Context(), "rename it", nil))
 	w.wantCalls("fix", "tests", "review")
 	if !w.fixes[0].Plan.Archived || !w.reviews[1].Plan.Archived || !strings.Contains(w.fixes[0].Plan.Files, "archive/") {
 		t.Fatalf("%+v", w.fixes[0].Plan)
@@ -62,7 +62,7 @@ func TestPlanTravelsThroughTheRepository(t *testing.T) {
 	if st = w.wantPhase(e, state.HumanReview); st.Main().VerifiedTree != "fix-1" {
 		t.Fatal(st.Main().VerifiedTree)
 	}
-	must(t, e.Done(t.Context(), false))
+	must(t, accept(t.Context(), e, false))
 }
 
 func TestPlanIsCorrectedOnce(t *testing.T) {
@@ -127,7 +127,7 @@ func TestApprovedPlanIsProtected(t *testing.T) {
 		}
 		return Review{Verdict: state.Pass}, nil
 	}
-	must(t, e.Approve(t.Context()))
+	must(t, approve(t.Context(), e))
 
 	w, e = newWorld(t)
 	w.planned(e)
@@ -138,12 +138,12 @@ func TestApprovedPlanIsProtected(t *testing.T) {
 		})
 		return nil
 	}
-	w.wantBlocked(e, e.Approve(t.Context()), state.MaxLoops)
+	w.wantBlocked(e, approve(t.Context(), e), state.MaxLoops)
 	if got := w.read(e, state.ReviewFile); !strings.Contains(got, "not marked as done: 1.1") || !strings.HasSuffix(got, "VERDICT: FAIL\n") {
 		t.Fatal(got)
 	}
 	must(t, os.WriteFile(e.Store.Task(slug).Path(state.PlanFile), []byte(`{}`), 0o600))
-	if err := e.Rework(t.Context(), "x"); ExitCode(err) != 1 {
+	if err := e.Rework(t.Context(), "x", nil); ExitCode(err) != 1 {
 		t.Fatal("a changed plan was accepted:", err)
 	}
 }
@@ -152,7 +152,7 @@ func TestArchivingFails(t *testing.T) {
 	w, e := newWorld(t)
 	w.refused = "the requirement is gone"
 	w.planned(e)
-	st := w.wantBlocked(e, e.Approve(t.Context()), state.OpenSpecFailed)
+	st := w.wantBlocked(e, approve(t.Context(), e), state.OpenSpecFailed)
 	if !strings.Contains(st.Blocked.Message, "the requirement is gone") || st.LoopCount != 1 {
 		t.Fatalf("%+v", st)
 	}
@@ -165,7 +165,7 @@ func TestArchivingFails(t *testing.T) {
 		w, e := newWorld(t)
 		w.skewed = name
 		w.planned(e)
-		w.wantBlocked(e, e.Approve(t.Context()), state.OpenSpecFailed)
+		w.wantBlocked(e, approve(t.Context(), e), state.OpenSpecFailed)
 	}
 }
 
@@ -205,7 +205,7 @@ func TestProgressDuringWork(t *testing.T) {
 		}
 		return nil
 	}
-	w.wantBlocked(e, e.Approve(t.Context()), state.AgentPaused)
+	w.wantBlocked(e, approve(t.Context(), e), state.AgentPaused)
 }
 
 func TestTaskOfAnOlderFlow(t *testing.T) {
@@ -226,9 +226,9 @@ func TestTaskOfAnOlderFlow(t *testing.T) {
 		}
 		must(t, os.WriteFile(file, data, 0o600))
 		for name, run := range map[string]func() error{
-			"approve": func() error { return e.Approve(t.Context()) }, "replan": func() error { return e.Replan(t.Context(), "x") },
-			"resume": func() error { return e.Resume(t.Context(), "x") }, "rework": func() error { return e.Rework(t.Context(), "x") },
-			"verify": func() error { return e.Verify(t.Context()) }, "done": func() error { return e.Done(t.Context(), true) },
+			"approve": func() error { return approve(t.Context(), e) }, "replan": func() error { return e.Replan(t.Context(), "x", nil) },
+			"resume": func() error { return e.Resume(t.Context(), "x") }, "rework": func() error { return e.Rework(t.Context(), "x", nil) },
+			"verify": func() error { return e.Verify(t.Context()) }, "done": func() error { return accept(t.Context(), e, true) },
 		} {
 			err := run()
 			if after, _ := os.ReadFile(file); ExitCode(err) != 2 || !strings.Contains(err.Error(), "older flow") || string(after) != string(data) {

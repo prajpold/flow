@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/prajpold/flow/internal/api"
 	"github.com/prajpold/flow/internal/plan"
 	"github.com/prajpold/flow/internal/state"
 )
@@ -14,7 +15,7 @@ func (e *Engine) PlanView(ctx context.Context) (v plan.View, found bool, err err
 		return v, false, err
 	}
 	task := e.Store.Task(e.Slug)
-	if v.Plan, _, found, err = task.Plan(); err != nil || !found {
+	if v.Plan, v.SHA, found, err = task.Plan(); err != nil || !found {
 		return v, false, err
 	}
 	if v.Comments, err = task.Comments(); err != nil {
@@ -56,28 +57,48 @@ func moved(ctx context.Context, git Repo, r state.Repo, v plan.View) error {
 	return err
 }
 
-func (e *Engine) Draft(id, text string) (plan.Comments, error) {
-	lock, err := e.Store.Lock(e.Slug)
+func (e *Engine) noting(ctx context.Context, a state.Action, fn func(task state.Task) error) error {
+	lock, err := e.Store.LockNotes(ctx, e.Slug)
 	if err != nil {
-		return plan.Comments{}, err
+		return err
 	}
 	defer lock.Release()
 	st, err := e.current()
 	if err != nil {
-		return plan.Comments{}, err
+		return err
 	}
-	if !st.Allows(state.ActReplan) {
-		return plan.Comments{}, notAllowed(st, state.ActReplan)
+	if !st.Allows(a) {
+		return notAllowed(st, a)
 	}
-	task := e.Store.Task(e.Slug)
-	p, _, _, err := task.Plan()
-	if err != nil {
-		return plan.Comments{}, err
-	}
-	comments, err := task.Comments()
-	if err != nil {
-		return comments, err
-	}
-	comments.Draft(p, id, text)
-	return comments, task.SaveComments(comments)
+	return fn(e.Store.Task(e.Slug))
+}
+
+func (e *Engine) Draft(ctx context.Context, c plan.Comment) (comments plan.Comments, err error) {
+	err = e.noting(ctx, state.ActReplan, func(task state.Task) error {
+		p, _, _, err := task.Plan()
+		if err != nil {
+			return err
+		}
+		if c.Revision != p.Revision {
+			return coded(api.CodeStale, "the plan changed since you saw it, look at it again before you comment")
+		}
+		if comments, err = task.Comments(); err != nil {
+			return err
+		}
+		if err := comments.Draft(p, c.ID, c.Version, c.Text); err != nil {
+			return err
+		}
+		return task.SaveComments(comments)
+	})
+	return comments, err
+}
+
+func (e *Engine) Notes() ([]api.Note, error) { return e.Store.Task(e.Slug).Notes() }
+
+func (e *Engine) SaveNote(ctx context.Context, n api.Note) (notes []api.Note, err error) {
+	err = e.noting(ctx, state.ActRework, func(task state.Task) error {
+		notes, err = task.SaveNote(n)
+		return err
+	})
+	return notes, err
 }

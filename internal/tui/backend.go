@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prajpold/flow/internal/api"
 	"github.com/prajpold/flow/internal/engine"
 	"github.com/prajpold/flow/internal/host"
 	"github.com/prajpold/flow/internal/plan"
@@ -17,7 +18,7 @@ import (
 type Item struct {
 	Name    string
 	Label   string
-	State   state.State
+	State   api.State
 	Running bool
 	Drafts  int
 	Done    int
@@ -26,7 +27,7 @@ type Item struct {
 
 type Overview struct {
 	Items  []Item
-	Repos  []repos.Entry
+	Repos  []api.Entry
 	Listed time.Time
 	Errors []string
 }
@@ -35,21 +36,28 @@ type Backend interface {
 	Overview() (Overview, error)
 	RefreshRepos(ctx context.Context) error
 	Create(ctx context.Context, repos []string, description string, progress func(string)) (slug string, warnings []string, plan func() error, err error)
-	Act(ctx context.Context, slug string, action state.Action, text string) error
+	Act(ctx context.Context, a api.Act) error
 	Cancel(slug string) error
-	Plan(ctx context.Context, slug string) (PlanData, error)
-	Draft(slug, id, text string) (plan.Comments, error)
-	Notes(slug string) ([]state.Note, error)
-	SaveNotes(slug string, notes []state.Note) error
-	Code(ctx context.Context, slug string) ([]engine.RepoCode, error)
-	Preview(ctx context.Context, slug string) (engine.MergeInfo, error)
-	Merge(ctx context.Context, slug string, info engine.MergeInfo) ([]engine.Merged, error)
+	Plan(ctx context.Context, slug string) (api.PlanData, error)
+	Draft(ctx context.Context, slug string, c plan.Comment) (plan.Comments, error)
+	Notes(ctx context.Context, slug string) ([]api.Note, error)
+	SaveNote(ctx context.Context, slug string, n api.Note) ([]api.Note, error)
+	Code(ctx context.Context, slug string) ([]api.RepoCode, error)
+	Preview(ctx context.Context, slug string) (api.MergeInfo, error)
+	Merge(ctx context.Context, slug string, info api.MergeInfo) ([]api.Merged, error)
 	Log(slug, name string) (string, error)
 	LastRepos() []string
 	SaveLastRepos(ids []string) error
 }
 
 type Real struct{ Host host.Host }
+
+func wire(err error) error {
+	if err == nil {
+		return nil
+	}
+	return engine.Wire(err)
+}
 
 const (
 	settingsFile = "tui.json"
@@ -158,25 +166,26 @@ func (r Real) Create(ctx context.Context, names []string, description string, pr
 	}, nil
 }
 
-func (r Real) Act(ctx context.Context, slug string, action state.Action, text string) error {
-	e, err := r.Host.Task(slug)
+func (r Real) Act(ctx context.Context, a api.Act) (err error) {
+	defer func() { err = wire(err) }()
+	e, err := r.Host.Task(a.Task)
 	if err != nil {
 		return err
 	}
 	defer host.KeepAwake()()
-	switch action {
+	switch a.Action {
 	case state.ActApprove:
-		return e.Approve(ctx)
+		return e.Approve(ctx, a.Plan)
 	case state.ActReplan:
-		return e.Replan(ctx, text)
+		return e.Replan(ctx, a.Text, a.Notes)
 	case state.ActRework:
-		return e.Rework(ctx, text)
+		return e.Rework(ctx, a.Text, a.Notes)
 	case state.ActVerify:
 		return e.Verify(ctx)
 	case state.ActResume:
-		return e.Retry(ctx, text)
+		return e.Retry(ctx, a.Text, a.Notes)
 	}
-	return errors.New("unknown action " + string(action))
+	return errors.New("unknown action " + string(a.Action))
 }
 
 func (r Real) Cancel(slug string) error {
@@ -187,32 +196,40 @@ func (r Real) Cancel(slug string) error {
 	return e.Cancel()
 }
 
-func (r Real) Plan(ctx context.Context, slug string) (PlanData, error) {
+func (r Real) Plan(ctx context.Context, slug string) (api.PlanData, error) {
 	e, err := r.Host.Task(slug)
 	if err != nil {
-		return PlanData{}, err
+		return api.PlanData{}, err
 	}
 	v, found, err := e.PlanView(ctx)
 	if err != nil || found {
-		return PlanData{View: v}, err
+		return api.PlanData{View: v}, err
 	}
 	text, err := r.task(slug).Read(state.LegacyPlanFile)
-	return PlanData{Old: text}, err
+	return api.PlanData{Old: text}, err
 }
 
-func (r Real) Draft(slug, id, text string) (plan.Comments, error) {
+func (r Real) Draft(ctx context.Context, slug string, c plan.Comment) (plan.Comments, error) {
 	e, err := r.Host.Task(slug)
 	if err != nil {
 		return plan.Comments{}, err
 	}
-	return e.Draft(id, text)
+	comments, err := e.Draft(ctx, c)
+	return comments, wire(err)
 }
 
-func (r Real) Notes(slug string) ([]state.Note, error) { return r.task(slug).Notes() }
+func (r Real) Notes(_ context.Context, slug string) ([]api.Note, error) { return r.task(slug).Notes() }
 
-func (r Real) SaveNotes(slug string, notes []state.Note) error { return r.task(slug).SaveNotes(notes) }
+func (r Real) SaveNote(ctx context.Context, slug string, n api.Note) ([]api.Note, error) {
+	e, err := r.Host.Task(slug)
+	if err != nil {
+		return nil, err
+	}
+	notes, err := e.SaveNote(ctx, n)
+	return notes, wire(err)
+}
 
-func (r Real) Code(ctx context.Context, slug string) ([]engine.RepoCode, error) {
+func (r Real) Code(ctx context.Context, slug string) ([]api.RepoCode, error) {
 	e, err := r.Host.Task(slug)
 	if err != nil {
 		return nil, err
@@ -220,20 +237,22 @@ func (r Real) Code(ctx context.Context, slug string) ([]engine.RepoCode, error) 
 	return e.Code(ctx)
 }
 
-func (r Real) Preview(ctx context.Context, slug string) (engine.MergeInfo, error) {
+func (r Real) Preview(ctx context.Context, slug string) (api.MergeInfo, error) {
 	e, err := r.Host.Task(slug)
 	if err != nil {
-		return engine.MergeInfo{}, err
+		return api.MergeInfo{}, err
 	}
-	return e.AcceptPreview(ctx)
+	info, err := e.AcceptPreview(ctx)
+	return info, wire(err)
 }
 
-func (r Real) Merge(ctx context.Context, slug string, info engine.MergeInfo) ([]engine.Merged, error) {
+func (r Real) Merge(ctx context.Context, slug string, info api.MergeInfo) ([]api.Merged, error) {
 	e, err := r.Host.Task(slug)
 	if err != nil {
 		return nil, err
 	}
-	return e.AcceptAndMerge(ctx, info)
+	done, err := e.AcceptAndMerge(ctx, info)
+	return done, wire(err)
 }
 
 func (r Real) Log(slug, name string) (string, error) {

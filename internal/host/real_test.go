@@ -104,8 +104,8 @@ awk '/MemTotal/ {print ($2 > 7000000 && $2 < 8500000)}' /proc/meminfo; ls .flow/
 	l.inBox(a, `touch "block-$FLOW_TASK"`)
 	errA, errB := make(chan error, 1), make(chan error, 1)
 	start := time.Now()
-	go func() { errA <- a.Approve(ctx) }()
-	go func() { errB <- b.Approve(ctx) }()
+	go func() { errA <- approve(ctx, a.Engine) }()
+	go func() { errB <- approve(ctx, b.Engine) }()
 	for i := 0; l.inBox(a, `[ ! -e "tests-$FLOW_TASK" ] || echo yes`) != "yes"; i++ {
 		if i == 120 {
 			t.Fatal("the tests did not start")
@@ -152,7 +152,7 @@ awk '/MemTotal/ {print ($2 > 7000000 && $2 < 8500000)}' /proc/meminfo; ls .flow/
 		t.Fatal("something reached the remote before the approval:", got)
 	}
 	l.timed("verify after reset", func() error { return b.Verify(ctx) })
-	must(t, b.Done(ctx, false))
+	must(t, accept(ctx, b.Engine, false))
 	info, err := b.MergePreview(ctx)
 	must(t, err)
 	l.timed("merge", func() error { _, err := b.Merge(ctx, info); return err })
@@ -192,7 +192,7 @@ func TestRealSpecConflict(t *testing.T) {
 	five, three := l.create(lockAfter("five"), "api"), l.create(lockAfter("three"), "api")
 	merge := func(c *Created) {
 		t.Helper()
-		must(t, c.Done(ctx, false))
+		must(t, accept(ctx, c.Engine, false))
 		info, err := c.MergePreview(ctx)
 		must(t, err)
 		_, err = c.Merge(ctx, info)
@@ -206,7 +206,7 @@ func TestRealSpecConflict(t *testing.T) {
 		}
 	}
 	for c, count := range map[*Created]string{five: "five", three: "three"} {
-		l.timed("work "+count, func() error { return c.Approve(ctx) })
+		l.timed("work "+count, func() error { return approve(ctx, c.Engine) })
 		l.phase(c, state.HumanReview)
 		if done, all, err := c.Store.Task(c.Slug).Progress(); err != nil || all == 0 || done != all {
 			t.Fatal("progress:", done, all, err)
@@ -223,7 +223,7 @@ func TestRealSpecConflict(t *testing.T) {
 		t.Fatal(got)
 	}
 
-	must(t, three.Done(ctx, false))
+	must(t, accept(ctx, three.Engine, false))
 	if _, err := three.MergePreview(ctx); !errors.Is(err, engine.ErrMergeConflict) {
 		t.Fatal("both tasks changed one requirement:", err)
 	}

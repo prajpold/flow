@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/prajpold/flow/internal/api"
 	"github.com/prajpold/flow/internal/config"
 	"github.com/prajpold/flow/internal/github"
 	"github.com/prajpold/flow/internal/host"
@@ -74,13 +75,13 @@ git clone -q --bare src hub.git`, "sh", root).CombinedOutput()
 	check(err)
 	data, err := json.Marshal(d)
 	check(err)
-	var back PlanData
+	var back api.PlanData
 	check(json.Unmarshal(data, &back))
 	if again, _ := json.Marshal(back); string(again) != string(data) || len(d.View.Plan.Steps) != 1 {
 		t.Fatalf("the plan does not survive JSON: %s", data)
 	}
 	id := d.View.Plan.Steps[0].ID
-	comments, err := b.Draft(slug, id, "louder")
+	comments, err := b.Draft(t.Context(), slug, plan.Comment{ID: id, Revision: 1, Text: "louder"})
 	check(err)
 	d, err = b.Plan(t.Context(), slug)
 	check(err)
@@ -106,7 +107,7 @@ git clone -q --bare src hub.git`, "sh", root).CombinedOutput()
 			t.Errorf("missing %q in:\n%s", want, text)
 		}
 	}
-	check(b.Act(t.Context(), slug, state.ActReplan, "and shorter"))
+	check(b.Act(t.Context(), api.Act{Task: slug, Action: state.ActReplan, Text: "and shorter"}))
 	prompt, err := os.ReadFile(filepath.Join(box.Home("flow"), "prompt"))
 	check(err)
 	if !strings.Contains(string(prompt), "louder") || !strings.Contains(string(prompt), "and shorter") {

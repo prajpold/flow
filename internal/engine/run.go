@@ -32,6 +32,7 @@ func (s *session) start(ctx context.Context, change func(*state.State)) error {
 			return s.block(asHalt(err))
 		}
 	}
+	s.freeNotes()
 	release, err := s.slot(ctx)
 	if err != nil {
 		return s.block(asHalt(err))

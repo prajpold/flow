@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/prajpold/flow/internal/api"
 	"github.com/prajpold/flow/internal/engine"
 	"github.com/prajpold/flow/internal/host"
 	"github.com/prajpold/flow/internal/state"
@@ -66,11 +67,17 @@ func (a *app) addCommands(root *cobra.Command) {
 		showPlan,
 		command(`replan ["<notes>"]`, "sends the plan back with your comments", 0, 1,
 			func(ctx context.Context, args []string) error {
-				return a.work(ctx, state.ActReplan, func(e *engine.Engine) error { return e.Replan(ctx, strings.Join(args, "")) })
+				return a.work(ctx, state.ActReplan, func(e *engine.Engine) error { return e.Replan(ctx, strings.Join(args, ""), nil) })
 			}),
 		command("approve", "accepts the plan: implementation, tests, review and fixes", 0, 0,
 			func(ctx context.Context, _ []string) error {
-				return a.work(ctx, state.ActApprove, func(e *engine.Engine) error { return e.Approve(ctx) })
+				return a.work(ctx, state.ActApprove, func(e *engine.Engine) error {
+					v, _, err := e.PlanView(ctx)
+					if err != nil {
+						return err
+					}
+					return e.Approve(ctx, api.PlanData{View: v}.Ref())
+				})
 			}),
 		command("verify", "repeats tests and review, for example after a manual fix", 0, 0,
 			func(ctx context.Context, _ []string) error {
@@ -80,7 +87,7 @@ func (a *app) addCommands(root *cobra.Command) {
 		shell,
 		command(`rework ["<notes>"]`, "asks the agent for fixes based on your notes", 0, 1,
 			func(ctx context.Context, args []string) error {
-				return a.work(ctx, state.ActRework, func(e *engine.Engine) error { return e.Rework(ctx, strings.Join(args, "")) })
+				return a.work(ctx, state.ActRework, func(e *engine.Engine) error { return e.Rework(ctx, strings.Join(args, ""), nil) })
 			}),
 		done,
 		command("merge", "merges the approved code into the base branch on GitHub", 0, 0, a.merge),
@@ -281,7 +288,7 @@ func (a *app) done(ctx context.Context, force bool) error {
 	if err := a.confirm(ctx, fmt.Sprintf("Accept the code on branch %s? Nothing goes to GitHub yet.", st.Branch)); err != nil {
 		return err
 	}
-	if err := e.Done(ctx, force); err != nil {
+	if err := e.Done(ctx, force, st.Commits()); err != nil {
 		return err
 	}
 	fmt.Fprintln(a.out, "Approval recorded. Now you can:\n  merge the code on GitHub:                    flow merge\n  or send the branch and open a pull request:  flow push")

@@ -7,13 +7,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/prajpold/flow/internal/api"
 	"github.com/prajpold/flow/internal/plan"
 )
-
-type PlanData struct {
-	View plan.View `json:"view"`
-	Old  string    `json:"old,omitempty"`
-}
 
 type planLine struct {
 	line
@@ -192,7 +188,7 @@ type planPage struct {
 	first bool
 }
 
-func planBlocks(d PlanData, width int, wide bool, open map[string]bool, p palette) []block {
+func planBlocks(d api.PlanData, width int, wide bool, open map[string]bool, p palette) []block {
 	x := &planPage{v: d.View, width: width, wide: wide, open: open, p: p}
 	if len(d.View.Plan.Steps) == 0 {
 		return oldPlan(d.Old, width, p)

@@ -9,16 +9,16 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/prajpold/flow/internal/engine"
+	"github.com/prajpold/flow/internal/api"
 	"github.com/prajpold/flow/internal/plan"
 	"github.com/prajpold/flow/internal/sandbox/sbxtest"
-	"github.com/prajpold/flow/internal/state"
 )
 
 var (
@@ -65,7 +65,7 @@ var scenes = []struct {
 	}},
 	{"question", func(u *ui) {
 		u.b.change("export", func(it *Item) {
-			it.State.Blocked = &state.Block{Reason: state.AgentPaused, ResumePhase: state.Implement,
+			it.State.Blocked = &api.Block{Reason: api.AgentPaused, ResumePhase: api.Implement,
 				Message: "the agent left 2 of its tasks not done and says: Which separator should the file use?\n\n- a comma\n- a semicolon, as in the other reports"}
 		})
 		u.sync()
@@ -168,7 +168,7 @@ func TestListMovesAndKeepsSelection(t *testing.T) {
 	if u.m.sel != "mail" {
 		t.Fatal(u.m.sel)
 	}
-	u.b.change("mail", func(it *Item) { it.State.Phase, it.Running = state.AutoReview, true })
+	u.b.change("mail", func(it *Item) { it.State.Phase, it.Running = api.AutoReview, true })
 	u.sync()
 	if u.m.sel != "mail" {
 		t.Fatal(u.m.sel)
@@ -197,7 +197,7 @@ func TestListMovesAndKeepsSelection(t *testing.T) {
 
 func TestMessageWhenWorkEnds(t *testing.T) {
 	u := newUI(t, 120, 30)
-	u.b.change("audit", func(it *Item) { it.State.Phase, it.Running = state.HumanReview, false })
+	u.b.change("audit", func(it *Item) { it.State.Phase, it.Running = api.HumanReview, false })
 	u.sync()
 	u.shows("● Audit log for logins: review code")
 	u.m.now = func() time.Time { return clock.Add(time.Minute) }
@@ -280,8 +280,8 @@ func TestManyRepositoriesScroll(t *testing.T) {
 
 func TestSetupAndReset(t *testing.T) {
 	u := newUI(t, 120, 30,
-		task("fresh", "Fresh task", state.Idle, func(it *Item) { it.Running, it.State.Run.Active = true, true }),
-		task("dropped", "Dropped task", state.Idle, nil))
+		task("fresh", "Fresh task", api.Idle, func(it *Item) { it.Running, it.State.Run.Active = true, true }),
+		task("dropped", "Dropped task", api.Idle, nil))
 	u.shows("In progress", "setup", "to clean")
 	u.open("fresh")
 	u.shows("setup", "○ code")
@@ -363,7 +363,7 @@ func TestPlanWithoutDrafts(t *testing.T) {
 	u.keys("enter")
 	u.shows("busy")
 	u.b.err = nil
-	u.keys("s")
+	u.keys("esc", "s")
 	u.shows("Comments", "send")
 	u.typed("shorter")
 	u.keys("enter", "a")
@@ -447,7 +447,7 @@ func TestLongEvidenceScrolls(t *testing.T) {
 
 func TestPlanOfAnOlderFlow(t *testing.T) {
 	u := newUI(t, 90, 30)
-	u.b.plans["reset"] = PlanData{Old: "# Password reset\n\n1. Add a table\n"}
+	u.b.plans["reset"] = api.PlanData{Old: "# Password reset\n\n1. Add a table\n"}
 	u.b.change("reset", func(it *Item) { it.State.SchemaVersion = 4 })
 	u.sync()
 	u.open("reset")
@@ -461,7 +461,7 @@ func TestPlanOfAnOlderFlow(t *testing.T) {
 
 func TestOutdatedNote(t *testing.T) {
 	u := newUI(t, 120, 30)
-	u.b.notes["mail"] = []state.Note{{Repo: "aml-service", File: "gone.go", Line: 3, Quote: "x", Text: "keep"}}
+	u.b.notes["mail"] = []api.Note{{Repo: "aml-service", File: "gone.go", Line: 3, Quote: "x", Text: "keep"}}
 	u.open("mail")
 	u.shows("outdated, gone.go: x", "│ keep")
 }
@@ -477,12 +477,16 @@ func TestCodeNotes(t *testing.T) {
 	u.keys("enter", "J", "j", "j", "i")
 	u.typed("panel")
 	u.keys("enter")
-	want := []state.Note{
+	want := []api.Note{
 		{Repo: "aml-service", File: "internal/mail/send.go", Old: true, Line: 6, Quote: "    return post(to)", Text: "why"},
 		{Repo: "aml-service", File: "internal/mail/send.go", Line: 6, Quote: `    body := "crème 日本"`, Text: "text"},
 		{Repo: "aml-panel", File: "internal/mail/form.go", Line: 6, Quote: `    body := "crème 日本"`, Text: "panel"},
 	}
-	if got := u.b.notes["mail"]; fmt.Sprint(got) != fmt.Sprint(want) {
+	got := slices.Clone(u.b.notes["mail"])
+	for i := range got {
+		got[i].ID, got[i].Version = "", ""
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("%+v", got)
 	}
 	u.shows("send back (3)", "3/3")
@@ -507,7 +511,7 @@ func TestAccept(t *testing.T) {
 
 	u = newUI(t, 120, 30)
 	u.open("mail")
-	u.b.err = fmt.Errorf("%w: merge master into feat/mail", engine.ErrMergeConflict)
+	u.b.err = fmt.Errorf("%w: merge master into feat/mail", errConflict)
 	u.keys("a")
 	u.shows("merge master into feat/mail")
 	u.b.err = nil
@@ -520,7 +524,7 @@ func TestAccept(t *testing.T) {
 func TestVerifyWhenCodeChanged(t *testing.T) {
 	u := newUI(t, 120, 30)
 	u.open("mail")
-	u.b.err = &engine.UsageError{Message: "changed", Verify: true}
+	u.b.err = &api.Error{Code: api.CodeNeedsVerify, Message: "changed"}
 	u.keys("a")
 	u.shows("run tests and review again? y/n", "the code changed after the last check")
 	u.keys("n")
@@ -548,19 +552,19 @@ func TestStuck(t *testing.T) {
 	if got := u.b.called(); got != "act export resume try again\nact export resume " {
 		t.Fatal(got)
 	}
-	for r, want := range map[state.Reason][]string{
-		state.MaxLoops:     {"after 3 rounds"},
-		state.AuthError:    {"flow login"},
-		state.EnvError:     {"The command failed.", "flow doctor"},
-		state.TestCmdError: {"The command failed."},
+	for r, want := range map[api.Reason][]string{
+		api.MaxLoops:     {"after 3 rounds"},
+		api.AuthError:    {"flow login"},
+		api.EnvError:     {"The command failed.", "flow doctor"},
+		api.TestCmdError: {"The command failed."},
 	} {
 		u.b.change("export", func(it *Item) {
-			it.State.Blocked = &state.Block{Reason: r, Message: "the \x1b[2Jcommand failed", ResumePhase: state.AutoReview}
+			it.State.Blocked = &api.Block{Reason: r, Message: "the \x1b[2Jcommand failed", ResumePhase: api.AutoReview}
 		})
 		u.sync()
 		u.shows(want...)
 	}
-	u.b.change("export", func(it *Item) { it.State.Phase, it.State.Blocked, it.Running = state.Implement, nil, false })
+	u.b.change("export", func(it *Item) { it.State.Phase, it.State.Blocked, it.Running = api.Implement, nil, false })
 	u.sync()
 	u.shows("The flow process that did this work was killed", "retry")
 }
@@ -577,7 +581,7 @@ func TestProgressOfAnotherProcess(t *testing.T) {
 	if got := u.b.called(); got != "cancel audit" {
 		t.Fatal(got)
 	}
-	u.b.change("audit", func(it *Item) { it.State.Step = state.StepFix })
+	u.b.change("audit", func(it *Item) { it.State.Step = api.StepFix })
 	u.sync()
 	u.shows("fixes", "agent.log", "○ tests")
 	u.open("limits")
@@ -680,5 +684,55 @@ func TestRunStopsWithContext(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("still running")
+	}
+}
+
+func TestNoteOfTwoWindows(t *testing.T) {
+	u := newUI(t, 120, 30)
+	u.open("mail")
+	u.keys("j", "i")
+	u.typed("mine")
+	u.keys("enter", "i")
+	u.typed(" too")
+	other := u.b.notes["mail"][0]
+	other.Text = "theirs"
+	if _, err := u.b.SaveNote(t.Context(), "mail", other); err != nil {
+		t.Fatal(err)
+	}
+	u.keys("enter")
+	u.shows("changed in another window to: theirs", "mine too", "Enter saves yours")
+	u.keys("enter")
+	u.hides("theirs")
+	if got := u.b.notes["mail"]; len(got) != 1 || got[0].Text != "mine too" {
+		t.Fatalf("%+v", got)
+	}
+
+	u.keys("i")
+	u.typed(" later")
+	u.b.err = errBusy
+	u.keys("enter")
+	u.shows("The comment is not saved: busy", "mine too later")
+	u.b.err = nil
+	u.keys("enter")
+	if got := u.b.notes["mail"]; got[0].Text != "mine too later" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestPlanCommentOfTwoWindows(t *testing.T) {
+	u := newUI(t, 120, 30)
+	u.open("reset")
+	u.keys("i")
+	u.typed("mine")
+	if _, err := u.b.Draft(t.Context(), "reset", plan.Comment{ID: u.m.steps.current().id, Text: "theirs"}); err != nil {
+		t.Fatal(err)
+	}
+	u.keys("enter")
+	u.shows("changed in another window to: theirs", "mine")
+	u.keys("esc", "s")
+	u.shows("theirs")
+	u.keys("s")
+	if len(u.b.act.Notes) != 1 || u.b.act.Plan.Revision != 2 {
+		t.Fatalf("%+v", u.b.act)
 	}
 }
