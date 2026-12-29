@@ -229,6 +229,8 @@ func (s *stream) result(code int, stderr string) (json.RawMessage, error) {
 		return nil, with(f, detail)
 	case s.category == "authentication_failed":
 		return nil, with(&engine.ClaudeFailure{Reason: state.AuthError, Message: "Claude is not logged in to the subscription, run: flow login"}, detail)
+	case s.last != nil && s.last.Subtype == "error_max_structured_output_retries":
+		return nil, engine.ErrNoOutput
 	case s.last == nil:
 		return nil, with(&engine.ClaudeFailure{Reason: state.ClaudeError,
 			Message: fmt.Sprintf("Claude finished without a result (code %d)", code)}, detail)

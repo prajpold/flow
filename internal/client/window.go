@@ -108,6 +108,10 @@ func (w *Window) Notes(ctx context.Context, slug string) ([]api.Note, error) {
 	return ask[[]api.Note](ctx, w, api.CallNotes, api.Target{Task: slug})
 }
 
+func (w *Window) SentNotes(ctx context.Context, slug string) (api.SentNotes, error) {
+	return ask[api.SentNotes](ctx, w, api.CallSentNotes, api.Target{Task: slug})
+}
+
 func (w *Window) SaveNote(ctx context.Context, slug string, n api.Note) ([]api.Note, error) {
 	return ask[[]api.Note](ctx, w, api.CallSaveNote, api.SaveNote{Task: slug, Note: n})
 }

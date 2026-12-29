@@ -88,6 +88,7 @@ type world struct {
 	guided      int
 	onImplement func(ctx context.Context) error
 	onFix       func(ctx context.Context) error
+	replies     [][]api.Reply
 	onReview    func(ctx context.Context) (Review, error)
 	verdicts    []state.Verdict
 	fixes       []FixRequest
@@ -549,14 +550,21 @@ func (f fakeClaude) Review(ctx context.Context, r ReviewRequest) (Review, error)
 	return Review{Verdict: pop(&f.w.verdicts), Summary: "summary"}, nil
 }
 
-func (f fakeClaude) Fix(ctx context.Context, r FixRequest) error {
+func (w *world) reply() []api.Reply {
+	if len(w.replies) == 0 {
+		return nil
+	}
+	return pop(&w.replies)
+}
+
+func (f fakeClaude) Fix(ctx context.Context, r FixRequest) ([]api.Reply, error) {
 	f.w.calls = append(f.w.calls, "fix")
 	f.w.fixes = append(f.w.fixes, r)
 	if f.w.onFix != nil {
-		return f.w.onFix(ctx)
+		return f.w.reply(), f.w.onFix(ctx)
 	}
 	f.w.agentCommits(fmt.Sprintf("fix-%d", len(f.w.fixes)))
-	return nil
+	return f.w.reply(), nil
 }
 
 func (f fakeClaude) Preflight(context.Context) error { return f.w.authErr }

@@ -95,7 +95,8 @@ func (s *Server) calls() map[string]call {
 			defer s.kick()
 			return e.Draft(ctx, a.Comment)
 		}),
-		api.CallReviews: onTask(func(_ context.Context, e *engine.Engine) (any, error) { return e.Store.Task(e.Slug).Reviews(), nil }),
+		api.CallSentNotes: onTask(func(_ context.Context, e *engine.Engine) (any, error) { return e.Store.Task(e.Slug).SentNotes(), nil }),
+		api.CallReviews:   onTask(func(_ context.Context, e *engine.Engine) (any, error) { return e.Store.Task(e.Slug).Reviews(), nil }),
 		api.CallSaveReview: typed(func(ctx context.Context, a api.SaveReview) (any, error) {
 			e, err := s.task(ctx, a.Task, nil)
 			if err != nil {

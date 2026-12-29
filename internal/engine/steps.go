@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prajpold/flow/internal/api"
 	"github.com/prajpold/flow/internal/openspec"
 	"github.com/prajpold/flow/internal/state"
 )
@@ -469,13 +470,23 @@ func (s *session) fix(ctx context.Context) error {
 		if req.HumanNotes, err = s.task.Read(state.HumanReviewFile); err != nil {
 			return err
 		}
+		req.NoteIDs = s.task.SentNotes().IDs()
 	}
+	var replies []api.Reply
 	err = s.agentWork(ctx, "fix", s.Timeouts.Fix, func(ctx context.Context, call Call) error {
 		req.Call = call
-		return s.Claude.Fix(ctx, req)
+		replies, err = s.Claude.Fix(ctx, req)
+		return err
 	})
 	if err != nil {
 		return err
+	}
+	if len(req.NoteIDs) > 0 {
+		sent := s.task.SentNotes()
+		sent.Answer(replies)
+		if err := s.task.SaveSentNotes(sent); err != nil {
+			s.note("the replies to the comments were not saved: %v", err)
+		}
 	}
 	return s.update(func(st *state.State) { st.Step = state.StepTests })
 }

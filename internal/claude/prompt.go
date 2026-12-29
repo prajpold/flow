@@ -307,6 +307,9 @@ func fixPrompt(req engine.FixRequest, at place) string {
 	if strings.TrimSpace(req.HumanNotes) != "" {
 		p.text("The human's notes come first. Carry them out in full, and where they conflict with the plan or the review, the human's notes win.")
 		p.data("human's notes", req.HumanNotes)
+		if len(req.NoteIDs) > 0 {
+			p.text("The notes that start with an id in square brackets need an answer. When the work is finished, reply to each of them in the structured result: " + strings.Join(req.NoteIDs, ", ") + ". Set the status to \"done\" only when the note is carried out in full, \"partial\" when a part is missing, and \"not_done\" otherwise. In the reply say in one or two English sentences what you changed, or what is missing and why.")
+		}
 	}
 	if req.Plan.Archived {
 		p.text(archivedRules)

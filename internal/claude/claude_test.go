@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prajpold/flow/internal/api"
 	"github.com/prajpold/flow/internal/auth"
 	"github.com/prajpold/flow/internal/config"
 	"github.com/prajpold/flow/internal/engine"
@@ -394,7 +395,7 @@ func TestCancel(t *testing.T) {
 	r := newRun(t, initEvent)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := r.Fix(ctx, engine.FixRequest{Call: r.call()}); !errors.Is(err, context.Canceled) {
+	if _, err := r.Fix(ctx, engine.FixRequest{Call: r.call()}); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 }
@@ -447,4 +448,39 @@ func TestSeveralRepos(t *testing.T) {
 		"env PATH=/node/20/bin:$PATH", "separately in the directory of each", "exists separately in each of the directories")
 	res := engine.TestResult{Name: "panel", RepoResult: state.RepoResult{TestsExitCode: 1}}
 	contains(t, reviewPrompt(engine.ReviewRequest{Tests: []engine.TestResult{res}}, r.Claude.context()), "Test result: failed (code 1) in panel.")
+}
+
+func TestFixReplies(t *testing.T) {
+	req := func(r *run) engine.FixRequest {
+		return engine.FixRequest{Call: r.call(), HumanNotes: "[note-1] why?", NoteIDs: []string{"note-1"}}
+	}
+	long := strings.Repeat("ż", maxReply)
+	r := newRun(t, initEvent, structured(`{"replies":[{"id":"note-1","status":"done","reply":"yes"},{"id":"x","status":"partial","reply":"`+long+`"}]}`), success)
+	got, err := r.Fix(t.Context(), req(r))
+	if err != nil || len(got) != 2 || got[0] != (api.Reply{ID: "note-1", Status: api.ReplyDone, Text: "yes"}) || len(got[1].Text) > maxReply+3 {
+		t.Fatal(got, err)
+	}
+	contains(t, r.box.read("args"), "\n--json-schema\n"+repliesSchema)
+	contains(t, r.box.read("stdin"), "[note-1] why?", "reply to each of them in the structured result: note-1.")
+	for _, last := range []string{success, structured(`{"replies":7}`), `{"type":"result","subtype":"error_max_structured_output_retries","is_error":true}`} {
+		r = newRun(t, initEvent, last)
+		if strings.Contains(last, "retries") {
+			r.box.code = 1
+		}
+		if got, err := r.Fix(t.Context(), req(r)); err != nil || len(got) != 0 {
+			t.Fatal(last, got, err)
+		}
+	}
+	r = newRun(t, initEvent, apiError)
+	r.box.code = 1
+	if _, err := r.Fix(t.Context(), req(r)); err == nil {
+		t.Fatal("a failed fix was accepted")
+	}
+	r = newRun(t, initEvent, success)
+	if _, err := r.Fix(t.Context(), engine.FixRequest{Call: r.call(), HumanNotes: "why?"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(r.box.read("args"), "json-schema") || strings.Contains(r.box.read("stdin"), "structured result") {
+		t.Fatal("asks for replies without ids")
+	}
 }

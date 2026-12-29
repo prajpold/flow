@@ -28,6 +28,8 @@ type codePages struct {
 	at      map[spot][]int
 	stale   map[int]bool
 	remarks []shownRemark
+	sent    []shownSent
+	waiting bool
 }
 
 type codeGroup struct {
@@ -133,6 +135,7 @@ func (x *codePages) count(i int) line {
 
 func (x *codePages) comments(to *part, at spot, width int) {
 	to.ref = at
+	to.notes = append(to.notes, x.sentStrips(at, to.inset, width)...)
 	for i, n := range x.at[at] {
 		text := x.notes[n].Text
 		if x.stale[n] {
@@ -381,6 +384,9 @@ func (x *codePages) summary(idle []int, left []unseenPage) (out []part) {
 	if critical > 0 {
 		center(0, line{{text: plural(critical, "critical file"), fg: p.peach}})
 	}
+	if len(x.sent) > 0 && !x.waiting {
+		center(0, x.answers())
+	}
 	if n := len(x.remarks); n > 0 {
 		center(0, line{{text: plural(n, "remark") + " of the automatic review", fg: p.blue}})
 	}
@@ -402,6 +408,7 @@ func (x *codePages) summary(idle []int, left []unseenPage) (out []part) {
 		}
 		out = append(out, part{rows: strips(lines)})
 	}
+	out = append(out, x.openSent(f.left)...)
 	out = append(out, x.allRemarks(f.left)...)
 	if len(x.notes)+len(x.loose) == 0 {
 		center(2, line{{text: "no comments", fg: p.grey}})

@@ -148,6 +148,7 @@ type taskData struct {
 	plan    api.PlanData
 	notes   []api.Note
 	reviews api.Reviews
+	sent    api.SentNotes
 	code    *codeView
 	problem string
 
@@ -535,7 +536,7 @@ func (m *Model) load(force bool) tea.Cmd {
 	m.data = taskData{slug: st.Slug, stamp: it.Stamp, phase: st.Phase}
 	if keep {
 		m.data.plan, m.data.code, m.data.notes, m.data.loaded = old.plan, old.code, old.notes, old.loaded
-		m.data.about, m.data.aboutProblem, m.data.reviews = old.about, old.aboutProblem, old.reviews
+		m.data.about, m.data.aboutProblem, m.data.reviews, m.data.sent = old.about, old.aboutProblem, old.reviews, old.sent
 	} else {
 		m.reviewOf, m.review = "", review{}
 		m.keep.asked, m.keep.laid = "", ""
@@ -553,6 +554,9 @@ func (m *Model) load(force bool) tea.Cmd {
 			} else {
 				var list []api.RepoCode
 				if list, err = b.Code(ctx, data.slug); err == nil {
+					data.sent, err = b.SentNotes(ctx, data.slug)
+				}
+				if err == nil {
 					data.code, data.about, data.aboutProblem = newCode(list), plan.Plan{}, ""
 					data.code.colorAll(colors)
 					if d, err := b.Plan(ctx, data.slug); err != nil {

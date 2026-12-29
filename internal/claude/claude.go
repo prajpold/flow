@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/prajpold/flow/internal/api"
 	"github.com/prajpold/flow/internal/auth"
 	"github.com/prajpold/flow/internal/engine"
 	"github.com/prajpold/flow/internal/plan"
@@ -108,6 +109,13 @@ const (
 		`"message":{"type":"string"}},` +
 		`"required":["severity","repo","file","line","message"],"additionalProperties":false}}},` +
 		`"required":["verdict","summary","findings"],"additionalProperties":false}`
+	repliesSchema = `{"type":"object","properties":{` +
+		`"replies":{"type":"array","items":{"type":"object","properties":{` +
+		`"id":{"type":"string"},` +
+		`"status":{"type":"string","enum":["done","partial","not_done"]},` +
+		`"reply":{"type":"string"}},` +
+		`"required":["id","status","reply"],"additionalProperties":false}}},` +
+		`"required":["replies"],"additionalProperties":false}`
 	reviewTools = "Read,Grep,Glob"
 	specReads   = "Bash(openspec list *),Bash(openspec show *)"
 	verifyReads = specReads + ",Bash(openspec status *),Bash(openspec instructions *)"
@@ -131,9 +139,31 @@ func (c *Claude) Implement(ctx context.Context, req engine.ImplementRequest) (st
 	return message, err
 }
 
-func (c *Claude) Fix(ctx context.Context, req engine.FixRequest) error {
-	_, err := c.run(ctx, req.Call, fixPrompt(req, c.context()), workTools, "--dangerously-skip-permissions", "--tools", workTools)
-	return err
+func (c *Claude) Fix(ctx context.Context, req engine.FixRequest) ([]api.Reply, error) {
+	tools, args := workTools, []string{"--dangerously-skip-permissions", "--tools", workTools}
+	if len(req.NoteIDs) > 0 {
+		tools, args = tools+",StructuredOutput", append(args, "--json-schema", repliesSchema)
+	}
+	out, err := c.run(ctx, req.Call, fixPrompt(req, c.context()), tools, args...)
+	if len(req.NoteIDs) > 0 && errors.Is(err, engine.ErrNoOutput) {
+		return nil, nil
+	}
+	return parseReplies(out), err
+}
+
+const maxReply = 4000
+
+func parseReplies(data []byte) []api.Reply {
+	var answer struct{ Replies []api.Reply }
+	if json.Unmarshal(data, &answer) != nil {
+		return nil
+	}
+	for i := range answer.Replies {
+		if r := &answer.Replies[i]; len(r.Text) > maxReply {
+			r.Text = strings.ToValidUTF8(r.Text[:maxReply], "") + "…"
+		}
+	}
+	return answer.Replies
 }
 
 func (c *Claude) Review(ctx context.Context, req engine.ReviewRequest) (engine.Review, error) {
