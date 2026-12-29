@@ -74,6 +74,7 @@ type Repo interface {
 	MergeBase(ctx context.Context, a, b string) (string, error)
 	CommitTree(ctx context.Context, commit string) (string, error)
 	Diff(ctx context.Context, from, to, prefix string) (Diff, error)
+	Digests(ctx context.Context, from, to string) ([]string, error)
 	Files(ctx context.Context, commit, dir string) (map[string]string, error)
 	File(ctx context.Context, commit, name string) (content string, found bool, err error)
 	Exists(ctx context.Context, commit, name string) (bool, error)

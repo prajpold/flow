@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/prajpold/flow/internal/api"
 	"github.com/prajpold/flow/internal/plan"
@@ -101,4 +102,23 @@ func (e *Engine) SaveNote(ctx context.Context, n api.Note) (notes []api.Note, er
 		return err
 	})
 	return notes, err
+}
+
+func (e *Engine) SaveReview(ctx context.Context, c api.ReviewChange) (all api.Reviews, err error) {
+	if c.Kind != api.PlanKind && c.Kind != api.CodeKind {
+		return all, usage("there is no such review")
+	}
+	lock, err := e.Store.LockNotes(ctx, e.Slug)
+	if err != nil {
+		return all, err
+	}
+	defer lock.Release()
+	st, err := e.current()
+	if err != nil {
+		return all, err
+	}
+	if st.Phase == state.Idle || st.Removing {
+		return all, usage("there is nothing to review here")
+	}
+	return e.Store.Task(e.Slug).SaveReview(c, time.Now().UTC())
 }

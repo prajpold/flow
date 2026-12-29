@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"image/color"
 	"slices"
 	"strconv"
@@ -9,6 +10,8 @@ import (
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/prajpold/flow/internal/api"
 )
 
 const (
@@ -69,12 +72,20 @@ type page struct {
 	solo  int
 	left  []part
 	side  func(id string) []part
-	live  func(unseen int) []part
+	live  func(left []unseenPage) []part
+	about string
+	parts map[string]string
 	code  bool
 	holds []string
 }
 
 func (p page) key() string { return p.id + "\x00" + p.title + "\x00" + p.sub }
+
+type unseenPage struct {
+	id      string
+	label   string
+	changed bool
+}
 
 type review struct {
 	pages  []page
@@ -87,7 +98,8 @@ type review struct {
 	cols   int
 	rows   int
 	column int
-	seen   map[string]bool
+	seen   map[string]api.Seen
+	landed bool
 	p      palette
 }
 
@@ -119,7 +131,6 @@ func (r *review) show() {
 	if now.solo > 0 {
 		r.left.gutter = soloGutter
 	}
-	r.seen[now.key()] = true
 	if now.live != nil {
 		now.left = now.live(r.unseen())
 	}
@@ -222,13 +233,74 @@ func (r *review) seek(id string, ref any) bool {
 	return false
 }
 
-func (r *review) unseen() (n int) {
+func (r *review) state(p page) (seen, changed bool) {
+	one, known := r.seen[p.id]
+	if !known || p.parts == nil {
+		return false, false
+	}
+	seen = one.Shows(p.parts)
+	return seen, !seen
+}
+
+func (r *review) unseen() (out []unseenPage) {
 	for _, p := range r.pages {
-		if !r.seen[p.key()] {
-			n++
+		if seen, changed := r.state(p); p.parts != nil && !seen {
+			out = append(out, unseenPage{p.id, strings.TrimSpace(p.title + "  " + cmp.Or(p.about, p.sub)), changed})
 		}
 	}
-	return n
+	return out
+}
+
+func (r *review) count() (seen, all int) {
+	for _, p := range r.pages {
+		if p.parts != nil {
+			all++
+		}
+	}
+	return all - len(r.unseen()), all
+}
+
+func (r *review) index(id string) int {
+	return slices.IndexFunc(r.pages, func(p page) bool { return p.id == id })
+}
+
+func (r *review) next() {
+	to := len(r.pages) - 1
+	for i, one := range r.unseen() {
+		at := r.index(one.id)
+		if i == 0 || at > r.at {
+			to = at
+		}
+		if at > r.at {
+			break
+		}
+	}
+	r.open(to)
+}
+
+func (r *review) place() api.Place {
+	return api.Place{Page: r.page().id, Left: r.left.id(), Side: r.side.id(), Right: r.right}
+}
+
+func (r *review) restore(to api.Place) {
+	at := r.index(to.Page)
+	if at < 0 {
+		return
+	}
+	r.open(at)
+	r.left.find(to.Left)
+	r.point()
+	if r.page().side == nil {
+		r.landed = true
+		return
+	}
+	if !r.side.find(to.Side) && r.page().code {
+		r.side.show(fileOf(to.Side))
+	}
+	r.right = (to.Right || r.left.picks() == 0) && r.side.picks() > 0
+	r.synced = r.left.id()
+	r.point()
+	r.landed = true
 }
 
 func (r *review) active() *column {
@@ -357,19 +429,28 @@ func (r *review) head(name string, a areas) []string {
 		gap = 2
 	}
 	var dots line
+	done, changed := r.state(now)
 	if len(r.pages)*2 > w {
 		dots = line{{text: strconv.Itoa(r.at+1) + "/" + strconv.Itoa(len(r.pages)), fg: r.p.blue}}
+		if done {
+			dots = append(dots, span{text: " ✓", fg: r.p.blue})
+		}
 	}
 	for i, p := range r.pages {
 		if len(r.pages)*2 > w {
 			break
 		}
+		seen, changed := r.state(p)
 		dot := span{text: "○", fg: r.p.off}
 		switch {
+		case seen && i == r.at:
+			dot = span{text: "✓", fg: r.p.blue}
+		case seen:
+			dot = span{text: "✓", fg: r.p.grey}
 		case i == r.at:
 			dot = span{text: "●", fg: r.p.blue}
-		case r.seen[p.key()]:
-			dot = span{text: "●", fg: r.p.grey}
+		case changed:
+			dot = span{text: "~", fg: r.p.peach, bold: true}
 		}
 		if i > 0 {
 			dots = append(dots, span{text: strings.Repeat(" ", gap-1)})
@@ -379,8 +460,14 @@ func (r *review) head(name string, a areas) []string {
 	task := line{{text: name, fg: r.p.grey}}
 	title := line{{text: now.title, fg: r.p.purple, bold: true}}
 	sub := line{{text: now.sub, fg: r.p.turquoise}}
-	if a.compact {
+	if changed {
 		if now.sub != "" {
+			sub = append(sub, span{text: "  "})
+		}
+		sub = append(sub, span{text: "changed since you saw it", fg: r.p.peach})
+	}
+	if a.compact {
+		if sub.width() > 0 {
 			title = append(append(title, span{text: "  "}), sub...)
 		}
 		return []string{center(task), center(dots), center(title), ""}
@@ -398,6 +485,11 @@ func (r *review) bar(width int, active bool) string {
 
 func (r *review) view(height int, name string, field *textarea.Model) ([]string, *tea.Cursor) {
 	a, f := r.fit(height), r.frame()
+	if r.landed {
+		r.left.reveal(true)
+		r.side.reveal(true)
+		r.landed = false
+	}
 	left, side := r.left, r.side
 	var cursor *tea.Cursor
 	left.reveal(false)

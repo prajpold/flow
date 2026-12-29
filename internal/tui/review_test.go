@@ -79,7 +79,7 @@ func TestPagesOfThePlan(t *testing.T) {
 	u.shows("Checks step", "1  Add a table")
 	u.keys("G")
 	u.shows("2 repositories  3 steps  3 behavior changes  3 tests", "no comments", "approve")
-	u.hides("not seen yet", "○  ")
+	u.shows("not seen yet: 5 pages", "Steps  aml-panel")
 	u.keys("l", "g", "g")
 	u.shows("Goal and decisions")
 	u.keys("G", "h")
@@ -90,7 +90,7 @@ func TestPlanWithoutRequirementChanges(t *testing.T) {
 	u := newUI(t, 120, 34)
 	u.open("reset")
 	u.keys("G")
-	u.shows("not seen yet: 3 pages", "Sent earlier", "Write a mailer.  no longer in the plan", "│ We already have a mailer.")
+	u.shows("not seen yet: 4 pages", "Sent earlier", "Write a mailer.  no longer in the plan", "│ We already have a mailer.")
 	u.keys("h")
 	u.shows("Tests and scope", plan.NoBehaviorText, "Database and API", "Out of scope")
 	u.keys("i")
@@ -317,14 +317,14 @@ func TestSummaryOfThePlan(t *testing.T) {
 	u.keys("enter")
 	u.hides("draft")
 	u.m.msg = message{}
-	u.shows("  2 comments")
-	u.keys("G")
-	u.shows("Question  How long does the link work?", "│ two hours", "Step 2  Add POST", "│ no", "not seen yet: 2 pages")
+	u.shows("comments 2")
+	u.comments()
+	u.shows("Question  How long does the link work?", "│ two hours", "Step 2  Add POST", "│ no", "not seen yet: 4 pages")
 	if u.row("two hours") > u.row("│ no") {
 		t.Fatal("not in the order of the plan")
 	}
 	u.keys("a")
-	u.shows("Approve the plan? y/n", "2 pages not seen", "2 comments not sent")
+	u.shows("Approve the plan? y/n", "4 pages not seen", "2 comments not sent")
 	u.keys("n", "j", "enter")
 	if u.at() != "step-2" || u.m.review.at != 1 {
 		t.Fatal(u.at())
@@ -332,7 +332,9 @@ func TestSummaryOfThePlan(t *testing.T) {
 	u.shows("dd  delete")
 	u.keys("i")
 	u.typed("!")
-	u.keys("enter", "G", "i")
+	u.keys("enter")
+	u.comments()
+	u.keys("i")
 	u.typed("?")
 	u.keys("enter")
 	if d := u.drafts(); d[0].Text != "no!" || d[1].Text != "two hours?" || d[1].Quote == "" {
@@ -377,7 +379,8 @@ func TestCommentsOnTheRightSide(t *testing.T) {
 		u.keys("enter", "ctrl+h", "i")
 		u.typed("whole step")
 		u.keys("enter", "l", "l", "ctrl+l", "G")
-		u.shows("login.go:22", "login.go:23", "3 comments")
+		u.shows("login.go:22", "login.go:23", "comments 3")
+		u.comments()
 		u.keys("j", "enter")
 		if s := u.m.review.side.current(); !u.m.review.right || u.at() != "step-2" || s.ref != (target{"step-2", plan.Place{File: "internal/auth/login.go", Line: 22}}) {
 			t.Fatal(w, u.at(), u.m.review.right, s, u.text())
@@ -418,7 +421,7 @@ func TestCommentsOnRequirements(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 	u.keys("G")
-	u.shows("Behavior  Unknown address  when a user", `Behavior  old scenario "Help"`, "7 comments")
+	u.shows("Behavior  Unknown address  when a user", `Behavior  old scenario "Help"`, "comments 7")
 	u.keys("s")
 	if len(u.b.act.Notes) != 7 {
 		t.Fatal(u.b.act)
@@ -453,7 +456,9 @@ func TestGeneralCommentNextToOthers(t *testing.T) {
 	u.open("reset")
 	u.keys("i")
 	u.typed("one")
-	u.keys("enter", "G", "j")
+	u.keys("enter")
+	u.comments()
+	u.keys("j")
 	u.shows("┃  General comment", "i  general comment")
 	u.keys("enter")
 	u.typed("all of it")
@@ -504,7 +509,8 @@ func TestDraftOfAPartThatIsGone(t *testing.T) {
 	u.b.plans["reset"] = d
 	u.open("reset")
 	u.keys("G")
-	u.shows("Old step.  no longer in the plan", "│ keep it", "1 comment")
+	u.shows("Old step.  no longer in the plan", "│ keep it", "comments 1")
+	u.comments()
 	u.keys("enter")
 	u.shows("This part is no longer in the plan")
 	if u.m.field != nil {
@@ -519,7 +525,9 @@ func TestCommentDeletedElsewhereWhileItIsEdited(t *testing.T) {
 	u.typed("one")
 	u.keys("enter", "j", "i")
 	u.typed("two")
-	u.keys("enter", "G", "i")
+	u.keys("enter")
+	u.comments()
+	u.keys("i")
 	u.typed("!")
 	d := u.b.plans["reset"]
 	d.View.Comments.Drafts = slices.Clone(d.View.Comments.Drafts[1:])
@@ -589,16 +597,18 @@ func TestLongCommentKeepsTheCursorOnTheScreen(t *testing.T) {
 func TestReviewStartsAgainWithANewPlan(t *testing.T) {
 	u := newUI(t, 120, 30)
 	u.open("reset")
-	u.keys("l", "j")
-	u.keys("q")
+	u.keys("m", "m", "G", "q")
 	u.open("reset")
-	u.shows("●  ●  ○  ○  ○")
+	u.shows("✓  ✓  ○  ○  ●")
 	d := u.b.plans["reset"]
 	d.View.Plan.Revision++
+	d.View.SHA = "new"
+	d.View.Plan.Steps = slices.Clone(d.View.Plan.Steps)
+	d.View.Plan.Steps[1].Text = "Add POST /reset."
 	u.b.plans["reset"] = d
-	u.keys("l", "q")
+	u.keys("q")
 	u.open("reset")
-	u.shows("●  ○  ○  ○  ○")
+	u.shows("✓  ●  ○  ○  ○", "Steps", "changed since you saw it")
 }
 
 func TestReviewFitsAnyPlan(t *testing.T) {

@@ -14,6 +14,7 @@ type RepoCode struct {
 	Files    []string
 	Critical []string
 	Tests    []string
+	Digests  []string
 }
 
 type MergeInfo struct {

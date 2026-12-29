@@ -10,11 +10,12 @@
   h esc     back                            s         send back with comments
   o         new task                        i         add or change comment
   /         search tasks                    dd        delete comment
-  b w i d   blocked, working, idle, done    [c ]c     previous, next change
-  a         all tasks                       r         resume, retry
-  space ×2  find a task                     x         stop
-  space d   dashboard                       X         delete the task
-  q         back, close the window          L         log
+  b w i d   blocked, working, idle, done    m         mark the page as seen, or not seen
+  a         all tasks                       [c ]c     previous, next change
+  space ×2  find a task                     r         resume, retry
+  space d   dashboard                       x         stop
+  q         back, close the window          X         delete the task
+                                            L         log
                                             ?         shortcuts
 
   In a terminal
@@ -22,7 +23,6 @@
   flow login
   flow repo add <owner/name>
   flow files set --repo <name> <path>
-
 
 
    esc  back

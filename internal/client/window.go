@@ -112,6 +112,14 @@ func (w *Window) SaveNote(ctx context.Context, slug string, n api.Note) ([]api.N
 	return ask[[]api.Note](ctx, w, api.CallSaveNote, api.SaveNote{Task: slug, Note: n})
 }
 
+func (w *Window) Reviews(ctx context.Context, slug string) (api.Reviews, error) {
+	return ask[api.Reviews](ctx, w, api.CallReviews, api.Target{Task: slug})
+}
+
+func (w *Window) SaveReview(ctx context.Context, slug string, c api.ReviewChange) (api.Reviews, error) {
+	return ask[api.Reviews](ctx, w, api.CallSaveReview, api.SaveReview{Task: slug, Change: c})
+}
+
 func (w *Window) Code(ctx context.Context, slug string) ([]api.RepoCode, error) {
 	return ask[[]api.RepoCode](ctx, w, api.CallCode, api.Target{Task: slug})
 }

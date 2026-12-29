@@ -239,6 +239,7 @@ func (r repo) Changed(_ context.Context, from, to string) (out []string, err err
 }
 
 func (r repo) Resolve(context.Context, string) (string, error)           { return r.h.head, nil }
+func (r repo) Digests(context.Context, string, string) ([]string, error) { return nil, nil }
 func (r repo) OriginHead(context.Context, string) (string, error)        { return r.h.main, nil }
 func (r repo) UpdateBase(context.Context, string) (string, error)        { return r.h.main, nil }
 func (r repo) MergeBase(context.Context, string, string) (string, error) { return "c0", nil }

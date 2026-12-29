@@ -27,4 +27,4 @@
 
         space     space  find task    d  dashboard    esc  cancel
 
-  ~/tasks/mail/aml-service
+  seen 0/1

@@ -267,3 +267,36 @@ func (p Plan) Order() []string {
 	items(p.OutOfScope)
 	return append(out, General)
 }
+
+func (p Plan) Digests() map[string]string {
+	out := map[string]string{NoBehavior: Version(NoBehaviorText)}
+	add := func(id string, what any) {
+		data, _ := json.Marshal(what)
+		out[id] = Version(string(data))
+	}
+	add(GoalID, p.Goal)
+	for _, q := range p.Questions {
+		add(q.ID, q)
+	}
+	for _, s := range p.Steps {
+		s.Evidence = append([]Evidence{}, s.Evidence...)
+		for i := range s.Evidence {
+			e := &s.Evidence[i]
+			e.FocusStart, e.FocusEnd = e.FocusStart-e.Start, e.FocusEnd-e.Start
+			e.Start, e.End = 0, e.End-e.Start
+		}
+		add(s.ID, s)
+	}
+	for _, r := range p.Behavior {
+		add(r.ID, r)
+	}
+	for _, t := range p.Tests {
+		add(t.ID, t)
+	}
+	for _, list := range [][]Item{p.Decisions, p.APIDB, p.OutOfScope} {
+		for _, i := range list {
+			add(i.ID, i)
+		}
+	}
+	return out
+}

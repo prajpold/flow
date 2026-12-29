@@ -123,6 +123,8 @@ flow files set --repo name .env < .env
 
 The review of the code follows the plan: a page for every step with the files it names, then the tests, the requirements in `openspec/`, the files outside the plan, and a summary. A file named by several steps is on the page of the first one, and critical files come first with `!`.
 
+You can review the plan and the code in parts. `m` marks a page as seen and opens the next one you have not seen. flow remembers the seen pages, the place where you stopped and a comment you did not finish, also after the window, the daemon or the computer closes, and opening the task brings you back to the same line. A seen page stays seen after the agent works on the task again, as long as its content is the same; a page that changed says so and counts as not seen. The summary lists the pages you have not seen, and you can approve or accept without seeing all of them.
+
 The top bar counts the tasks, each of them once: `blocked` waits for you, `working` has an agent or tests running, `idle` waits in the queue or was stopped by you, `done` is finished. The bottom bar shows the worktree. It has a place for the 5-hour and 7-day limits of Claude, which stays empty for now, because flow does not read them yet.
 
 | Keys | What they do |
@@ -141,6 +143,7 @@ The top bar counts the tasks, each of them once: `blocked` waits for you, `worki
 | `a` | in the summary of the plan: approve it after one question; in the summary of the code: accept it and merge it on GitHub after one question; code that changed after the last check has to pass tests and review again |
 | `i`, `dd` | add or change a comment on the selected place, delete it: a part of the plan, a line of its code, a scenario, a changed line or a whole file |
 | `s` | in the summary of the plan or the code: send it back with all your comments, or write a general one when there are none; Enter on a comment goes to its place |
+| `m` | in the plan and the code: mark the page as seen and go to the next one not seen; on a seen page take the mark back |
 | `]c` `[c` | next, previous change in the code |
 | `x`, `r` | stop the work, resume it |
 | `i` | on a stuck task: resume it with a hint |
@@ -149,7 +152,7 @@ The top bar counts the tasks, each of them once: `blocked` waits for you, `worki
 | `?`, `q` | shortcuts, back or close the window |
 | `Ctrl+C` | close the window from any screen |
 
-Closing the window does not stop the work. When the connection to the daemon breaks, the window says so and connects again; a comment written in the meantime stays in its field until it is saved. Comments are saved in the task at once and wait there until you send them. A comment sent earlier stays next to the part of the plan it concerns.
+Closing the window does not stop the work. When the connection to the daemon breaks, the window says so and connects again; a comment written in the meantime stays in its field until it is saved. Comments are saved in the task at once and wait there until you send them. The text you are typing is saved every few seconds as not finished: it is never sent by itself, `i` on its place continues it, and Esc or `dd` drops it. A comment sent earlier stays next to the part of the plan it concerns.
 
 ### Configuration
 

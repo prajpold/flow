@@ -2,7 +2,7 @@
 
                                      Déjà vu crème brûlée 日本語 in message titles
 
-                                                       ●  ●  ○  ○
+                                                       ○  ●  ○  ○
 
                                                          Step 2
                                                       aml-service
@@ -25,6 +25,6 @@
                                          │
                                          │
 
-          h l  page    j k  line    [c ]c  change    ^h  files    i  comment    dd  delete    q  list
+          h l  page    j k  line    [c ]c  change    ^h  files    i  comment    dd  delete    m  seen    q  list
 
-  1 comment
+  seen 0/3  comments 1

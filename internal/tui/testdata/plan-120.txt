@@ -25,6 +25,6 @@
                                                      │
                                                      │
 
-          h l  page    j k  point    i  comment    q  list
+          h l  page    j k  point    i  comment    m  seen    q  list
 
-  ~/tasks/reset/aml-service
+  seen 0/4

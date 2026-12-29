@@ -42,13 +42,20 @@ func (m *Model) status(it api.Item) (string, color.Color) {
 		return "stopped", m.p.grey
 	case m.dead(it), st.Phase == api.Blocked:
 		return "stuck", m.p.red
-	case st.Phase == api.PlanReview:
-		text := "review plan"
+	case st.Phase == api.PlanReview, st.Phase == api.HumanReview:
+		what := "plan"
+		if st.Phase == api.HumanReview {
+			what = "code"
+		}
+		text := "review " + what
+		if it.Drafts > 0 && m.w < 60 {
+			text = what
+		}
+		if it.Pages > 0 {
+			text = fmt.Sprintf("review %d/%d", it.Seen, it.Pages)
+		}
 		if it.Drafts > 0 {
-			if m.w < 60 {
-				text = "plan"
-			}
-			text += ", " + plural(it.Drafts, "draft")
+			text += ", " + plural(it.Drafts, "comment")
 		}
 		return text, m.p.peach
 	case st.Merged():
@@ -772,8 +779,20 @@ func (m *Model) barLeft() line {
 	if m.msg.text != "" && m.now().Before(m.msg.until) {
 		return line{{text: m.msg.text, fg: m.msg.color}}
 	}
-	if n := m.commentCount(); n > 0 && m.reviewReady() {
-		return line{{text: plural(n, "comment"), fg: m.p.peach}}
+	if m.reviewReady() {
+		var out line
+		if seen, all := m.review.count(); all > 0 && m.w >= 60 {
+			out = line{{text: fmt.Sprintf("seen %d/%d", seen, all), fg: m.p.grey}}
+		}
+		if n := m.commentCount(); n > 0 {
+			if len(out) > 0 {
+				out = append(out, span{text: "  "})
+			}
+			out = append(out, span{text: fmt.Sprintf("comments %d", n), fg: m.p.peach})
+		}
+		if len(out) > 0 {
+			return out
+		}
 	}
 	text, id := "", m.open
 	switch m.screen() {
@@ -906,7 +925,7 @@ func (m *Model) helpLines() []line {
 	right := []hint{
 		{"h l", "previous, next page of a review"}, {"^h ^l tab", "left side, right side"}, {"^e ^y", "scroll by a line"},
 		{"a", "approve plan, accept code"}, {"s", "send back with comments"}, {"i", "add or change comment"},
-		{"dd", "delete comment"}, {"[c ]c", "previous, next change"}, {"r", "resume, retry"}, {"x", "stop"},
+		{"dd", "delete comment"}, {"m", "mark the page as seen, or not seen"}, {"[c ]c", "previous, next change"}, {"r", "resume, retry"}, {"x", "stop"},
 		{"X", "delete the task"}, {"L", "log"}, {"?", "shortcuts"},
 	}
 	one := func(h hint) line {

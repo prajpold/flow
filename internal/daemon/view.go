@@ -71,7 +71,19 @@ func details(task state.Task, it *api.Item) error {
 		return err
 	}
 	it.Stamp = plan.Version(it.State.UpdatedAt.Format(time.RFC3339Nano), notes, drafts)
+	seen := task.Reviews()
+	it.Marks = seen.Stamp()
+	if it.State.Phase == api.HumanReview {
+		it.Seen, it.Pages = seen.Code.Count(it.State.CodeVersion())
+		if list, err := task.Notes(); err == nil {
+			it.Drafts = len(list)
+		}
+		return nil
+	}
 	if it.State.Phase == api.PlanReview {
+		if _, sha, _, err := task.Plan(); err == nil {
+			it.Seen, it.Pages = seen.Plan.Count(sha)
+		}
 		comments, err := task.Comments()
 		it.Drafts = len(comments.Drafts)
 		return err

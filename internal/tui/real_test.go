@@ -36,9 +36,9 @@ func TestPlanScreenOnARealTask(t *testing.T) {
 		}
 	}
 	text := ""
-	r := newReview()
+	r := review{column: planColumn}
 	r.cols, r.rows, r.p = 120, 44, newPalette(true)
-	r.set(pagesOf(d, 120, target{}, r.p))
+	r.set(pagesOf(d, nil, 120, target{}, r.p))
 	for i := range r.pages {
 		r.open(i)
 		lines, _ := r.view(40, "Say hello", nil)

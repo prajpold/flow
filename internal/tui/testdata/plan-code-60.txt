@@ -1,6 +1,6 @@
   flow            blocked 3   working 1   idle 1   done 1
             Reset a forgotten password by email
-                       ●  ●  ○  ○  ○
+                       ○  ●  ○  ○  ○
                      Steps  aml-service
      ──────────────────────────────────────────────────
     1  Add a table for reset tokens.
@@ -25,6 +25,6 @@
        ⋯ 6 more
 
         h l  page    j k  line    ^j ^k  scroll
-        ^h  plan    i  comment    q  list
+        ^h  plan    i  comment    m  seen    q  list
 
-  ~/tasks/reset/aml-service
+  seen 0/4
