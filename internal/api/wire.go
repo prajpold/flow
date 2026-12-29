@@ -269,6 +269,7 @@ type NewTask struct {
 	Repos       []string `json:"repos"`
 	Branch      string   `json:"branch,omitempty"`
 	Description string   `json:"description"`
+	MaxTracks   int      `json:"max_tracks,omitempty"`
 }
 
 type Target struct {

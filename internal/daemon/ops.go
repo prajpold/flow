@@ -339,7 +339,7 @@ func (s *Server) create(ctx context.Context, o *op, a api.NewTask) (any, error) 
 	o.describe(a)
 	s.kick()
 	c, err := s.New(ctx, host.NewTask{
-		Repos: a.Repos, Branch: a.Branch, Description: a.Description,
+		Repos: a.Repos, Branch: a.Branch, Description: a.Description, MaxTracks: a.MaxTracks,
 		Progress: func(text string) { o.add(api.Event{Progress: text}); s.kick() },
 	})
 	if err != nil {
@@ -363,7 +363,7 @@ func (s *Server) act(ctx context.Context, o *op, a api.Act) (any, error) {
 	case api.ActApprove:
 		return nil, e.Approve(ctx, a.Plan)
 	case api.ActReplan:
-		return nil, e.Replan(ctx, a.Text, a.Notes)
+		return nil, e.Replan(ctx, a.Text, a.Notes, a.MaxTracks)
 	case api.ActRework:
 		return nil, e.Rework(ctx, a.Text, a.Notes)
 	case api.ActVerify:

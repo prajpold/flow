@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/prajpold/flow/internal/split"
 )
 
 const (
@@ -39,6 +41,7 @@ type Plan struct {
 	APIDB      []Item         `json:"api_db"`
 	Tests      []Test         `json:"tests"`
 	OutOfScope []Item         `json:"out_of_scope"`
+	Split      *split.Split   `json:"split,omitempty"`
 }
 
 type Item struct {
@@ -218,7 +221,7 @@ func (p Plan) Quote(id string) (string, bool) {
 			return r.Name, true
 		}
 	}
-	return "", false
+	return p.trackQuote(id)
 }
 
 func (p Plan) Label(id string) string {
@@ -232,6 +235,9 @@ func (p Plan) Label(id string) string {
 		if s.ID == id {
 			return "Step " + strconv.Itoa(i+1)
 		}
+	}
+	if name, ok := strings.CutPrefix(id, trackID); ok {
+		return "Track " + name
 	}
 	kind, _, _ := strings.Cut(id, "-")
 	if name := names[kind]; name != "" {
@@ -265,6 +271,9 @@ func (p Plan) Order() []string {
 		out = append(out, t.ID)
 	}
 	items(p.OutOfScope)
+	for _, t := range p.Tracks() {
+		out = append(out, TrackID(t.Name))
+	}
 	return append(out, General)
 }
 

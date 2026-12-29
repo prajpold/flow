@@ -64,7 +64,7 @@ func (h Host) Task(slug string) (*engine.Engine, error) {
 		return nil, err
 	}
 	return &engine.Engine{
-		Store: h.Store(), Slug: slug, Timeouts: user.Timeouts, Slots: user.MaxParallelTasks,
+		Store: h.Store(), Slug: slug, Timeouts: user.Timeouts, Slots: user.MaxParallelAgents, Tracks: user.MaxTracksPerTask,
 		Host: tasks{h, user, provider},
 	}, nil
 }

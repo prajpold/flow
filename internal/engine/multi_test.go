@@ -198,7 +198,7 @@ func TestPlanningNeedsCleanDirectories(t *testing.T) {
 	}
 	refused(func() error { return approve(t.Context(), e) }, state.PlanReview)
 	w.onPlan = func(context.Context) (string, error) { return "", nil }
-	w.wantBlocked(e, e.Replan(t.Context(), "again", nil), state.PlanMissing)
+	w.wantBlocked(e, e.Replan(t.Context(), "again", nil, 0), state.PlanMissing)
 	refused(func() error { return e.Resume(t.Context(), "") }, state.Blocked)
 
 	w.onPlan = nil

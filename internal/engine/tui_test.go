@@ -17,7 +17,7 @@ func TestReplanKeepsNotesAcrossInterruption(t *testing.T) {
 	ctx := t.Context()
 	w.planned(e)
 	task := e.Store.Task(slug)
-	wantCode(t, e.Replan(ctx, " ", nil), 2)
+	wantCode(t, e.Replan(ctx, " ", nil, 0), 2)
 	comments, err := e.Draft(ctx, plan.Comment{ID: "step-1", Revision: 1, Text: "use the old API"})
 	must(t, err)
 	if len(comments.Drafts) != 1 || comments.Drafts[0].Quote != "Change project." {
@@ -26,7 +26,7 @@ func TestReplanKeepsNotesAcrossInterruption(t *testing.T) {
 	w.onPlan = func(context.Context) (string, error) {
 		return "", &ClaudeFailure{Reason: state.UsageLimit, Message: "limit"}
 	}
-	w.wantBlocked(e, e.Replan(ctx, "shorter", nil), state.UsageLimit)
+	w.wantBlocked(e, e.Replan(ctx, "shorter", nil, 0), state.UsageLimit)
 	_, err = e.Draft(ctx, plan.Comment{ID: "step-1", Revision: 1, Text: "too late"})
 	wantCode(t, err, 2)
 	if c, err := task.Comments(); len(c.Drafts) != 0 || len(c.SentFor(1)) != 2 || err != nil {
@@ -197,8 +197,8 @@ func TestSeenVersions(t *testing.T) {
 	must(t, err)
 	_, err = e.Draft(ctx, plan.Comment{ID: "step-1", Revision: 1, Text: "y"})
 	wantErr(t, err, api.CodeNoteConflict)
-	wantErr(t, e.Replan(ctx, "", []api.Ref{}), api.CodeNotesChanged)
-	must(t, e.Replan(ctx, "", api.DraftRefs(comments.Drafts)))
+	wantErr(t, e.Replan(ctx, "", []api.Ref{}, 0), api.CodeNotesChanged)
+	must(t, e.Replan(ctx, "", api.DraftRefs(comments.Drafts), 0))
 	must(t, approve(ctx, e))
 
 	_, err = e.SaveNote(ctx, api.Note{ID: "a", File: "a.go", Line: 1, Text: "one"})

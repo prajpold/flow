@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prajpold/flow/internal/config"
 	"github.com/prajpold/flow/internal/openspec"
 	"github.com/prajpold/flow/internal/plan"
 	"github.com/prajpold/flow/internal/state"
@@ -107,6 +109,7 @@ func (s *session) plan(ctx context.Context) error {
 	if err := s.task.Keep(time.Now(), state.PlanFile); err != nil {
 		return err
 	}
+	draft.plan.Divide(s.tracks())
 	if err := s.task.SavePlan(draft.plan); err != nil {
 		return err
 	}
@@ -117,6 +120,21 @@ func (s *session) plan(ctx context.Context) error {
 	return s.task.Archive(time.Now(), state.HintFile)
 }
 
+func (s *session) tracks() int {
+	return cmp.Or(s.st.MaxTracks, s.Tracks, config.DefaultUser().MaxTracksPerTask)
+}
+
+func (s *session) divideAgain(p plan.Plan, tracks int) error {
+	if err := s.task.Keep(time.Now(), state.PlanFile); err != nil {
+		return err
+	}
+	p.Divide(tracks)
+	if err := s.task.SavePlan(p); err != nil {
+		return err
+	}
+	return s.update(func(st *state.State) { st.MaxTracks = tracks })
+}
+
 func (s *session) planRequest() (req PlanRequest, previous *plan.Plan, err error) {
 	if req.Task, err = s.task.Read(state.TaskFile); err != nil {
 		return req, nil, err
@@ -124,6 +142,7 @@ func (s *session) planRequest() (req PlanRequest, previous *plan.Plan, err error
 	if req.Hint, err = s.task.Read(state.HintFile); err != nil {
 		return req, nil, err
 	}
+	req.Tracks = s.tracks()
 	p, _, found, err := s.task.Plan()
 	if err != nil || !found {
 		return req, nil, err

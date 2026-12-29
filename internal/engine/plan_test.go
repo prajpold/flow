@@ -148,7 +148,7 @@ func TestReplanOfAPlanBeforeTracks(t *testing.T) {
 	data, err := json.Marshal(saved)
 	must(t, err)
 	must(t, task.Write(state.PlanFile, data))
-	must(t, e.Replan(t.Context(), "shorter", nil))
+	must(t, e.Replan(t.Context(), "shorter", nil, 0))
 	w.wantPhase(e, state.PlanReview)
 	if p, _, _, err := task.Plan(); err != nil || p.Revision != 2 || p.Steps[0].Track != "work" {
 		t.Fatal(p, err)
@@ -278,7 +278,7 @@ func TestTaskOfAnOlderFlow(t *testing.T) {
 		}
 		must(t, os.WriteFile(file, data, 0o600))
 		for name, run := range map[string]func() error{
-			"approve": func() error { return approve(t.Context(), e) }, "replan": func() error { return e.Replan(t.Context(), "x", nil) },
+			"approve": func() error { return approve(t.Context(), e) }, "replan": func() error { return e.Replan(t.Context(), "x", nil, 0) },
 			"resume": func() error { return e.Resume(t.Context(), "x") }, "rework": func() error { return e.Rework(t.Context(), "x", nil) },
 			"verify": func() error { return e.Verify(t.Context()) }, "done": func() error { return accept(t.Context(), e, true) },
 		} {

@@ -36,13 +36,20 @@ func (a *app) addCommands(root *cobra.Command) {
 		func(ctx context.Context, _ []string) error { return a.reset(ctx, forceReset) })
 	reset.Flags().BoolVar(&forceReset, "force", false, "drops agent work that did not leave the sandbox")
 
-	plan := command(`plan "<description>" [--repo <name>]... [--branch <name>]`, "starts a task on its own branch: the agent prepares a plan", 1, 1,
+	plan := command(`plan "<description>" [--repo <name>]... [--branch <name>] [--max-tracks <n>]`, "starts a task on its own branch: the agent prepares a plan", 1, 1,
 		func(ctx context.Context, args []string) error {
 			n.Description = args[0]
 			return a.plan(ctx, n)
 		})
 	plan.Flags().StringArrayVar(&n.Repos, "repo", nil, "uses this repository, name or owner/name, repeat it for several, the first one is the main one")
 	plan.Flags().StringVar(&n.Branch, "branch", "", "names the task branch, by default the name comes from the description")
+
+	plan.Flags().IntVar(&n.MaxTracks, "max-tracks", 0, "divides the plan into at most this many tracks, 1 to 12")
+
+	var tracks int
+	replan := command(`replan ["<notes>"] [--max-tracks <n>]`, "sends the plan back with your comments", 0, 1,
+		func(ctx context.Context, args []string) error { return a.replan(ctx, strings.Join(args, ""), tracks) })
+	replan.Flags().IntVar(&tracks, "max-tracks", 0, "changes the limit of tracks, 1 to 12; without comments flow only divides the same plan again")
 
 	showPlan := command("show-plan [--json]", "prints the plan with its evidence and comments", 0, 0,
 		func(ctx context.Context, _ []string) error { return a.showPlan(ctx, planJSON) })
@@ -63,10 +70,7 @@ func (a *app) addCommands(root *cobra.Command) {
 		a.sandboxCommand(),
 		plan,
 		showPlan,
-		command(`replan ["<notes>"]`, "sends the plan back with your comments", 0, 1,
-			func(ctx context.Context, args []string) error {
-				return a.work(ctx, api.ActReplan, strings.Join(args, ""))
-			}),
+		replan,
 		command("approve", "accepts the plan: implementation, tests, review and fixes", 0, 0,
 			func(ctx context.Context, _ []string) error { return a.work(ctx, api.ActApprove, "") }),
 		command("verify", "repeats tests and review, for example after a manual fix", 0, 0,

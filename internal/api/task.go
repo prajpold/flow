@@ -92,6 +92,7 @@ type State struct {
 	Round         int     `json:"round"`
 	LoopCount     int     `json:"loop_count"`
 	MaxLoops      int     `json:"max_loops"`
+	MaxTracks     int     `json:"max_tracks,omitempty"`
 	PlanRevision  int     `json:"plan_revision"`
 	PlanSHA       string  `json:"plan_sha256"`
 	Change        string  `json:"change"`

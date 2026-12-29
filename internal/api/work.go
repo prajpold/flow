@@ -170,11 +170,12 @@ type PlanData struct {
 func (d PlanData) Ref() PlanRef { return PlanRef{d.View.Plan.Revision, d.View.SHA} }
 
 type Act struct {
-	Task    string   `json:"task"`
-	Action  Action   `json:"action"`
-	Text    string   `json:"text,omitempty"`
-	Force   bool     `json:"force,omitempty"`
-	Plan    PlanRef  `json:"plan"`
-	Notes   []Ref    `json:"notes"`
-	Commits []Commit `json:"commits"`
+	Task      string   `json:"task"`
+	Action    Action   `json:"action"`
+	Text      string   `json:"text,omitempty"`
+	Force     bool     `json:"force,omitempty"`
+	MaxTracks int      `json:"max_tracks,omitempty"`
+	Plan      PlanRef  `json:"plan"`
+	Notes     []Ref    `json:"notes"`
+	Commits   []Commit `json:"commits"`
 }

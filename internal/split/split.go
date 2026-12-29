@@ -17,6 +17,7 @@ const (
 	ByFile        = "file"
 	ByLimit       = "limit"
 
+	Older       = "older"
 	NoTracks    = "no_tracks"
 	Small       = "small"
 	LimitOne    = "limit_one"

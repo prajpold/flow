@@ -122,7 +122,7 @@ What goes where:
 - behavior (Capabilities and delta specs): changes of the requirements of the system, explained below.
 - Empty lists are fine. Steps and tests have at most 60 elements, every other list at most 20.
 
-A track is a group of steps that makes sense as one piece for its own review:
+A track is a group of steps that makes sense as one piece for its own agent and automatic review:
 - track is its short name of at most 40 characters, made of lowercase letters, digits and hyphens, for example login-api. Steps with the same name belong to the same track. A small plan may have one track.
 - One track concerns one repository, so give tracks in different repositories different names.
 - The tests of a track must pass without the tracks it does not wait for. A track waits for another one when one of its steps needs a step of that track.
@@ -172,6 +172,11 @@ func planPrompt(req engine.PlanRequest, at place) string {
 	p.repos(at.repos, "Read the rules and code of each repository the task concerns, and run openspec in its directory. In the repo fields use only the names above.")
 	if len(at.repos) == 1 {
 		p.text("In the repo fields write: " + at.repos[0].Name)
+	}
+	if req.Tracks == 1 {
+		p.text("The human wants one track, so give every step of a repository the same track name.")
+	} else if req.Tracks > 1 {
+		p.text(fmt.Sprintf("Propose at most %d tracks. flow joins tracks that share a file or need each other, and the smallest ones when there are too many.", req.Tracks))
 	}
 	if req.Previous != "" {
 		p.text("This plan replaces the previous one. In ref give the id of the element of the previous plan that this element keeps or changes, and null for a new element. Keep what the human did not question. Carry out every comment of the human; a comment names the id of its element, with the file and line, the scenario or the field when it is about one of them, and quotes its text, or is general. A plan from an older version of flow has empty track, files and needs and no step in behavior: fill them in.")

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ type Engine struct {
 	NewConfigs []config.Repo
 	Timeouts   config.Timeouts
 	Slots      int
+	Tracks     int
 
 	Host Host
 
@@ -422,7 +424,12 @@ func (e *Engine) Approve(ctx context.Context, seen api.PlanRef) error {
 	})
 }
 
-func (e *Engine) Replan(ctx context.Context, notes string, seen []api.Ref) error {
+func (e *Engine) Replan(ctx context.Context, notes string, seen []api.Ref, tracks int) error {
+	if tracks != 0 {
+		if err := config.CheckTracks("--max-tracks", tracks); err != nil {
+			return usage("%v", err)
+		}
+	}
 	return e.withTask(ctx, state.ActReplan, func(ctx context.Context, s *session) error {
 		if err := s.lockNotes(ctx); err != nil {
 			return err
@@ -439,6 +446,9 @@ func (e *Engine) Replan(ctx context.Context, notes string, seen []api.Ref) error
 			return err
 		}
 		if comments.Send(p, notes); len(comments.SentFor(p.Revision)) == 0 {
+			if tracks != 0 && len(p.Steps) > 0 {
+				return s.divideAgain(p, tracks)
+			}
 			return usage("no comments; write them in flow tui or use flow replan \"<notes>\"")
 		}
 		if err := s.requireAllClean(ctx); err != nil {
@@ -447,7 +457,7 @@ func (e *Engine) Replan(ctx context.Context, notes string, seen []api.Ref) error
 		if err := s.task.SaveComments(comments); err != nil {
 			return err
 		}
-		return s.start(ctx, func(st *state.State) { st.Phase = state.Plan })
+		return s.start(ctx, func(st *state.State) { st.Phase, st.MaxTracks = state.Plan, cmp.Or(tracks, st.MaxTracks) })
 	})
 }
 

@@ -53,19 +53,22 @@ type Sandbox struct {
 }
 
 type User struct {
-	AuthMode         string   `json:"auth_mode"`
-	MaxParallelTasks int      `json:"max_parallel_tasks"`
-	Sandbox          Sandbox  `json:"sandbox"`
-	ClaudeExtraArgs  []string `json:"claude_extra_args"`
-	Timeouts         Timeouts `json:"timeouts"`
+	AuthMode          string   `json:"auth_mode"`
+	MaxParallelAgents int      `json:"max_parallel_agents"`
+	MaxParallelTasks  int      `json:"max_parallel_tasks"`
+	MaxTracksPerTask  int      `json:"max_tracks_per_task"`
+	Sandbox           Sandbox  `json:"sandbox"`
+	ClaudeExtraArgs   []string `json:"claude_extra_args"`
+	Timeouts          Timeouts `json:"timeouts"`
 }
 
 func DefaultUser() User {
 	min := func(n int) Duration { return Duration(time.Duration(n) * time.Minute) }
 	return User{
-		AuthMode:         Subscription,
-		MaxParallelTasks: 2,
-		Sandbox:          Sandbox{Memory: "8g", CPUs: 6, Disk: "30g", DockerDisk: "15g"},
+		AuthMode:          Subscription,
+		MaxParallelAgents: 2,
+		MaxTracksPerTask:  4,
+		Sandbox:           Sandbox{Memory: "8g", CPUs: 6, Disk: "30g", DockerDisk: "15g"},
 		Timeouts: Timeouts{
 			Setup: min(15), Plan: min(30), Implement: min(60),
 			Tests: min(20), Review: min(20), Fix: min(30),
@@ -93,11 +96,35 @@ func LoadUser(path string) (User, error) {
 	return u, nil
 }
 
+const (
+	MaxTracks = 12
+	unset     = -1 << 31
+)
+
+func CheckTracks(name string, n int) error {
+	if n < 1 || n > MaxTracks {
+		return fmt.Errorf("%s must be from 1 to %d, got %d", name, MaxTracks, n)
+	}
+	return nil
+}
+
 func ParseUser(data []byte) (User, error) {
 	u := DefaultUser()
+	agents := u.MaxParallelAgents
+	u.MaxParallelAgents, u.MaxParallelTasks = unset, unset
 	if err := decodeStrict(data, &u); err != nil {
 		return User{}, err
 	}
+	name := "max_parallel_agents"
+	switch {
+	case u.MaxParallelAgents != unset && u.MaxParallelTasks != unset:
+		return User{}, errors.New("max_parallel_tasks is the old name of max_parallel_agents, use only the new one")
+	case u.MaxParallelTasks != unset:
+		name, agents = "max_parallel_tasks", u.MaxParallelTasks
+	case u.MaxParallelAgents != unset:
+		agents = u.MaxParallelAgents
+	}
+	u.MaxParallelAgents, u.MaxParallelTasks = agents, 0
 	if u.AuthMode != Subscription {
 		return User{}, fmt.Errorf("auth_mode %q is not supported, the only value is %q", u.AuthMode, Subscription)
 	}
@@ -106,8 +133,11 @@ func ParseUser(data []byte) (User, error) {
 			return User{}, fmt.Errorf("claude_extra_args must not contain %s, flow sets this option", name)
 		}
 	}
-	if u.MaxParallelTasks < 1 {
-		return User{}, fmt.Errorf("max_parallel_tasks must be at least 1, got %d", u.MaxParallelTasks)
+	if u.MaxParallelAgents < 1 {
+		return User{}, fmt.Errorf("%s must be at least 1, got %d", name, u.MaxParallelAgents)
+	}
+	if err := CheckTracks("max_tracks_per_task", u.MaxTracksPerTask); err != nil {
+		return User{}, err
 	}
 	if !memory.MatchString(u.Sandbox.Memory) {
 		return User{}, fmt.Errorf("sandbox.memory must be a size, for example \"8g\", got %q", u.Sandbox.Memory)

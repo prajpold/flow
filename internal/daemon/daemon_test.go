@@ -372,7 +372,7 @@ func TestStartedDaemonFinishesTheDeletion(t *testing.T) {
 	daemontest.Must(t, l.Store().Task(slug).MarkRemoving())
 	e, err := l.Task(slug)
 	daemontest.Must(t, err)
-	if err := e.Replan(t.Context(), "again", nil); err == nil || !strings.Contains(err.Error(), "being deleted") {
+	if err := e.Replan(t.Context(), "again", nil, 0); err == nil || !strings.Contains(err.Error(), "being deleted") {
 		t.Fatal(err)
 	}
 	_, err = c.Connect(t.Context())
@@ -541,8 +541,8 @@ func TestTaskStoppedInTheQueueIsKept(t *testing.T) {
 	l := daemontest.New(t, "api")
 	c := l.Client()
 	var slots []func()
-	for range config.DefaultUser().MaxParallelTasks {
-		release, err := l.Store().Slot(t.Context(), config.DefaultUser().MaxParallelTasks, nil, func() error { return nil })
+	for range config.DefaultUser().MaxParallelAgents {
+		release, err := l.Store().Slot(t.Context(), config.DefaultUser().MaxParallelAgents, nil, func() error { return nil })
 		daemontest.Must(t, err)
 		slots = append(slots, release)
 	}

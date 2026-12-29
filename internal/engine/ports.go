@@ -111,6 +111,7 @@ type Call struct {
 type PlanRequest struct {
 	Call
 	Task     string
+	Tracks   int
 	Guides   []RepoGuides
 	Previous string
 	Comments string

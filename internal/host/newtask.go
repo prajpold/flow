@@ -25,6 +25,7 @@ type NewTask struct {
 	Repos       []string
 	Branch      string
 	Description string
+	MaxTracks   int
 	Progress    func(text string)
 }
 
@@ -52,6 +53,11 @@ func (h Host) NewTask(ctx context.Context, n NewTask) (_ *Created, err error) {
 	}
 	if _, _, err := gitx.Identity(ctx); err != nil {
 		return nil, usage("%v", err)
+	}
+	if n.MaxTracks != 0 {
+		if err := config.CheckTracks("--max-tracks", n.MaxTracks); err != nil {
+			return nil, usage("%v", err)
+		}
 	}
 	if n.Branch != "" {
 		if err := validBranch(ctx, n.Branch); err != nil {
@@ -115,7 +121,7 @@ func (h Host) NewTask(ctx context.Context, n NewTask) (_ *Created, err error) {
 	if c.Engine, err = h.Task(slug); err != nil {
 		return nil, err
 	}
-	c.New = state.State{Branch: branch, Title: name.Title}
+	c.New = state.State{Branch: branch, Title: name.Title, MaxTracks: n.MaxTracks}
 	for i := range c.sources {
 		s := &c.sources[i]
 		if err := h.locked(ctx, s.state.ID, func() error {

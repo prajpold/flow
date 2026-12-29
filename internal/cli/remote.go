@@ -113,6 +113,14 @@ func (a *app) work(ctx context.Context, action api.Action, text string) error {
 	return a.finish(ctx, act.Task, a.act(ctx, act))
 }
 
+func (a *app) replan(ctx context.Context, text string, tracks int) error {
+	t, err := a.target(ctx, api.ActReplan)
+	if err != nil {
+		return err
+	}
+	return a.finish(ctx, t.State.Slug, a.act(ctx, api.Act{Task: t.State.Slug, Action: api.ActReplan, Text: text, MaxTracks: tracks}))
+}
+
 func (a *app) finish(ctx context.Context, slug string, err error) error {
 	if code := api.CodeOf(err); err != nil && code != api.CodeBlocked || slug == "" {
 		return err
