@@ -121,6 +121,8 @@ flow files set --repo name .env < .env
 
 `flow tui` shows all tasks. You act in three places: the prompt, the plan and the code. Everything in between runs on its own, for several tasks at once.
 
+The review of the code follows the plan: a page for every step with the files it names, then the tests, the requirements in `openspec/`, the files outside the plan, and a summary. A file named by several steps is on the page of the first one, and critical files come first with `!`.
+
 The top bar counts the tasks, each of them once: `blocked` waits for you, `working` has an agent or tests running, `idle` waits in the queue or was stopped by you, `done` is finished. The bottom bar shows the worktree. It has a place for the 5-hour and 7-day limits of Claude, which stays empty for now, because flow does not read them yet.
 
 | Keys | What they do |
@@ -133,13 +135,13 @@ The top bar counts the tasks, each of them once: `blocked` waits for you, `worki
 | Space Space | find a task from any screen; Tab changes the state, Enter opens the task |
 | Space `d` | back to the list from any screen |
 | arrows, Space, letters | among the repositories: move, select, filter |
-| `h` `l` | in the plan: previous, next page; `gg` and `G` open the first and the last one |
-| `^h` `^l` or Tab, also Esc and Enter | in the plan: go to the left side with the points, or to the right side with the code, the behavior and the tests of a point |
-| `^e` `^y` | in the plan: scroll by one line |
-| `a` | in the summary of the plan: approve it after one question; in the code: accept it and merge it on GitHub after one question; code that changed after the last check has to pass tests and review again |
-| `i`, `dd` | add or change a comment on the selected place, delete it: a part of the plan, a line of its code, a scenario, or a line of the code in the review |
-| `s` | in the summary of the plan: send it back with all your comments, or write a general one when there are none; in the code: send it back with your comments |
-| `J` `K` | next, previous file |
+| `h` `l` | in the plan and the code: previous, next page; `gg` and `G` open the first and the last one |
+| `^h` `^l` or Tab, also Esc and Enter | in the plan and the code: go to the left side with the points or files, or to the right side with the code. In a window below 112 columns the review of the code shows only the changes, with the step above them |
+| `^e` `^y` | in the plan and the code: scroll by one line |
+| `a` | in the summary of the plan: approve it after one question; in the summary of the code: accept it and merge it on GitHub after one question; code that changed after the last check has to pass tests and review again |
+| `i`, `dd` | add or change a comment on the selected place, delete it: a part of the plan, a line of its code, a scenario, a changed line or a whole file |
+| `s` | in the summary of the plan or the code: send it back with all your comments, or write a general one when there are none; Enter on a comment goes to its place |
+| `]c` `[c` | next, previous change in the code |
 | `x`, `r` | stop the work, resume it |
 | `i` | on a stuck task: resume it with a hint |
 | `X` | on the list: delete the task after one question; its worktree and uncommitted changes disappear, the branch stays |

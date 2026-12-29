@@ -50,7 +50,7 @@ type field struct {
 	saving  bool
 	unsaved bool
 	inline  bool
-	target  target
+	ref     any
 }
 
 type saver func(ctx context.Context, version, text string) (saved, error)
@@ -108,11 +108,8 @@ type Model struct {
 
 	data    taskData
 	dataSeq int
-	body    rows
 	bodyKey string
 	noteRev int
-	file    int
-	fileCur map[string]pager
 
 	review      review
 	reviewOf    string
@@ -146,6 +143,9 @@ type taskData struct {
 	notes   []api.Note
 	code    *codeView
 	problem string
+
+	about        plan.Plan
+	aboutProblem string
 }
 
 type (
@@ -208,7 +208,7 @@ type (
 func New(ctx context.Context, b Backend) *Model {
 	m := &Model{
 		ctx: ctx, b: b, now: time.Now, w: 80, h: 24, dark: true,
-		jobs: map[string]job{}, wg: &sync.WaitGroup{}, fileCur: map[string]pager{}, seen: map[string]map[string]bool{},
+		jobs: map[string]job{}, wg: &sync.WaitGroup{}, seen: map[string]map[string]bool{},
 	}
 	m.p = newPalette(m.dark)
 	m.draft = m.newArea()
@@ -513,13 +513,13 @@ func (m *Model) load(force bool) tea.Cmd {
 	m.data = taskData{slug: st.Slug, stamp: it.Stamp, phase: st.Phase}
 	if keep {
 		m.data.plan, m.data.code, m.data.notes, m.data.loaded = old.plan, old.code, old.notes, old.loaded
+		m.data.about, m.data.aboutProblem = old.about, old.aboutProblem
 	} else {
-		m.body, m.file, m.fileCur = rows{}, 0, map[string]pager{}
-		m.reviewOf = ""
+		m.reviewOf, m.review = "", review{}
 	}
 	m.bodyKey = ""
 	m.dataSeq++
-	seq, b, ctx, data := m.dataSeq, m.b, m.ctx, m.data
+	seq, b, ctx, data, colors := m.dataSeq, m.b, m.ctx, m.data, m.p
 	return func() tea.Msg {
 		data.loaded, data.problem = true, ""
 		var err error
@@ -529,7 +529,13 @@ func (m *Model) load(force bool) tea.Cmd {
 			} else {
 				var list []api.RepoCode
 				if list, err = b.Code(ctx, data.slug); err == nil {
-					data.code = newCode(list)
+					data.code, data.about, data.aboutProblem = newCode(list), plan.Plan{}, ""
+					data.code.colorAll(colors)
+					if d, err := b.Plan(ctx, data.slug); err != nil {
+						data.aboutProblem = err.Error()
+					} else {
+						data.about = d.View.Plan
+					}
 				}
 			}
 		}
@@ -545,9 +551,6 @@ func (m *Model) gotData(msg dataMsg) {
 		return
 	}
 	m.data, m.bodyKey = msg.data, ""
-	if m.data.code != nil {
-		m.file = max(0, min(m.file, len(m.data.code.files)-1))
-	}
 }
 
 func (m *Model) followLog() tea.Cmd {
@@ -762,8 +765,7 @@ func (m *Model) previewed(msg previewMsg) tea.Cmd {
 	many := len(it.State.Repos) > 1
 	critical := 0
 	for _, r := range msg.info.Repos {
-		i := slices.IndexFunc(m.data.code.repos, func(c api.RepoCode) bool { return c.Name == r.Name })
-		if i < 0 || m.data.code.repos[i].Head != r.Commit {
+		if head, known := m.data.code.head(r.Name); !known || head != r.Commit {
 			m.notice = "The code changed since you opened it. Look at it again before you accept."
 			return m.load(true)
 		}
@@ -783,6 +785,7 @@ func (m *Model) previewed(msg previewMsg) tea.Cmd {
 	if critical > 0 {
 		warnings = append(warnings, plural(critical, "critical file"))
 	}
+	warnings = append(warnings, m.unseenWarnings()...)
 	if n := len(m.data.notes); n > 0 {
 		warnings = append(warnings, plural(n, "comment")+" not sent")
 	}

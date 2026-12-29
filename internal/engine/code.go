@@ -32,6 +32,11 @@ func (e *Engine) Code(ctx context.Context) ([]RepoCode, error) {
 			return err
 		}
 		c.Diff, c.Files, c.Critical = diff.Text, diff.Files, s.cfg[i].CriticalFiles(diff.Files)
+		for _, f := range diff.Files {
+			if isTestFile(f) {
+				c.Tests = append(c.Tests, f)
+			}
+		}
 		out = append(out, c)
 		return nil
 	})

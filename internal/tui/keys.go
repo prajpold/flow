@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"slices"
 	"strings"
@@ -154,7 +153,7 @@ func (m *Model) key(msg tea.KeyPressMsg) tea.Cmd {
 	}
 	double := m.prev + k
 	m.prev = ""
-	if k == "g" || k == "d" && on != screenList {
+	if k == "g" || k == "d" && on != screenList || (k == "]" || k == "[") && on == screenCode {
 		m.prev = k
 	}
 	if k == "?" {
@@ -349,6 +348,9 @@ func (m *Model) taskKey(k, double string) tea.Cmd {
 	it, _ := m.item(m.open)
 	on := m.screen()
 	if m.reviewReady() {
+		if on == screenCode {
+			return m.codeKey(it, k, double)
+		}
 		return m.planKey(it, k, double)
 	}
 	switch k {
@@ -393,11 +395,6 @@ func (m *Model) taskKey(k, double string) tea.Cmd {
 			m.peek = true
 			return m.load(false)
 		}
-	case screenCode:
-		if !m.data.loaded || m.data.slug != m.open || m.motion(&m.body, k, double) {
-			return nil
-		}
-		return m.reviewKey(it, k, double)
 	}
 	return nil
 }
@@ -408,86 +405,6 @@ func (m *Model) canHint(it api.Item) bool {
 
 func (m *Model) canAccept(it api.Item) bool {
 	return m.can(it, api.ActDone) || m.can(it, api.ActMerge)
-}
-
-func (m *Model) reviewKey(it api.Item, k, double string) tea.Cmd {
-	const back = api.ActRework
-	switch k {
-	case "J", "K":
-		if m.data.code != nil {
-			step := 1
-			if k == "K" {
-				step = -1
-			}
-			next := max(0, min(m.file+step, len(m.data.code.files)-1))
-			if next != m.file {
-				m.fileCur[m.fileKey()] = m.body.pager
-				m.file = next
-				m.body = rows{pager: m.fileCur[m.fileKey()]}
-			}
-		}
-	case "a":
-		if !m.canAccept(it) || m.data.problem != "" {
-			return nil
-		}
-		return m.preview(it)
-	case "s":
-		if !m.can(it, back) {
-			return nil
-		}
-		if len(m.data.notes) > 0 {
-			return m.start(it, back, "")
-		}
-		return m.edit("Notes", "", func(text string) tea.Cmd {
-			if text == "" {
-				return nil
-			}
-			return m.start(it, back, text)
-		})
-	case "i", "enter":
-		if m.can(it, back) {
-			return m.editNote()
-		}
-	case "d":
-		if r := m.body.current(); double == "dd" && r != nil && len(r.notes) > 0 && m.can(it, back) {
-			m.prev = ""
-			note := m.data.notes[r.notes[0]]
-			return m.save(&field{version: note.Version, save: m.noteSaver(note)}, "")
-		}
-	}
-	return nil
-}
-
-func (m *Model) fileKey() string {
-	f := m.data.code.files[m.file]
-	return m.data.code.repo(f) + "\x00" + f.name
-}
-
-func (m *Model) editNote() tea.Cmd {
-	r := m.body.current()
-	if r == nil {
-		return nil
-	}
-	target := *r
-	note := api.Note{ID: rand.Text()}
-	if len(target.notes) > 0 {
-		note = m.data.notes[target.notes[0]]
-	}
-	if target.line > 0 {
-		note.Line, note.Quote, note.Old = target.line, target.quote, target.old
-		f := m.data.code.files[m.file]
-		note.Repo, note.File = m.data.code.repo(f), f.name
-	}
-	return m.comment(note.Version, note.Text, m.noteSaver(note))
-}
-
-func (m *Model) noteSaver(note api.Note) saver {
-	b, slug := m.b, m.data.slug
-	return func(ctx context.Context, version, text string) (saved, error) {
-		note.Version, note.Text = version, text
-		notes, err := b.SaveNote(ctx, slug, note)
-		return saved{slug: slug, notes: &notes}, err
-	}
 }
 
 func (m *Model) save(f *field, text string) tea.Cmd {

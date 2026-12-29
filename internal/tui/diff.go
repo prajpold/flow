@@ -9,6 +9,7 @@ import (
 
 	"github.com/alecthomas/chroma/v2"
 	"github.com/alecthomas/chroma/v2/lexers"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/prajpold/flow/internal/api"
 )
@@ -17,6 +18,8 @@ type diffLine struct {
 	kind     byte
 	old, new int
 	text     string
+	from, to int
+	start    bool
 }
 
 func (d diffLine) number() int {
@@ -31,13 +34,19 @@ type diffFile struct {
 	name     string
 	from     string
 	critical bool
+	test     bool
+	tag      string
 	lines    []diffLine
+
+	added, cut int
+	paint      map[int]line
 }
 
 type codeView struct {
 	repos      []api.RepoCode
 	files      []diffFile
 	added, cut int
+	painted    palette
 }
 
 const maxHighlight = 4000
@@ -52,14 +61,9 @@ func newCode(list []api.RepoCode) *codeView {
 			f := &files[j]
 			f.repo = i
 			f.critical = slices.Contains(r.Critical, f.name) || slices.Contains(r.Critical, f.from)
-			for _, l := range f.lines {
-				switch l.kind {
-				case '+':
-					c.added++
-				case '-':
-					c.cut++
-				}
-			}
+			f.test = slices.Contains(r.Tests, f.name)
+			f.finish()
+			c.added, c.cut = c.added+f.added, c.cut+f.cut
 		}
 		slices.SortStableFunc(files, func(a, b diffFile) int {
 			switch {
@@ -180,71 +184,167 @@ func (c *codeView) repo(f diffFile) string {
 	return c.repos[f.repo].Name
 }
 
-func (c *codeView) owns(i int, n api.Note) bool {
-	return n.File == c.files[i].name && n.Repo == c.repo(c.files[i])
-}
-
-func (c *codeView) shows(i int, n api.Note) bool {
-	if n.File == "" {
-		return false
+func (f *diffFile) finish() {
+	if f.from != f.name {
+		f.tag = "renamed from " + f.from
 	}
-	if c.owns(i, n) {
-		return true
-	}
-	for j := range c.files {
-		if c.owns(j, n) {
-			return false
-		}
-	}
-	return i == 0
-}
-
-func diffRows(c *codeView, at int, notes []api.Note, width int, p palette) []row {
-	f := c.files[at]
-	same := func(l diffLine, n api.Note) bool {
-		return n.Old == (l.kind == '-') && n.Line == l.number() && clean(l.text) == n.Quote
-	}
-	marks := attach(notes, len(f.lines), func(n api.Note) (int, bool) {
-		if !c.owns(at, n) {
-			return 0, false
-		}
-		near := 0
-		for i, l := range f.lines {
-			if !strings.ContainsRune(" +-", rune(l.kind)) {
+	var lines []diffLine
+	for _, l := range f.lines {
+		if l.kind == 'i' {
+			switch {
+			case strings.HasPrefix(l.text, "new file mode"):
+				f.tag = "new"
+			case strings.HasPrefix(l.text, "deleted file mode"):
+				f.tag = "deleted"
+			}
+			if l.text == "new file mode 100644" || l.text == "deleted file mode 100644" || strings.HasPrefix(l.text, "rename from ") || strings.HasPrefix(l.text, "copy from ") {
 				continue
 			}
-			if same(l, n) {
-				return i, true
-			}
-			if l.number() <= n.Line {
-				near = i
-			}
 		}
-		return near, false
-	}, func(n api.Note) bool { return c.shows(at, n) })
-	paint := highlight(f, p)
-	var out []row
-	for i, l := range f.lines {
-		r := row{line: l.number(), old: l.kind == '-', quote: clean(l.text), notes: marks[i]}
-		switch l.kind {
-		case '@', 'i', '\\':
-			r.pick = len(marks[i]) > 0
-			r.lines = wrap(line{{text: clean(l.text), fg: p.grey}}, width, 0)
-		default:
-			r.pick = true
-			sign := span{text: string(l.kind) + " "}
-			switch l.kind {
-			case '+':
-				r.bg, sign.fg = p.added, p.green
+		lines = append(lines, l)
+	}
+	f.lines = lines
+	changed := func(i int) bool { return i >= 0 && i < len(lines) && (lines[i].kind == '+' || lines[i].kind == '-') }
+	for i := 0; i < len(lines); i++ {
+		if !changed(i) {
+			continue
+		}
+		lines[i].start = true
+		var before, after []*diffLine
+		for ; changed(i) || i < len(lines) && lines[i].kind == '\\'; i++ {
+			switch lines[i].kind {
 			case '-':
-				r.bg, sign.fg = p.removed, p.red
+				if len(after) > 0 {
+					pairUp(before, after)
+					before, after = nil, nil
+				}
+				before = append(before, &lines[i])
+				f.cut++
+			case '+':
+				after = append(after, &lines[i])
+				f.added++
 			}
-			r.lines = wrap(append(line{sign}, paint[i]...), width, 2)
 		}
-		out = append(out, r)
-		out = append(out, noteRows(notes, marks[i], func(n api.Note) bool { return !c.owns(at, n) || !same(l, n) }, width, p)...)
+		pairUp(before, after)
+	}
+}
+
+func pairUp(before, after []*diffLine) {
+	for i := range min(len(before), len(after)) {
+		a, b := clean(before[i].text), clean(after[i].text)
+		start, end := common(a, b)
+		if strings.TrimSpace(a[:start]+a[len(a)-end:]) == "" {
+			continue
+		}
+		before[i].from, before[i].to = start, len(a)-end
+		after[i].from, after[i].to = start, len(b)-end
+	}
+}
+
+func clusters(s string) (out []string) {
+	for s != "" {
+		g, _ := ansi.FirstGraphemeCluster(s, ansi.GraphemeWidth)
+		if g == "" {
+			return append(out, s)
+		}
+		out, s = append(out, g), s[len(g):]
 	}
 	return out
+}
+
+func common(a, b string) (start, end int) {
+	x, y := clusters(a), clusters(b)
+	for len(x) > 0 && len(y) > 0 && x[0] == y[0] {
+		start += len(x[0])
+		x, y = x[1:], y[1:]
+	}
+	for len(x) > 0 && len(y) > 0 && x[len(x)-1] == y[len(y)-1] {
+		end += len(x[len(x)-1])
+		x, y = x[:len(x)-1], y[:len(y)-1]
+	}
+	return start, end
+}
+
+func (c *codeView) colors(i int, p palette) map[int]line {
+	if c.painted != p {
+		c.painted = p
+		for j := range c.files {
+			c.files[j].paint = nil
+		}
+	}
+	f := &c.files[i]
+	if f.paint == nil {
+		f.paint = highlight(*f, p)
+		for j, l := range f.lines {
+			if l.to <= l.from {
+				continue
+			}
+			bg := p.addedMore
+			if l.kind == '-' {
+				bg = p.removedMore
+			}
+			head, rest := divide(f.paint[j], l.from)
+			mid, tail := divide(rest, l.to-l.from)
+			for k := range mid {
+				mid[k].bg = bg
+			}
+			f.paint[j] = append(append(append(line{}, head...), mid...), tail...)
+		}
+	}
+	return f.paint
+}
+
+func (c *codeView) colorAll(p palette) {
+	for i := range c.files {
+		c.colors(i, p)
+	}
+}
+
+type spot struct {
+	repo, file string
+	old        bool
+	line       int
+	quote      string
+	note       string
+}
+
+func (c *codeView) whole(i int) spot {
+	return spot{repo: c.repo(c.files[i]), file: c.files[i].name}
+}
+
+func (c *codeView) spot(i int, l diffLine) spot {
+	s := c.whole(i)
+	s.old, s.line, s.quote = l.kind == '-', l.number(), clean(l.text)
+	return s
+}
+
+func (d diffLine) code() bool { return d.kind == '+' || d.kind == '-' || d.kind == ' ' }
+
+func (c *codeView) anchor(n api.Note) (at spot, exact bool) {
+	if n.File == "" && n.Line == 0 && n.Quote == "" {
+		return spot{}, true
+	}
+	i := slices.IndexFunc(c.files, func(f diffFile) bool { return n.File == f.name && n.Repo == c.repo(f) })
+	if n.File == "" || i < 0 {
+		return spot{note: n.ID}, false
+	}
+	at = c.whole(i)
+	if n.Line == 0 {
+		return at, true
+	}
+	for _, l := range c.files[i].lines {
+		if !l.code() {
+			continue
+		}
+		one := c.spot(i, l)
+		if one.old == n.Old && one.line == n.Line && one.quote == n.Quote {
+			return one, true
+		}
+		if at.line == 0 || one.line <= n.Line {
+			at = one
+		}
+	}
+	return at, false
 }
 
 func highlight(f diffFile, p palette) map[int]line {

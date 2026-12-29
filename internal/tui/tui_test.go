@@ -87,13 +87,19 @@ var scenes = []struct {
 	{"queued", func(u *ui) { u.open("limits") }},
 	{"code", func(u *ui) {
 		u.open("mail")
-		u.keys("J", "j", "j", "i")
+		u.b.plans["mail"] = codePlan()
+		u.keys("esc")
+		u.open("mail")
+		u.keys("l", "j", "i")
 		u.typed("move this text to a template")
 		u.keys("enter")
 	}},
 	{"merge", func(u *ui) {
+		u.b.plans["mail"] = codePlan()
 		u.open("mail")
-		u.keys("a")
+		u.keys("i")
+		u.typed("use a uuid")
+		u.keys("enter", "G", "a")
 	}},
 	{"stuck", func(u *ui) { u.open("export") }},
 	{"hint", func(u *ui) {
@@ -361,46 +367,17 @@ func TestOutdatedNote(t *testing.T) {
 	u := newUI(t, 120, 30)
 	u.b.notes["mail"] = []api.Note{{Repo: "aml-service", File: "gone.go", Line: 3, Quote: "x", Text: "keep"}}
 	u.open("mail")
-	u.shows("outdated, gone.go: x", "│ keep")
-}
-
-func TestCodeNotes(t *testing.T) {
-	u := newUI(t, 120, 30)
-	u.open("mail")
-	u.shows("! 002.sql", "send.go", "form.go", "aml-panel", "+6", "−2", "✓ tests", "✗ review", "1/3", "~/tasks/mail/aml-service")
-	u.keys("J", "j", "i")
-	u.typed("why")
-	u.keys("enter", "j", "i")
-	u.typed("text")
-	u.keys("enter", "J", "j", "j", "i")
-	u.typed("panel")
-	u.keys("enter")
-	want := []api.Note{
-		{Repo: "aml-service", File: "internal/mail/send.go", Old: true, Line: 6, Quote: "    return post(to)", Text: "why"},
-		{Repo: "aml-service", File: "internal/mail/send.go", Line: 6, Quote: `    body := "crème 日本"`, Text: "text"},
-		{Repo: "aml-panel", File: "internal/mail/form.go", Line: 6, Quote: `    body := "crème 日本"`, Text: "panel"},
-	}
-	got := slices.Clone(u.b.notes["mail"])
-	for i := range got {
-		got[i].ID, got[i].Version = "", ""
-	}
-	if fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Fatalf("%+v", got)
-	}
-	u.shows("send back (3)", "3/3")
-	u.keys("J", "K", "K")
-	u.shows("1/3")
-	u.keys("s")
-	if got := u.b.called(); got != "act mail rework " {
-		t.Fatal(got)
-	}
+	u.keys("G")
+	u.shows("gone.go:3  x  no longer in the code", "│ keep")
 }
 
 func TestAccept(t *testing.T) {
 	u := newUI(t, 120, 30)
 	u.open("mail")
 	u.keys("a")
-	u.shows("merge and send to GitHub: aml-service → master, aml-panel → main? y/n", "aml-service master moved", "1 critical file")
+	u.shows("You accept and send back in the summary")
+	u.keys("G", "a")
+	u.shows("merge and send to GitHub: aml-service → master, aml-panel → main?", "aml-service master moved", "1 critical file")
 	u.keys("n", "a", "y")
 	if got := u.b.called(); got != "preview mail\npreview mail\nmerge mail" {
 		t.Fatal(got)
@@ -410,7 +387,7 @@ func TestAccept(t *testing.T) {
 	u = newUI(t, 120, 30)
 	u.open("mail")
 	u.b.err = fmt.Errorf("%w: merge master into feat/mail", errConflict)
-	u.keys("a")
+	u.keys("G", "a")
 	u.shows("merge master into feat/mail")
 	u.b.err = nil
 	u.b.info.Repos[1].Commit = "other"
@@ -423,7 +400,7 @@ func TestVerifyWhenCodeChanged(t *testing.T) {
 	u := newUI(t, 120, 30)
 	u.open("mail")
 	u.b.err = &api.Error{Code: api.CodeNeedsVerify, Message: "changed"}
-	u.keys("a")
+	u.keys("G", "a")
 	u.shows("run tests and review again? y/n", "the code changed after the last check")
 	u.keys("n")
 	if got := u.b.called(); got != "preview mail" {
@@ -441,8 +418,10 @@ func TestStuck(t *testing.T) {
 	u.shows("✗ The subscription limit is used up, it renews at 14:00.")
 	u.keys("l")
 	u.shows("002.sql")
+	u.hides("comment")
+	u.keys("G")
 	u.hides("accept", "send back")
-	u.keys("h")
+	u.keys("q")
 	u.shows("✗ The subscription")
 	u.keys("i")
 	u.typed("try again")
@@ -724,7 +703,7 @@ func TestNewNotesOfAnotherWindow(t *testing.T) {
 	u.b.notes["mail"] = []api.Note{{ID: "1", Repo: "aml-service", File: "gone.go", Line: 3, Quote: "x", Text: "old"}}
 	u.open("mail")
 	u.b.notes["mail"] = append(u.b.notes["mail"], api.Note{ID: "2", Repo: "aml-service", File: "gone.go", Line: 3, Quote: "x", Text: "their news"})
-	u.keys("s")
+	u.keys("G", "s")
 	u.shows("New comments came from another window", "their news", "send back (2)")
 	if len(u.b.act.Notes) != 1 {
 		t.Fatalf("%+v", u.b.act.Notes)

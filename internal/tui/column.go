@@ -19,6 +19,7 @@ type strip struct {
 type part struct {
 	id    string
 	ref   any
+	of    string
 	pick  bool
 	inset int
 	start bool
@@ -97,6 +98,35 @@ func (c *column) aim(ref any) bool {
 		c.cur = i
 	}
 	return i >= 0
+}
+
+func (c *column) jump(by int) {
+	for i := c.cur + by; i >= 0 && i < len(c.parts); i += by {
+		if c.parts[i].pick && c.parts[i].start {
+			c.cur = i
+			c.reveal(true)
+			return
+		}
+	}
+}
+
+func (c *column) show(of string) {
+	first := slices.IndexFunc(c.parts, func(x part) bool { return x.of == of })
+	if first < 0 {
+		return
+	}
+	mine := func(starts bool) int {
+		return slices.IndexFunc(c.parts, func(x part) bool { return x.of == of && x.pick && (x.start || !starts) })
+	}
+	if x := c.current(); x == nil || x.of != of {
+		if at := mine(true); at >= 0 {
+			c.cur = at
+		} else if at := mine(false); at >= 0 {
+			c.cur = at
+		}
+	}
+	rows := c.all()
+	c.top = c.clamp(slices.IndexFunc(rows, func(r drawn) bool { return r.part == first }), 0, len(rows), len(rows))
 }
 
 func (c *column) next(by int) int {

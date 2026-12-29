@@ -341,7 +341,7 @@ func (s *sidePage) code(at int, e plan.Evidence) {
 	}
 	paint := highlight(f, p)
 	for i, l := range f.lines {
-		rows := codeStrips(paint[i], fmt.Sprintf("%4d", l.new), s.x.f.right)
+		rows := codeStrips(paint[i], fmt.Sprintf("%4d", l.new), codeLead, s.x.f.right)
 		focus := l.new >= e.FocusStart && l.new <= e.FocusEnd
 		for j := range rows {
 			rows[j].number.fg, rows[j].bg = p.grey, p.code

@@ -4,18 +4,13 @@ import (
 	"image/color"
 
 	"charm.land/lipgloss/v2"
-
-	"github.com/prajpold/flow/internal/api"
 )
 
 type row struct {
 	lines []line
 	pick  bool
 	bg    color.Color
-	line  int
 	quote string
-	old   bool
-	notes []int
 }
 
 type rows struct {
@@ -94,42 +89,6 @@ func (r *rows) view(height, width int, cursor color.Color) []string {
 				out = append(out, l.render(width, bg))
 			}
 		}
-	}
-	return out
-}
-
-func attach(notes []api.Note, count int, find func(api.Note) (int, bool), mine func(api.Note) bool) map[int][]int {
-	at := map[int][]int{}
-	for i, n := range notes {
-		if count == 0 || !mine(n) {
-			continue
-		}
-		where, _ := find(n)
-		where = max(0, min(where, count-1))
-		at[where] = append(at[where], i)
-	}
-	return at
-}
-
-func noteRows(notes []api.Note, at []int, outdated func(api.Note) bool, width int, p palette) []row {
-	var out []row
-	for _, i := range at {
-		n := notes[i]
-		var r row
-		if outdated(n) {
-			where := "outdated: "
-			if n.File != "" {
-				where = "outdated, " + clean(n.File) + ": "
-			}
-			r.lines = append(r.lines, wrap(line{{text: where + clean(n.Quote), fg: p.grey}}, width-4, 0)...)
-		}
-		for _, s := range cleanLines(n.Text) {
-			r.lines = append(r.lines, wrap(line{{text: s, fg: p.text}}, width-4, 0)...)
-		}
-		for j := range r.lines {
-			r.lines[j] = append(line{{text: "  │ ", fg: p.peach}}, r.lines[j]...)
-		}
-		out = append(out, r)
 	}
 	return out
 }

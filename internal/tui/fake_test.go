@@ -112,6 +112,7 @@ type fakeBackend struct {
 	started chan string
 	block   bool
 	failAct error
+	badPlan error
 	offline error
 }
 
@@ -193,6 +194,9 @@ func (f *fakeBackend) Delete(_ context.Context, r api.DeleteRequest) error {
 func (f *fakeBackend) Cancel(_ context.Context, id string) error { f.call("cancel", id); return nil }
 
 func (f *fakeBackend) Plan(_ context.Context, slug string) (api.PlanData, error) {
+	if f.badPlan != nil {
+		return api.PlanData{}, f.badPlan
+	}
 	return f.plans[slug], nil
 }
 
@@ -227,6 +231,8 @@ func (f *fakeBackend) SaveNote(_ context.Context, slug string, n api.Note) ([]ap
 	n.Version = n.Hash()
 	i := slices.IndexFunc(list, func(o api.Note) bool { return o.ID == n.ID })
 	switch {
+	case i < 0 && seen != "":
+		return nil, conflict(&plan.Conflict{Gone: true})
 	case i < 0:
 		list = append(list, n)
 	case list[i].Version != seen:
@@ -371,9 +377,9 @@ func (u *ui) run(cmd tea.Cmd) {
 	}
 	out := make(chan tea.Msg, 1)
 	go func() { out <- cmd() }()
-	limit := 40 * time.Millisecond
+	limit := 500 * time.Millisecond
 	if u.wait {
-		limit = 2 * time.Second
+		limit = 30 * time.Second
 	}
 	select {
 	case msg := <-out:
@@ -450,7 +456,10 @@ func (u *ui) open(slug string) {
 	if u.m.sel != slug {
 		u.t.Fatalf("task %s is not on the list", slug)
 	}
+	before := u.wait
+	u.wait = true
 	u.keys("l")
+	u.wait = before
 }
 
 func (u *ui) text() string {

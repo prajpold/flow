@@ -16,25 +16,16 @@ func newReview() review { return review{column: planColumn, seen: map[string]boo
 func (m *Model) buildPlan() {
 	d := m.data.plan
 	of := fmt.Sprint(m.data.slug, "\x00", d.View.Plan.Revision, "\x00", d.View.SHA)
-	if of != m.reviewOf {
-		m.reviewOf, m.review = of, newReview()
-	}
-	r := &m.review
-	if m.seen[of] == nil {
-		m.seen[of] = map[string]bool{}
-	}
-	r.seen, r.cols, r.rows, r.p = m.seen[of], m.w, m.h, m.p
+	r := m.freshReview(of, planColumn)
 	editing := target{}
 	if m.field != nil {
-		editing = m.field.target
+		editing, _ = m.field.ref.(target)
 	}
 	r.set(pagesOf(d, m.w, editing, m.p))
 	if editing.id != "" {
 		r.active().aim(editing)
 	}
 }
-
-func (m *Model) draftCount() int { return len(m.data.plan.View.Comments.Drafts) }
 
 func (m *Model) draftOf(t target) plan.Comment {
 	one := plan.Comment{ID: t.id, Place: t.place}
@@ -47,10 +38,11 @@ func (m *Model) draftOf(t target) plan.Comment {
 }
 
 func (m *Model) reviewReady() bool {
-	return m.screen() == screenPlan && m.data.loaded && m.data.slug == m.open && m.data.problem == "" && len(m.review.pages) > 0
+	on := m.screen()
+	return (on == screenPlan || on == screenCode && m.data.code != nil) && m.data.loaded && m.data.slug == m.open && m.data.problem == "" && len(m.review.pages) > 0
 }
 
-func (m *Model) planContent(height int) ([]string, *tea.Cursor) {
+func (m *Model) reviewContent(height int) ([]string, *tea.Cursor) {
 	it, _ := m.item(m.open)
 	var area *textarea.Model
 	if m.field != nil && m.field.inline {
@@ -66,7 +58,7 @@ func (m *Model) editComment(t target) tea.Cmd {
 	}
 	d := m.draftOf(t)
 	cmd := m.comment(d.Version, d.Text, m.draftSaver(t))
-	m.field.inline, m.field.target = true, t
+	m.field.inline, m.field.ref = true, t
 	m.noteRev++
 	return cmd
 }
@@ -94,7 +86,8 @@ func (m *Model) planKey(it api.Item, k, double string) tea.Cmd {
 	if double == "gg" {
 		m.prev = ""
 	}
-	at, last := m.pointed(), r.page().title == summaryTitle
+	at, _ := pointed[target](r)
+	last := r.page().title == summaryTitle
 	comments := m.can(it, api.ActReplan)
 	switch k {
 	case "a", "s":
@@ -110,11 +103,8 @@ func (m *Model) planKey(it api.Item, k, double string) tea.Cmd {
 		if !m.can(it, api.ActApprove) {
 			return nil
 		}
-		var warnings []string
-		if n := r.unseen(); n > 0 {
-			warnings = append(warnings, plural(n, "page")+" not seen")
-		}
-		if n := m.draftCount(); n > 0 {
+		warnings := m.unseenWarnings()
+		if n := m.commentCount(); n > 0 {
 			warnings = append(warnings, plural(n, "comment")+" not sent")
 		}
 		m.ask = &question{text: "Approve the plan?", warnings: warnings, yes: func() tea.Cmd { return m.start(it, api.ActApprove, "") }}
@@ -122,7 +112,7 @@ func (m *Model) planKey(it api.Item, k, double string) tea.Cmd {
 		if !comments {
 			return nil
 		}
-		if m.draftCount() > 0 {
+		if m.commentCount() > 0 {
 			return m.start(it, api.ActReplan, "")
 		}
 		return m.editComment(target{id: plan.General})
@@ -142,15 +132,6 @@ func (m *Model) planKey(it api.Item, k, double string) tea.Cmd {
 	return nil
 }
 
-func (m *Model) pointed() target {
-	if x := m.review.active().current(); x != nil {
-		if t, ok := x.ref.(target); ok {
-			return t
-		}
-	}
-	return target{}
-}
-
 func (m *Model) planHints(it api.Item) (out []hint) {
 	r := &m.review
 	if !m.reviewReady() {
@@ -158,7 +139,8 @@ func (m *Model) planHints(it api.Item) (out []hint) {
 	}
 	r.fit(m.contentRows)
 	back := hint{"q", "list"}
-	at, n, comments := m.pointed(), m.draftCount(), m.can(it, api.ActReplan)
+	at, _ := pointed[target](r)
+	n, comments := m.commentCount(), m.can(it, api.ActReplan)
 	if r.page().title == summaryTitle {
 		if comments && n > 0 {
 			out = append(out, hint{"s", "send back"})
