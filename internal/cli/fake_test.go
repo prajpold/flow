@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prajpold/flow/internal/api"
 	"github.com/prajpold/flow/internal/client"
 	"github.com/prajpold/flow/internal/config"
 	"github.com/prajpold/flow/internal/daemon"
@@ -294,9 +295,9 @@ func (c fakeClaude) Implement(context.Context, engine.ImplementRequest) (string,
 	})
 	return "", nil
 }
-func (c fakeClaude) Fix(context.Context, engine.FixRequest) error {
+func (c fakeClaude) Fix(context.Context, engine.FixRequest) ([]api.Reply, error) {
 	c.h.commit(c.h.head+"+fix", func(map[string]string) {})
-	return nil
+	return nil, nil
 }
 func (c fakeClaude) Review(context.Context, engine.ReviewRequest) (engine.Review, error) {
 	return engine.Review{Verdict: c.h.verdict, Summary: "summary"}, nil

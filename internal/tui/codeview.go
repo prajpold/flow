@@ -21,6 +21,7 @@ func (m *Model) buildCode() {
 	r, fresh := m.freshReview(of, codeColumn)
 	it, _ := m.item(m.data.slug)
 	x := &codePages{c: c, plan: m.data.about, problem: m.data.aboutProblem, checks: m.checks(it.State), notes: m.data.notes, loose: m.kept().Unfinished, cols: m.w, p: m.p}
+	x.sent, x.waiting = c.sent(m.data.sent), it.State.Phase.Working()
 	if m.field != nil {
 		x.editing = m.field.ref
 	}
@@ -134,7 +135,7 @@ func (m *Model) codeKey(it api.Item, k, double string) tea.Cmd {
 	case "m":
 		m.markPage()
 	case "enter":
-		if !last || m.goToPage() || m.goToRemark() || !on {
+		if !last || m.goToPage() || m.goToPlace() || !on {
 			return nil
 		}
 		place := at
@@ -190,7 +191,7 @@ func (m *Model) codeHints(it api.Item) (out []hint) {
 		switch {
 		case at.note == plan.General && comments:
 			out = append(out, hint{"i", "general comment"})
-		case at.file != "" || m.onPage() || m.onRemark():
+		case at.file != "" || m.onPage() || m.onPlace():
 			out = append(out, hint{"enter", "go to"})
 		}
 		if len(r.pages) > 1 {

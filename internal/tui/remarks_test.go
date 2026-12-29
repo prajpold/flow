@@ -52,7 +52,7 @@ func TestRemarksUnderTheirLines(t *testing.T) {
 		u.shows("│ log the error")
 		u.keys("G")
 		u.shows("6 remarks of the automatic review", "Automatic review", "The whole change", "│ no tests", "send.go:6", "send.go:400  far()", "other.go:3  x  not in the changes", "│ elsewhere", "no comments")
-		for u.text(); !u.m.onRemark(); u.text() {
+		for u.text(); !u.m.onPlace(); u.text() {
 			u.keys("j")
 		}
 		u.shows("enter  go to")

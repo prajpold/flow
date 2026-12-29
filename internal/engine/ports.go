@@ -98,7 +98,7 @@ type Claude interface {
 	Plan(ctx context.Context, req PlanRequest) (answer []byte, err error)
 	Implement(ctx context.Context, req ImplementRequest) (message string, err error)
 	Review(ctx context.Context, req ReviewRequest) (Review, error)
-	Fix(ctx context.Context, req FixRequest) error
+	Fix(ctx context.Context, req FixRequest) ([]api.Reply, error)
 }
 
 type Call struct {
@@ -174,6 +174,7 @@ type FixRequest struct {
 	Review     string
 	TestsTail  string
 	HumanNotes string
+	NoteIDs    []string
 }
 
 type Review struct {

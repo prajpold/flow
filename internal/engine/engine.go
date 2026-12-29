@@ -534,7 +534,17 @@ func (e *Engine) Rework(ctx context.Context, notes string, seen []api.Ref) error
 		if err := sameNotes(seen, api.NoteRefs(lines)); err != nil {
 			return err
 		}
-		all := joinNotes(saved, api.NotesText(lines), notes)
+		var sent api.SentNotes
+		if s.st.HumanNotes {
+			sent = s.task.SentNotes()
+		}
+		for _, n := range lines {
+			sent.Add(n)
+		}
+		if text := strings.TrimSpace(notes); text != "" && !strings.Contains(saved, text) {
+			sent.Add(api.Note{Text: text})
+		}
+		all := joinNotes(append([]string{saved}, sent.Texts()...)...)
 		if all == "" {
 			return usage("no notes; use flow rework \"<notes>\"")
 		}
@@ -542,6 +552,9 @@ func (e *Engine) Rework(ctx context.Context, notes string, seen []api.Ref) error
 			return err
 		}
 		if err := s.task.Write(state.HumanReviewFile, []byte(all+"\n")); err != nil {
+			return err
+		}
+		if err := s.task.SaveSentNotes(sent); err != nil {
 			return err
 		}
 		s.sent = true

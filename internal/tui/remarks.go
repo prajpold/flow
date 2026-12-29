@@ -17,7 +17,7 @@ type shownRemark struct {
 	placed bool
 }
 
-type remarkRef spot
+type placeRef spot
 
 func (c *codeView) remarks() (all []shownRemark) {
 	for _, repo := range c.repos {
@@ -127,22 +127,22 @@ func (x *codePages) allRemarks(width int) (out []part) {
 		}
 		one := part{id: "remark\x00" + strconv.Itoa(i), gap: min(i, 1), rows: strips(wrap(label, width, 0)), notes: x.remarkStrip(r.Remark, r.Text, 0, width)}
 		if r.placed {
-			one.ref, one.pick = remarkRef(r.at), true
+			one.ref, one.pick = placeRef(r.at), true
 		}
 		out = append(out, one)
 	}
 	return out
 }
 
-func (m *Model) goToRemark() bool {
-	at, ok := pointed[remarkRef](&m.review)
+func (m *Model) goToPlace() bool {
+	at, ok := pointed[placeRef](&m.review)
 	if ok {
 		m.review.seek(at.repo+"\x00"+at.file, spot(at))
 	}
 	return ok
 }
 
-func (m *Model) onRemark() bool {
-	_, ok := pointed[remarkRef](&m.review)
+func (m *Model) onPlace() bool {
+	_, ok := pointed[placeRef](&m.review)
 	return ok
 }

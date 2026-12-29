@@ -310,6 +310,7 @@ const (
 	CallNotes       = "notes"
 	CallSaveNote    = "save-note"
 	CallDraft       = "draft"
+	CallSentNotes   = "sent-notes"
 	CallReviews     = "reviews"
 	CallSaveReview  = "save-review"
 	CallLog         = "log"

@@ -103,6 +103,7 @@ type fakeBackend struct {
 	notes   map[string][]api.Note
 	plans   map[string]api.PlanData
 	reviews map[string]api.Reviews
+	sent    map[string]api.SentNotes
 	badKeep error
 	code    []api.RepoCode
 	info    api.MergeInfo
@@ -248,6 +249,10 @@ func (f *fakeBackend) SaveNote(_ context.Context, slug string, n api.Note) ([]ap
 	return slices.Clone(list), nil
 }
 
+func (f *fakeBackend) SentNotes(_ context.Context, slug string) (api.SentNotes, error) {
+	return f.sent[slug], nil
+}
+
 func (f *fakeBackend) Reviews(_ context.Context, slug string) (api.Reviews, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -357,7 +362,7 @@ func newUI(t *testing.T, w, h int, items ...api.Item) *ui {
 		items = samples()
 	}
 	b := &fakeBackend{
-		reviews: map[string]api.Reviews{}, notes: map[string][]api.Note{}, plans: map[string]api.PlanData{"reset": {View: sampleView()}}, started: make(chan string, 9),
+		reviews: map[string]api.Reviews{}, sent: map[string]api.SentNotes{}, notes: map[string][]api.Note{}, plans: map[string]api.PlanData{"reset": {View: sampleView()}}, started: make(chan string, 9),
 		code: []api.RepoCode{
 			{Name: "aml-service", Head: "s1", Diff: diffText, Critical: []string{"migrations/002.sql"}},
 			{Name: "aml-panel", Head: "p1", Diff: strings.ReplaceAll(diffText[:strings.Index(diffText, "diff --git a/migr")], "send", "form")},
