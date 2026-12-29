@@ -138,7 +138,7 @@ func (m *Model) track() {
 		return
 	}
 	pages := api.Pages{Of: m.reviewed(), Parts: map[string]string{}}
-	for _, p := range m.review.pages {
+	for _, p := range m.review.every() {
 		if p.parts != nil {
 			pages.Parts[p.id] = api.PartsSum(p.parts)
 		}
@@ -298,9 +298,20 @@ func (m *Model) markHint() []hint {
 func (m *Model) land() {
 	r := &m.review
 	if to := m.kept().Place; to != nil {
-		if left := r.unseen(); to.Page == summaryID && to.Of != m.reviewed() && len(left) > 0 {
+		left, gone := r.unseen(), r.index(to.Page) < 0
+		if at := slices.IndexFunc(left, func(p unseenPage) bool { return p.changed }); at >= 0 && to.Of != m.reviewed() {
+			left = left[at:]
+			_, changed := r.partial(page{id: to.Page, parts: map[string]string{}})
+			gone = gone || !changed
+		}
+		switch {
+		case to.Of == m.reviewed() && gone && slices.ContainsFunc(r.hidden, func(p page) bool { return p.id == to.Page }):
+			r.full = true
+			m.rebuild()
+			r.restore(*to)
+		case (to.Page == summaryID || gone) && to.Of != m.reviewed() && len(left) > 0:
 			r.open(r.index(left[0].id))
-		} else {
+		default:
 			r.restore(*to)
 		}
 	}

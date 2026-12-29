@@ -23,7 +23,7 @@
   i         add or change comment
   dd        delete comment
   m         mark the page as seen, or not seen
-  [c ]c     previous, next change
+  f         all pages, or only what changed
 
    esc  back
 

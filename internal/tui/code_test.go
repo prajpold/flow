@@ -246,7 +246,7 @@ func TestChangedPartOfALine(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 	for i, l := range c.files[0].lines {
-		if painted := c.colors(0, newPalette(true))[i]; painted.plain() != clean(l.text) {
+		if painted := c.files[0].colors(newPalette(true))[i]; painted.plain() != clean(l.text) {
 			t.Fatalf("%q", painted.plain())
 		}
 	}
@@ -300,9 +300,9 @@ func TestReviewStartsAgainWithNewCode(t *testing.T) {
 	u.b.code[0].Head, u.b.info.Repos[0].Commit = "s2", "s2"
 	u.b.code[0].Diff = strings.Replace(u.b.code[0].Diff, "-- expires", "-- it expires", 1)
 	u.open("mail")
-	u.shows("●  ✓  ○  ○  ○  ○", "Step 1", "changed since you saw it", "seen 1/5")
+	u.shows("●  ○  ○  ○  ○", "Step 1", "only the changes since you saw it", "seen 1/5")
 	u.keys("G")
-	u.shows("~  ✓  ○  ○  ○  ●", "not seen yet: 4 pages, 1 page changed")
+	u.shows("~  ○  ○  ○  ●", "not seen yet: 4 pages, 1 page changed")
 	u.keys("a")
 	u.shows("4 pages not seen, 1 page changed since you looked")
 }

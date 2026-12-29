@@ -15,6 +15,24 @@ type Seen struct {
 	Plan    *PlanRef          `json:"plan,omitempty"`
 	Commits []Commit          `json:"commits,omitempty"`
 	At      time.Time         `json:"at,omitzero"`
+	Was     *Seen             `json:"was,omitempty"`
+}
+
+func (s Seen) Version() string {
+	if s.Plan != nil {
+		return s.Plan.SHA
+	}
+	return CodeVersion(s.Commits)
+}
+
+func (s Seen) Before(version string) (Seen, bool) {
+	if s.Version() != version {
+		return s, true
+	}
+	if s.Was != nil {
+		return *s.Was, true
+	}
+	return Seen{}, false
 }
 
 func (s Seen) Shows(parts map[string]string) bool { return maps.Equal(s.Parts, parts) }
@@ -131,7 +149,13 @@ func (c ReviewChange) Apply(to *Reviews, now time.Time) {
 	}
 	if c.Seen != nil {
 		one := *c.Seen
-		one.At = now
+		one.At, one.Was = now, nil
+		if old, ok := r.Seen[one.Page]; ok {
+			if old, ok = old.Before(one.Version()); ok {
+				old.Was = nil
+				one.Was = &old
+			}
+		}
 		r.Seen = maps.Clone(r.Seen)
 		if r.Seen == nil {
 			r.Seen = map[string]Seen{}
@@ -140,7 +164,11 @@ func (c ReviewChange) Apply(to *Reviews, now time.Time) {
 	}
 	if c.NotSeen != "" {
 		r.Seen = maps.Clone(r.Seen)
-		delete(r.Seen, c.NotSeen)
+		if old := r.Seen[c.NotSeen]; old.Was != nil {
+			r.Seen[c.NotSeen] = *old.Was
+		} else {
+			delete(r.Seen, c.NotSeen)
+		}
 	}
 	if c.Place != nil {
 		r.Place = c.Place

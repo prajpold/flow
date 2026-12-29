@@ -98,7 +98,7 @@ func TestNewRemarkOnASeenPage(t *testing.T) {
 	u.b.code[0].Head, u.b.code[0].Remarks = "s2", []api.Remark{remark("internal/mail/send.go", 7, "    return post(to, body)", api.Minor, "new remark")}
 	u.open("mail")
 	u.keys("G")
-	u.shows("✓  ✓  ○", "1 remark of the automatic review", "│ new remark")
+	u.shows("2 pages you saw did not change", "1 remark of the automatic review", "│ new remark")
 	if !strings.Contains(u.text(), "seen 2/5") {
 		t.Fatal(u.text())
 	}

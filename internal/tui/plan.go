@@ -165,7 +165,7 @@ func (x *planPages) build(cols int) (out []page) {
 	out = append(out, page{id: "tests", title: "Tests and scope", side: x.test, left: x.join([]group{
 		{"Behavior", same}, {"Database and API", items(p.APIDB)}, {"Tests", tests}, {"Out of scope", items(p.OutOfScope)},
 	})})
-	return append(out, page{id: summaryID, title: summaryTitle, solo: soloWidth, live: func(left []unseenPage) []part { return x.summary(cols, left) }})
+	return append(out, page{id: summaryID, title: summaryTitle, solo: soloWidth, live: func(left []unseenPage, hidden int) []part { return x.summary(cols, left, hidden) }})
 }
 
 func (x *planPages) number(i int) span {
@@ -475,7 +475,7 @@ func (x *planPages) requirement(id string) []part {
 	return s.out
 }
 
-func (x *planPages) summary(cols int, left []unseenPage) (out []part) {
+func (x *planPages) summary(cols int, left []unseenPage, hidden int) (out []part) {
 	f, p := newSolo(cols, soloWidth), x.p
 	center := func(gap int, l line) {
 		out = append(out, part{gap: gap, rows: []strip{{line: l.cut(f.left), center: true}}})
@@ -498,6 +498,9 @@ func (x *planPages) summary(cols int, left []unseenPage) (out []part) {
 		counts += text
 	}
 	center(0, line{{text: counts, fg: p.text}})
+	if hidden > 0 {
+		center(0, line{{text: plural(hidden, "page") + " you saw did not change", fg: p.grey}})
+	}
 	out = append(out, unseenParts(left, f.left, p)...)
 	order := x.v.Plan.Order()
 	at := func(id string) int {

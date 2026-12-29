@@ -20,7 +20,7 @@ func (m *Model) buildCode() {
 	}
 	r, fresh := m.freshReview(of, codeColumn)
 	it, _ := m.item(m.data.slug)
-	x := &codePages{c: c, plan: m.data.about, problem: m.data.aboutProblem, checks: m.checks(it.State), notes: m.data.notes, loose: m.kept().Unfinished, cols: m.w, p: m.p}
+	x := &codePages{r: r, c: c, plan: m.data.about, problem: m.data.aboutProblem, checks: m.checks(it.State), notes: m.data.notes, loose: m.kept().Unfinished, cols: m.w, p: m.p}
 	x.sent, x.waiting = c.sent(m.data.sent), it.State.Phase.Working()
 	if m.field != nil {
 		x.editing = m.field.ref
@@ -134,13 +134,15 @@ func (m *Model) codeKey(it api.Item, k, double string) tea.Cmd {
 		return m.editNote(spot{note: plan.General})
 	case "m":
 		m.markPage()
+	case "f":
+		m.fold()
 	case "enter":
 		if !last || m.goToPage() || m.goToPlace() || !on {
 			return nil
 		}
 		place := at
 		place.note = ""
-		if at.file == "" || !r.seek(at.repo+"\x00"+at.file, place) {
+		if at.file == "" || !m.seek(at.repo+"\x00"+at.file, place) {
 			if comments {
 				return m.editNote(at)
 			}
@@ -197,7 +199,7 @@ func (m *Model) codeHints(it api.Item) (out []hint) {
 		if len(r.pages) > 1 {
 			out = append(out, hint{"h", "back"})
 		}
-		return append(out, back)
+		return append(append(out, m.foldHint()...), back)
 	}
 	out = r.moves("file", "code", "files")
 	if comments && on {
@@ -206,7 +208,7 @@ func (m *Model) codeHints(it api.Item) (out []hint) {
 			out = append(out, hint{"dd", "delete"})
 		}
 	}
-	return append(append(out, m.markHint()...), back)
+	return append(append(append(out, m.foldHint()...), m.markHint()...), back)
 }
 
 func (m *Model) unseenWarnings() []string {
@@ -232,7 +234,7 @@ func (m *Model) freshReview(of string, column int) (*review, bool) {
 		m.reviewOf, m.review = of, review{column: column}
 	}
 	r := &m.review
-	r.seen, r.cols, r.rows, r.p = m.kept().Seen, m.w, m.h, m.p
+	r.seen, r.version, r.cols, r.rows, r.p = m.kept().Seen, m.reviewed(), m.w, m.h, m.p
 	return r, fresh
 }
 

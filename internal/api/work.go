@@ -16,6 +16,13 @@ type RepoCode struct {
 	Tests    []string
 	Digests  []string
 	Remarks  []Remark
+	Since    []Since
+}
+
+type Since struct {
+	Commit string
+	Diff   string
+	Full   bool
 }
 
 const (
