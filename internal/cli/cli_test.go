@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -289,7 +290,7 @@ func TestInterruptEndsOnlyTheView(t *testing.T) {
 			h.want(0, "", "status")
 			h.contains(&h.stdout, "Work in progress")
 			h.want(0, "", "daemon", "status")
-			h.contains(&h.stdout, "protocol 1", "Windows: 0", "create  "+slug)
+			h.contains(&h.stdout, fmt.Sprintf("protocol %d", api.Protocol), "Windows: 0", "create  "+slug)
 			h.want(0, "", "cancel")
 			for i := 0; h.wantLoaded().Run.Active; i++ {
 				if i == 500 {

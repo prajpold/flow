@@ -85,7 +85,7 @@ func (e *Engine) Draft(ctx context.Context, c plan.Comment) (comments plan.Comme
 		if comments, err = task.Comments(); err != nil {
 			return err
 		}
-		if err := comments.Draft(p, c.ID, c.Version, c.Text); err != nil {
+		if err := comments.Draft(p, c); err != nil {
 			return err
 		}
 		return task.SaveComments(comments)

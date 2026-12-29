@@ -242,7 +242,7 @@ func TestComments(t *testing.T) {
 	var c Comments
 	draft := func(id, version, text string) {
 		t.Helper()
-		if err := c.Draft(p, id, version, text); err != nil {
+		if err := c.Draft(p, Comment{ID: id, Version: version, Text: text}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -257,7 +257,7 @@ func TestComments(t *testing.T) {
 	}
 	for _, version := range []string{old, ""} {
 		var taken *Conflict
-		if err := c.Draft(p, "step-1", version, "third"); !errors.As(err, &taken) || taken.Text != "second" || taken.Version != c.Drafts[0].Version {
+		if err := c.Draft(p, Comment{ID: "step-1", Version: version, Text: "third"}); !errors.As(err, &taken) || taken.Text != "second" || taken.Version != c.Drafts[0].Version {
 			t.Fatal(err)
 		}
 	}
@@ -272,17 +272,76 @@ func TestComments(t *testing.T) {
 	version := c.Drafts[1].Version
 	draft(General, version, "")
 	var gone *Conflict
-	if err := c.Draft(p, General, version, "again"); !errors.As(err, &gone) || !gone.Gone {
+	if err := c.Draft(p, Comment{ID: General, Version: version, Text: "again"}); !errors.As(err, &gone) || !gone.Gone {
 		t.Fatal(err)
 	}
 	c.Send(p, "extra")
 	c.Send(p, "")
-	if len(c.Drafts) != 0 || len(c.SentFor(1)) != 2 || Text(c.SentFor(1)) != "step-1:\n> Show a message.\n\nsecond\n\ngeneral\n\nextra" {
-		t.Errorf("%+v %q", c, Text(c.SentFor(1)))
+	if len(c.Drafts) != 0 || len(c.SentFor(1)) != 2 || TextOf(c.SentFor(1)) != "step-1:\n> Show a message.\n\nsecond\n\ngeneral\n\nextra" {
+		t.Errorf("%+v %q", c, TextOf(c.SentFor(1)))
 	}
 	p.Behavior = nil
 	draft(NoBehavior, "", "It does change.")
 	if len(c.Drafts) != 1 || c.Drafts[0].Quote != NoBehaviorText || p.Label(NoBehavior) != "Behavior" {
 		t.Errorf("%+v", c.Drafts)
+	}
+}
+
+func TestCommentsOnPlaces(t *testing.T) {
+	p := build(t, valid, nil)
+	p.Steps[0].Evidence[0].Confirm("one\ntwo\nthree\n", true)
+	line := Place{File: "a.go", Line: 2}
+	var c Comments
+	for _, one := range []Comment{
+		{ID: "step-2", Text: "whole"}, {ID: "step-2", Place: line, Text: "line"}, {ID: "req-1", Place: Place{Scenario: "Last"}, Text: "case"},
+		{ID: "req-1", Place: Place{Field: Text}, Text: "words"}, {ID: "step-1", Place: Place{File: "src/Lock.tsx", Field: NewFile}, Text: "name"},
+		{ID: "step-2", Place: Place{File: "a.go", Line: 77}, Text: "nowhere"}, {ID: "goal", Place: Place{Field: Text}, Text: "nowhere"},
+	} {
+		if err := c.Draft(p, one); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(c.Drafts) != 5 || c.Drafts[0].Version == c.Drafts[1].Version || c.Drafts[1].Quote != "two" {
+		t.Fatalf("%+v", c.Drafts)
+	}
+	data, _ := c.Marshal()
+	again, err := ParseComments(string(data))
+	if err != nil || !reflect.DeepEqual(again, c) {
+		t.Fatal(err, again)
+	}
+	var taken *Conflict
+	if err := c.Draft(p, Comment{ID: "step-2", Place: line, Text: "other"}); !errors.As(err, &taken) || taken.Text != "line" {
+		t.Fatal(err)
+	}
+	c.Send(p, "")
+	text := TextOf(c.SentFor(1))
+	for _, want := range []string{"step-2:\n> Count failures.\n\nwhole", "step-2, a.go:2:\n> two\n\nline", "req-1, scenario \"Last\":\n> when it fails, then it locks\n\ncase",
+		"req-1, text:\n> The system SHALL lock.\n\nwords", "step-1, new file src/Lock.tsx:\n> src/Lock.tsx\n\nname"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in %q", want, text)
+		}
+	}
+	p.Steps[0].Evidence[0].Confirm("zero\none\ntwo\nthree\ntwo\n", true)
+	p.Behavior[0].Scenarios[0].Then = "it waits"
+	v := View{Plan: p, Comments: c}
+	if got := v.SentAt("step-2", Place{File: "a.go", Line: 3}); len(got) != 1 || got[0].Text != "line" {
+		t.Errorf("%+v", got)
+	}
+	if got := v.SentAt("req-1", Place{}); len(got) != 1 || got[0].Text != "case" {
+		t.Errorf("%+v", got)
+	}
+	if text := v.Text(); !strings.Contains(text, "[sent] a.go:2: line") || !strings.Contains(text, "[sent] whole") {
+		t.Error(text)
+	}
+}
+
+func TestCommentsBeforePlaces(t *testing.T) {
+	c, err := ParseComments(`{"drafts":[{"id":"step-1","revision":1,"text":"a","quote":"q"}],"sent":[{"revision":1,"comments":[{"id":"goal","revision":1,"text":"b"}]}]}`)
+	if err != nil || len(c.Drafts) != 1 || c.Drafts[0].Place != (Place{}) || len(c.SentFor(1)) != 1 {
+		t.Fatal(err, c)
+	}
+	data, _ := c.Marshal()
+	if strings.Contains(string(data), "place") {
+		t.Fatalf("%s", data)
 	}
 }

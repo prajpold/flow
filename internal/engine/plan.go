@@ -129,7 +129,7 @@ func (s *session) planRequest() (req PlanRequest, previous *plan.Plan, err error
 		return req, nil, err
 	}
 	comments, err := s.task.Comments()
-	req.Previous, req.Comments = p.Answer(), plan.Text(comments.SentFor(p.Revision))
+	req.Previous, req.Comments = p.Answer(), plan.TextOf(comments.SentFor(p.Revision))
 	return req, &p, err
 }
 

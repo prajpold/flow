@@ -17,10 +17,10 @@
      way for unknown addresses.
      │ limit it also per address
 
+     General comment
 
-     Sent earlier
-     Write a mailer.  no longer in the plan
-     │ We already have a mailer.                   sent
+
+     ⋯ 3 more
 
      Approve the plan? y/n   2 pages not seen
      2 comments not sent

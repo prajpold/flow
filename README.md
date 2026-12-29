@@ -137,7 +137,7 @@ The top bar counts the tasks, each of them once: `blocked` waits for you, `worki
 | `^h` `^l` or Tab, also Esc and Enter | in the plan: go to the left side with the points, or to the right side with the code, the behavior and the tests of a point |
 | `^e` `^y` | in the plan: scroll by one line |
 | `a` | in the summary of the plan: approve it after one question; in the code: accept it and merge it on GitHub after one question; code that changed after the last check has to pass tests and review again |
-| `i`, `dd` | add or change a comment on a part of the plan or a line of the code, delete it |
+| `i`, `dd` | add or change a comment on the selected place, delete it: a part of the plan, a line of its code, a scenario, or a line of the code in the review |
 | `s` | in the summary of the plan: send it back with all your comments, or write a general one when there are none; in the code: send it back with your comments |
 | `J` `K` | next, previous file |
 | `x`, `r` | stop the work, resume it |

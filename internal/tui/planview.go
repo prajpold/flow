@@ -24,25 +24,26 @@ func (m *Model) buildPlan() {
 		m.seen[of] = map[string]bool{}
 	}
 	r.seen, r.cols, r.rows, r.p = m.seen[of], m.w, m.h, m.p
-	editing := ""
+	editing := target{}
 	if m.field != nil {
-		editing = m.field.id
+		editing = m.field.target
 	}
 	r.set(pagesOf(d, m.w, editing, m.p))
-	if editing != "" {
-		r.left.find(editing)
+	if editing.id != "" {
+		r.active().aim(editing)
 	}
 }
 
 func (m *Model) draftCount() int { return len(m.data.plan.View.Comments.Drafts) }
 
-func (m *Model) draftOf(id string) plan.Comment {
+func (m *Model) draftOf(t target) plan.Comment {
+	one := plan.Comment{ID: t.id, Place: t.place}
 	for _, c := range m.data.plan.View.Comments.Drafts {
-		if c.ID == id {
+		if c.Same(one) {
 			return c
 		}
 	}
-	return plan.Comment{ID: id}
+	return one
 }
 
 func (m *Model) reviewReady() bool {
@@ -58,29 +59,29 @@ func (m *Model) planContent(height int) ([]string, *tea.Cursor) {
 	return m.review.view(height, it.Name, area)
 }
 
-func (m *Model) editComment(id string) tea.Cmd {
-	if _, known := m.data.plan.View.Plan.Quote(id); !known && id != plan.General {
+func (m *Model) editComment(t target) tea.Cmd {
+	if _, known := m.data.plan.View.Plan.At(t.id, t.place); !known && t.id != plan.General {
 		m.say("This part is no longer in the plan", m.p.grey)
 		return nil
 	}
-	d := m.draftOf(id)
-	cmd := m.comment(d.Version, d.Text, m.draftSaver(id))
-	m.field.inline, m.field.id = true, id
+	d := m.draftOf(t)
+	cmd := m.comment(d.Version, d.Text, m.draftSaver(t))
+	m.field.inline, m.field.target = true, t
 	m.noteRev++
 	return cmd
 }
 
-func (m *Model) draftSaver(id string) saver {
+func (m *Model) draftSaver(t target) saver {
 	b, slug, revision := m.b, m.data.slug, m.data.plan.View.Plan.Revision
 	return func(ctx context.Context, version, text string) (saved, error) {
-		comments, err := b.Draft(ctx, slug, plan.Comment{ID: id, Version: version, Revision: revision, Text: text})
+		comments, err := b.Draft(ctx, slug, plan.Comment{ID: t.id, Place: t.place, Version: version, Revision: revision, Text: text})
 		return saved{slug: slug, comments: &comments}, err
 	}
 }
 
-func (m *Model) dropDraft(id string) tea.Cmd {
+func (m *Model) dropDraft(t target) tea.Cmd {
 	m.prev = ""
-	return m.save(&field{version: m.draftOf(id).Version, save: m.draftSaver(id)}, "")
+	return m.save(&field{version: m.draftOf(t).Version, save: m.draftSaver(t)}, "")
 }
 
 func (m *Model) planKey(it api.Item, k, double string) tea.Cmd {
@@ -93,7 +94,7 @@ func (m *Model) planKey(it api.Item, k, double string) tea.Cmd {
 	if double == "gg" {
 		m.prev = ""
 	}
-	id, last := r.left.id(), r.page().title == summaryTitle
+	at, last := m.pointed(), r.page().title == summaryTitle
 	comments := m.can(it, api.ActReplan)
 	switch k {
 	case "a", "s":
@@ -124,24 +125,30 @@ func (m *Model) planKey(it api.Item, k, double string) tea.Cmd {
 		if m.draftCount() > 0 {
 			return m.start(it, api.ActReplan, "")
 		}
-		return m.editComment(plan.General)
+		return m.editComment(target{id: plan.General})
 	case "enter":
-		if last && id != "" && !r.find(id) {
-			return m.editComment(id)
+		if last && at.id != "" && !r.jump(at.id, at) && comments {
+			return m.editComment(at)
 		}
 	case "i":
-		if last && id == "" {
-			id = plan.General
-		}
-		if id != "" && comments {
-			return m.editComment(id)
+		if at.id != "" && comments {
+			return m.editComment(at)
 		}
 	case "d":
-		if double == "dd" && id != "" && comments && m.draftOf(id).Text != "" {
-			return m.dropDraft(id)
+		if double == "dd" && at.id != "" && comments && m.draftOf(at).Text != "" {
+			return m.dropDraft(at)
 		}
 	}
 	return nil
+}
+
+func (m *Model) pointed() target {
+	if x := m.review.active().current(); x != nil {
+		if t, ok := x.ref.(target); ok {
+			return t
+		}
+	}
+	return target{}
 }
 
 func (m *Model) planHints(it api.Item) (out []hint) {
@@ -151,7 +158,7 @@ func (m *Model) planHints(it api.Item) (out []hint) {
 	}
 	r.fit(m.contentRows)
 	back := hint{"q", "list"}
-	id, n, comments := r.left.id(), m.draftCount(), m.can(it, api.ActReplan)
+	at, n, comments := m.pointed(), m.draftCount(), m.can(it, api.ActReplan)
 	if r.page().title == summaryTitle {
 		if comments && n > 0 {
 			out = append(out, hint{"s", "send back"})
@@ -162,7 +169,10 @@ func (m *Model) planHints(it api.Item) (out []hint) {
 		if comments && n == 0 {
 			out = append(out, hint{"s", "send back"})
 		}
-		if n > 0 {
+		switch {
+		case at.id == plan.General && comments:
+			out = append(out, hint{"i", "general comment"})
+		case n > 0:
 			out = append(out, hint{"enter", "go to"})
 		}
 		return append(out, hint{"h", "back"}, back)
@@ -172,9 +182,9 @@ func (m *Model) planHints(it api.Item) (out []hint) {
 		side = "code"
 	}
 	out = r.moves("point", side, "plan")
-	if comments && id != "" {
+	if comments && at.id != "" {
 		out = append(out, hint{"i", "comment"})
-		if m.draftOf(id).Text != "" {
+		if m.draftOf(at).Text != "" {
 			out = append(out, hint{"dd", "delete"})
 		}
 	}

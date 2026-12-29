@@ -12,13 +12,18 @@ import (
 
 type Comment struct {
 	ID       string `json:"id"`
+	Place    Place  `json:"place,omitzero"`
 	Version  string `json:"version,omitempty"`
 	Revision int    `json:"revision"`
 	Text     string `json:"text"`
 	Quote    string `json:"quote,omitempty"`
 }
 
-func (c Comment) hash() string { return Version(strconv.Itoa(c.Revision), c.Text, c.Quote) }
+func (c Comment) Same(o Comment) bool { return c.ID == o.ID && c.Place == o.Place }
+
+func (c Comment) hash() string {
+	return Version(strconv.Itoa(c.Revision), c.Text, c.Quote, c.Place.File, strconv.Itoa(c.Place.Line), c.Place.Scenario, c.Place.Field)
+}
 
 func Version(parts ...string) string {
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
@@ -71,20 +76,20 @@ func (c Comments) Marshal() ([]byte, error) {
 	return append(data, '\n'), err
 }
 
-func (c *Comments) Draft(p Plan, id, version, text string) error {
-	i := slices.IndexFunc(c.Drafts, func(d Comment) bool { return d.ID == id })
-	quote, known := p.Quote(id)
-	next := Comment{ID: id, Revision: p.Revision, Text: strings.TrimSpace(text), Quote: quote}
+func (c *Comments) Draft(p Plan, one Comment) error {
+	i := slices.IndexFunc(c.Drafts, one.Same)
+	quote, known := p.At(one.ID, one.Place)
+	next := Comment{ID: one.ID, Place: one.Place, Revision: p.Revision, Text: strings.TrimSpace(one.Text), Quote: quote}
 	next.Version = next.hash()
 	switch {
 	case i < 0 && next.Text == "" || i >= 0 && c.Drafts[i].Text == next.Text:
-	case i < 0 && version != "":
+	case i < 0 && one.Version != "":
 		return &Conflict{Gone: true}
-	case i >= 0 && c.Drafts[i].Version != version:
+	case i >= 0 && c.Drafts[i].Version != one.Version:
 		return &Conflict{Text: c.Drafts[i].Text, Version: c.Drafts[i].Version}
 	case next.Text == "":
 		c.Drafts = slices.Delete(c.Drafts, i, i+1)
-	case !known && id != General:
+	case !known && one.ID != General:
 	case i >= 0:
 		c.Drafts[i] = next
 	default:
@@ -119,10 +124,13 @@ func (c Comments) SentFor(revision int) []Comment {
 	return nil
 }
 
-func Text(list []Comment) string {
+func TextOf(list []Comment) string {
 	var parts []string
 	for _, c := range list {
 		where := c.ID
+		if c.Place != (Place{}) {
+			where += ", " + c.Place.String()
+		}
 		if c.Quote != "" {
 			where += ":\n> " + c.Quote
 		}

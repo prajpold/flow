@@ -17,10 +17,10 @@ type View struct {
 
 func (v View) HasMoved(repo, file string) bool { return v.Moved[repo+"/"+file] }
 
-func (v View) SentOf(id string) (out []Comment) {
+func (v View) SentAt(id string, at Place) (out []Comment) {
 	for _, r := range v.Comments.Sent {
 		for _, c := range r.Comments {
-			if c.ID == id {
+			if place, _ := v.Plan.Find(c); c.ID == id && place == at {
 				out = append(out, c)
 			}
 		}
@@ -58,13 +58,23 @@ func (p *page) line(indent int, format string, args ...any) {
 }
 
 func (p *page) comments(indent int, id string) {
-	for _, c := range p.SentOf(id) {
-		p.line(indent, "[sent] %s", c.Text)
-	}
-	for _, c := range p.Comments.Drafts {
-		if c.ID == id {
-			p.line(indent, "[draft] %s", c.Text)
+	show := func(kind string, c Comment) {
+		if c.ID != id {
+			return
 		}
+		about := ""
+		if c.Place != (Place{}) {
+			about = " " + c.Place.String() + ":"
+		}
+		p.line(indent, "[%s]%s %s", kind, about, c.Text)
+	}
+	for _, r := range p.View.Comments.Sent {
+		for _, c := range r.Comments {
+			show("sent", c)
+		}
+	}
+	for _, c := range p.View.Comments.Drafts {
+		show("draft", c)
 	}
 }
 

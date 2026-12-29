@@ -18,7 +18,9 @@ type strip struct {
 
 type part struct {
 	id    string
+	ref   any
 	pick  bool
+	inset int
 	start bool
 	gap   int
 	sign  span
@@ -83,6 +85,14 @@ func (c *column) id() string {
 
 func (c *column) find(id string) bool {
 	i := slices.IndexFunc(c.parts, func(x part) bool { return x.pick && x.id == id })
+	if i >= 0 {
+		c.cur = i
+	}
+	return i >= 0
+}
+
+func (c *column) aim(ref any) bool {
+	i := slices.IndexFunc(c.parts, func(x part) bool { return x.pick && x.ref == ref })
 	if i >= 0 {
 		c.cur = i
 	}
