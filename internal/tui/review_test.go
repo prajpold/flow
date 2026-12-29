@@ -243,6 +243,7 @@ func TestHalfPageKeepsTheCursorInPlace(t *testing.T) {
 }
 
 func TestEverythingCanBeReached(t *testing.T) {
+	t.Parallel()
 	for _, w := range []int{60, 80, 112} {
 		for _, h := range []int{18, 24, 34} {
 			for _, half := range []bool{false, true} {
@@ -329,7 +330,7 @@ func TestSummaryOfThePlan(t *testing.T) {
 		t.Fatal(u.at())
 	}
 	u.shows("dd  delete")
-	u.keys("ctrl+l", "i")
+	u.keys("i")
 	u.typed("!")
 	u.keys("enter", "G", "i")
 	u.typed("?")
@@ -344,6 +345,125 @@ func TestSummaryOfThePlan(t *testing.T) {
 	u.keys("s")
 	if got := u.b.called(); got != "act reset replan " || len(u.b.act.Notes) != 1 {
 		t.Fatal(got)
+	}
+}
+
+func TestCommentsOnTheRightSide(t *testing.T) {
+	for _, w := range []int{60, 80, 111, 112, 160} {
+		u := newUI(t, w, 60)
+		u.b.plans["reset"] = behaviorPlan()
+		u.open("reset")
+		u.keys("l", "j", "ctrl+l", "k", "i")
+		u.typed("log it")
+		line := u.row("22      if _, err")
+		if note := u.row("│ log it"); note <= line || note > line+4 {
+			t.Fatalf("%d: line %d, note %d", w, line, note)
+		}
+		if _, cursor := u.m.draw(); cursor == nil || cursor.Y != u.row("│ log it") {
+			t.Fatal(w, cursor)
+		}
+		u.keys("enter")
+		note := u.row("│ log it")
+		lines := strings.Split(u.text(), "\n")
+		if next := lines[note+1]; strings.Trim(next[max(0, strings.LastIndex(next, "│")):], "│ ") != "" || !strings.Contains(lines[note+2], "  23  ") {
+			t.Fatalf("%d:\n%s", w, u.text())
+		}
+		if d := u.drafts(); len(d) != 1 || d[0].ID != "step-2" || d[0].Place != (plan.Place{File: "internal/auth/login.go", Line: 22}) || !strings.Contains(d[0].Quote, "h.users.Find") {
+			t.Fatalf("%+v", d)
+		}
+		u.shows("│1", "dd  delete")
+		u.keys("j", "i")
+		u.typed("second")
+		u.keys("enter", "ctrl+h", "i")
+		u.typed("whole step")
+		u.keys("enter", "l", "l", "ctrl+l", "G")
+		u.shows("login.go:22", "login.go:23", "3 comments")
+		u.keys("j", "enter")
+		if s := u.m.review.side.current(); !u.m.review.right || u.at() != "step-2" || s.ref != (target{"step-2", plan.Place{File: "internal/auth/login.go", Line: 22}}) {
+			t.Fatal(w, u.at(), u.m.review.right, s, u.text())
+		}
+		u.keys("d", "d")
+		if len(u.drafts()) != 2 {
+			t.Fatal(u.drafts())
+		}
+	}
+}
+
+func TestCommentsOnRequirements(t *testing.T) {
+	u := newUI(t, 120, 50)
+	u.b.plans["reset"] = behaviorPlan()
+	u.open("reset")
+	u.keys("l", "l", "l", "ctrl+l")
+	write := func(text string) {
+		u.keys("i")
+		u.typed(text)
+		u.keys("enter", "j")
+	}
+	for _, s := range []string{"was", "now", "first", "second"} {
+		write(s)
+	}
+	u.keys("ctrl+h", "j", "j", "ctrl+l")
+	for _, s := range []string{"old", "why", "how"} {
+		write(s)
+	}
+	u.keys("ctrl+h", "k", "k")
+	u.shows("│4", "│3")
+	var got []string
+	for _, d := range u.drafts() {
+		got = append(got, d.ID+" "+d.Place.String()+" "+d.Text)
+	}
+	want := []string{"req-1 old text was", "req-1 text now", `req-1 scenario "Unknown address" first`, `req-1 scenario "Wrong password" second`,
+		"req-3 old text old", `req-3 old scenario "Help" why`, "req-3 reason how"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("%q", got)
+	}
+	u.keys("G")
+	u.shows("Behavior  Unknown address  when a user", `Behavior  old scenario "Help"`, "7 comments")
+	u.keys("s")
+	if len(u.b.act.Notes) != 7 {
+		t.Fatal(u.b.act)
+	}
+}
+
+func TestSentCommentsInTheNewPlan(t *testing.T) {
+	u := newUI(t, 120, 50)
+	d := behaviorPlan()
+	code := d.View.Plan.Steps[1].Evidence[0].Code
+	place := func(line int) plan.Place { return plan.Place{File: "internal/auth/login.go", Line: line} }
+	d.View.Comments.Sent = []plan.Round{{Revision: 1, Comments: []plan.Comment{
+		{ID: "step-2", Place: place(90), Quote: code[1], Text: "moved"},
+		{ID: "step-2", Place: place(22), Quote: "gone()", Text: "vanished"},
+		{ID: "step-1", Place: plan.Place{File: "migrations/002.sql", Field: plan.NewFile}, Quote: "migrations/002.sql", Text: "rename"},
+	}}}
+	u.b.plans["reset"] = d
+	u.open("reset")
+	u.keys("l")
+	if u.row("│ rename") != u.row("migrations/002.sql  new file")+1 {
+		t.Fatal(u.text())
+	}
+	u.keys("j")
+	u.shows("│ about login.go:22: gone()", "│ vanished", "│1")
+	if u.row("│ moved") > u.row("  23  ") || u.row("│ moved") < u.row("  22  ") {
+		t.Fatal(u.text())
+	}
+}
+
+func TestGeneralCommentNextToOthers(t *testing.T) {
+	u := newUI(t, 120, 40)
+	u.open("reset")
+	u.keys("i")
+	u.typed("one")
+	u.keys("enter", "G", "j")
+	u.shows("┃  General comment", "i  general comment")
+	u.keys("enter")
+	u.typed("all of it")
+	u.keys("enter")
+	if d := u.drafts(); len(d) != 2 || d[1].ID != plan.General {
+		t.Fatalf("%+v", d)
+	}
+	u.keys("s")
+	if len(u.b.act.Notes) != 2 {
+		t.Fatal(u.b.act)
 	}
 }
 
@@ -482,6 +602,7 @@ func TestReviewStartsAgainWithANewPlan(t *testing.T) {
 }
 
 func TestReviewFitsAnyPlan(t *testing.T) {
+	t.Parallel()
 	for _, d := range []api.PlanData{longPlan(), {Old: strings.Repeat("a long line of an old plan ", 30)}} {
 		u := newUI(t, 120, 30)
 		u.b.plans["reset"] = d

@@ -13,6 +13,7 @@ import (
 )
 
 func TestPlanScreenOnARealTask(t *testing.T) {
+	t.Parallel()
 	l := daemontest.New(t, "api")
 	b := client.NewWindow(l.Client())
 	slug := ""
@@ -37,7 +38,7 @@ func TestPlanScreenOnARealTask(t *testing.T) {
 	text := ""
 	r := newReview()
 	r.cols, r.rows, r.p = 120, 44, newPalette(true)
-	r.set(pagesOf(d, 120, "", r.p))
+	r.set(pagesOf(d, 120, target{}, r.p))
 	for i := range r.pages {
 		r.open(i)
 		lines, _ := r.view(40, "Say hello", nil)

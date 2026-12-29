@@ -187,6 +187,7 @@ func TestSnapshots(t *testing.T) {
 }
 
 func TestEveryScreenFitsAnySize(t *testing.T) {
+	t.Parallel()
 	for _, s := range scenes {
 		u := newUI(t, 100, 30)
 		s.run(u)

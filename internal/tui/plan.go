@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"fmt"
 	"image/color"
 	"path"
@@ -23,10 +24,10 @@ type planPages struct {
 	f       frame
 	width   int
 	p       palette
-	editing string
+	editing target
 }
 
-func pagesOf(d api.PlanData, cols int, editing string, p palette) []page {
+func pagesOf(d api.PlanData, cols int, editing target, p palette) []page {
 	x := &planPages{v: d.View, f: newFrame(cols, planColumn), p: p, editing: editing}
 	x.width = x.f.left
 	if len(d.View.Plan.Steps) == 0 {
@@ -177,29 +178,83 @@ func (x *planPages) point(id string, sign span, text, more string, doubt bool) p
 	if doubt {
 		l = append(l, span{text: " !", fg: x.p.peach, bold: true})
 	}
+	drafts, all := 0, 0
+	for _, c := range x.v.Comments.Drafts {
+		if c.ID == id && c.Place != (plan.Place{}) {
+			drafts++
+		}
+	}
+	for _, r := range x.v.Comments.Sent {
+		for _, c := range r.Comments {
+			if at, _ := x.v.Plan.Find(c); c.ID == id && at != (plan.Place{}) {
+				all++
+			}
+		}
+	}
+	if all += drafts; all > 0 {
+		mark := span{text: fmt.Sprintf(" │%d", all), fg: x.p.grey}
+		if drafts > 0 {
+			mark.fg = x.p.peach
+		}
+		l = append(l, mark)
+	}
 	out.rows = strips(wrap(l, x.width, 0))
 	if more != "" {
 		out.rows = append(out.rows, strips(wrap(line{{text: clean(more), fg: x.p.grey}}, x.width, 0))...)
 	}
+	x.comments(&out, target{id: id}, x.width)
+	return out
+}
+
+type target struct {
+	id    string
+	place plan.Place
+}
+
+func (t target) key() string { return t.id + "\x00" + t.place.String() }
+
+func (x *planPages) comments(to *part, t target, width int) {
 	grey, peach := x.p.grey, x.p.peach
-	for _, c := range x.v.SentOf(id) {
-		out.notes = append(out.notes, noteStrips(c.Text, "sent", grey, grey, x.width)...)
+	to.ref = t
+	for _, c := range x.v.SentAt(t.id, t.place) {
+		text := c.Text
+		if c.Place != (plan.Place{}) && t.place == (plan.Place{}) {
+			text = "about " + shortPlace(c.Place) + ": " + strings.TrimSpace(c.Quote) + "\n" + text
+		}
+		to.notes = append(to.notes, noteStrips(text, "sent", grey, grey, to.inset, width)...)
 	}
 	for _, c := range x.v.Comments.Drafts {
-		if c.ID == id {
-			out.draft = noteStrips(c.Text, "", peach, grey, x.width)
+		if c.ID == t.id && c.Place == t.place {
+			to.draft = noteStrips(c.Text, "", peach, grey, to.inset, width)
 		}
 	}
-	return out
+}
+
+func shortPlace(p plan.Place) string {
+	p.File = path.Base(p.File)
+	if p.File == "." {
+		p.File = ""
+	}
+	if p.Scenario != "" && p.Field == "" {
+		return clean(p.Scenario)
+	}
+	return clean(p.String())
 }
 
 type sidePage struct {
 	x   *planPages
+	of  string
 	out []part
 }
 
 func (s *sidePage) add(id string, gap int, lines ...line) {
 	s.out = append(s.out, part{id: id, pick: id != "", gap: gap, rows: strips(lines)})
+}
+
+func (s *sidePage) note(place plan.Place, inset int) {
+	last := &s.out[len(s.out)-1]
+	last.inset = inset
+	s.x.comments(last, target{s.of, place}, s.x.f.right)
 }
 
 func (s *sidePage) text(id string, gap int, l line) { s.add(id, gap, wrap(l, s.x.f.right, 0)...) }
@@ -227,12 +282,14 @@ func (x *planPages) step(id string) []part {
 	if i < 0 {
 		return nil
 	}
-	step, s, p := x.v.Plan.Steps[i], &sidePage{x: x}, x.p
+	step, s, p := x.v.Plan.Steps[i], &sidePage{x: x, of: id}, x.p
 	for i, f := range step.NewFiles {
 		s.text(fmt.Sprintf("new/%d", i), 0, line{{text: clean(f), fg: p.turquoise}, {text: "  new file", fg: p.green}})
+		s.note(plan.Place{File: f, Field: plan.NewFile}, 2)
 	}
 	for i, f := range step.MissingFiles {
 		s.text(fmt.Sprintf("missing/%d", i), 0, line{{text: clean(f), fg: p.turquoise}, {text: "  not in the repository", fg: p.peach}})
+		s.note(plan.Place{File: f, Field: plan.MissingFile}, 2)
 	}
 	for i, e := range step.Evidence {
 		name := clean(e.File)
@@ -247,8 +304,11 @@ func (x *planPages) step(id string) []part {
 		}
 		s.text("", 0, line{{text: clean(e.Reason), fg: p.grey}})
 		if !e.Confirmed {
-			s.text(fmt.Sprintf("%d/0", i), 0, line{{text: "Not confirmed: this text is not in the file.", fg: p.peach}})
+			s.text("", 0, line{{text: "Not confirmed: this text is not in the file.", fg: p.peach}})
 			s.text(fmt.Sprintf("%d/1", i), 0, line{{text: clean(e.FocusText), fg: p.text}})
+			if len(e.Code) == 0 {
+				s.note(plan.Place{File: e.File, Line: e.FocusStart}, 2)
+			}
 		}
 		s.code(i, e)
 	}
@@ -290,6 +350,7 @@ func (s *sidePage) code(at int, e plan.Evidence) {
 			}
 		}
 		s.out = append(s.out, part{id: fmt.Sprintf("%d/%d", at, l.new), pick: true, start: l.new == e.FocusStart, rows: rows})
+		s.note(plan.Place{File: e.File, Line: l.new}, codeLead)
 	}
 }
 
@@ -317,7 +378,7 @@ func (x *planPages) requirement(id string) []part {
 	if i < 0 {
 		return nil
 	}
-	r, s, p := x.v.Plan.Behavior[i], &sidePage{x: x}, x.p
+	r, s, p := x.v.Plan.Behavior[i], &sidePage{x: x, of: id}, x.p
 	where := line{{text: clean(openspec.SpecPath(r.Capability)), fg: p.turquoise}}
 	if where.width() > x.f.right {
 		where[0].text = clean(r.Capability)
@@ -329,15 +390,16 @@ func (x *planPages) requirement(id string) []part {
 	say := func(id, name, text string, fg color.Color) {
 		if text != "" {
 			s.text(id, s.gap(), line{{text: name + clean(text), fg: fg}})
+			s.note(plan.Place{Field: id}, 2)
 		}
 	}
 	grey, plainText := p.grey, p.text
-	say("purpose", "Purpose: ", r.Purpose, grey)
+	say(plan.Purpose, "Purpose: ", r.Purpose, grey)
 	text, before := r.Previous()
 	if text != r.Text {
-		say("today", "Today: ", text, grey)
+		say(plan.OldText, "Today: ", text, grey)
 	}
-	say("text", "", r.Text, plainText)
+	say(plan.Text, "", r.Text, plainText)
 	find := func(list []plan.Scenario, name string) (plan.Scenario, bool) {
 		i := slices.IndexFunc(list, func(s plan.Scenario) bool { return s.Name == name })
 		if i < 0 {
@@ -345,7 +407,7 @@ func (x *planPages) requirement(id string) []part {
 		}
 		return list[i], true
 	}
-	scenario := func(id string, one plan.Scenario, tag line, today string) {
+	scenario := func(id, field string, one plan.Scenario, tag line, today string) {
 		lines := wrap(append(line{{text: clean(one.Name), fg: p.text, bold: true}}, tag...), x.f.right, 0)
 		inside := func(text string, fg color.Color) {
 			for _, l := range wrap(line{{text: clean(text), fg: fg}}, x.f.right-2, 0) {
@@ -355,8 +417,9 @@ func (x *planPages) requirement(id string) []part {
 		if today != "" {
 			inside("Today: "+today, grey)
 		}
-		inside(sentenceOf(one), plainText)
+		inside(one.Sentence(), plainText)
 		s.add(id, s.gap(), lines...)
+		s.note(plan.Place{Scenario: one.Name, Field: field}, 2)
 	}
 	for i, one := range r.Scenarios {
 		tag, today := line(nil), ""
@@ -366,23 +429,21 @@ func (x *planPages) requirement(id string) []part {
 			case !known:
 				tag = line{{text: "  new", fg: p.green}}
 			case old != one:
-				today = sentenceOf(old)
+				today = old.Sentence()
 			}
 		}
-		scenario(fmt.Sprintf("scenario/%d", i), one, tag, today)
+		scenario(fmt.Sprintf("scenario/%d", i), "", one, tag, today)
 	}
 	for i, one := range before {
 		if _, kept := find(r.Scenarios, one.Name); !kept {
-			scenario(fmt.Sprintf("gone/%d", i), one, line{{text: "  removed", fg: p.red}}, "")
+			scenario(fmt.Sprintf("gone/%d", i), plan.Before, one, line{{text: "  removed", fg: p.red}}, "")
 		}
 	}
-	say("reason", "Reason: ", r.Reason, plainText)
-	say("migration", "Migration: ", r.Migration, plainText)
+	say(plan.Reason, "Reason: ", r.Reason, plainText)
+	say(plan.Migration, "Migration: ", r.Migration, plainText)
 	x.carried(s, "Carries out step", r.Step)
 	return s.out
 }
-
-func sentenceOf(s plan.Scenario) string { return "when " + s.When + ", then " + s.Then }
 
 func (x *planPages) summary(cols, unseen int) (out []part) {
 	f, p := newSolo(cols, soloWidth), x.p
@@ -418,23 +479,37 @@ func (x *planPages) summary(cols, unseen int) (out []part) {
 		return len(order)
 	}
 	list := slices.Clone(x.v.Comments.Drafts)
-	slices.SortStableFunc(list, func(a, b plan.Comment) int { return at(a.ID) - at(b.ID) })
-	if x.editing != "" && !slices.ContainsFunc(list, func(c plan.Comment) bool { return c.ID == x.editing }) {
-		list = append(list, plan.Comment{ID: x.editing})
+	slices.SortStableFunc(list, func(a, b plan.Comment) int {
+		if a.ID != b.ID {
+			return at(a.ID) - at(b.ID)
+		}
+		return cmp.Or(strings.Compare(a.Place.File, b.Place.File), a.Place.Line-b.Place.Line)
+	})
+	missing := func(t target) bool {
+		return !slices.ContainsFunc(list, func(c plan.Comment) bool { return c.ID == t.id && c.Place == t.place })
 	}
-	if len(list) == 0 {
+	if x.editing.id != "" && missing(x.editing) {
+		list = append(list, plan.Comment{ID: x.editing.id, Place: x.editing.place})
+	}
+	if len(x.v.Comments.Drafts) == 0 {
 		center(2, line{{text: "no comments", fg: p.grey}})
 	}
+	if missing(target{id: plan.General}) {
+		list = append(list, plan.Comment{ID: plan.General})
+	}
 	about := func(c plan.Comment) []strip {
-		quote, known := x.v.Plan.Quote(c.ID)
+		quote, known := x.v.Plan.At(c.ID, c.Place)
 		label := x.v.Plan.Label(c.ID) + "  "
+		if c.Place != (plan.Place{}) {
+			label += shortPlace(c.Place) + "  "
+		}
 		switch {
 		case c.ID == plan.General:
-			return strips([]line{{{text: "General", fg: p.turquoise}}})
+			return strips([]line{{{text: "General comment", fg: p.turquoise}}})
 		case !known:
 			quote, label = c.Quote, ""
 		}
-		l := line{{text: label, fg: p.turquoise}, {text: clean(quote), fg: p.text}}
+		l := line{{text: label, fg: p.turquoise}, {text: strings.TrimSpace(clean(quote)), fg: p.text}}
 		if !known {
 			l = append(l, span{text: "  no longer in the plan", fg: p.peach})
 		}
@@ -442,7 +517,8 @@ func (x *planPages) summary(cols, unseen int) (out []part) {
 	}
 	grey, peach := p.grey, p.peach
 	for i, c := range list {
-		one := part{id: c.ID, pick: true, gap: 1, rows: about(c), draft: noteStrips(c.Text, "", peach, grey, f.left)}
+		t := target{c.ID, c.Place}
+		one := part{id: t.key(), ref: t, pick: true, gap: 1, rows: about(c), draft: noteStrips(c.Text, "", peach, grey, 0, f.left)}
 		if i == 0 {
 			one.gap = 2
 		}
@@ -452,7 +528,7 @@ func (x *planPages) summary(cols, unseen int) (out []part) {
 		if i == 0 {
 			out = append(out, part{gap: 2, rows: []strip{{line: line{{text: "Sent earlier", fg: p.purple}}}}})
 		}
-		out = append(out, part{rows: about(c), notes: noteStrips(c.Text, "sent", grey, grey, f.left)})
+		out = append(out, part{rows: about(c), notes: noteStrips(c.Text, "sent", grey, grey, 0, f.left)})
 	}
 	return out
 }

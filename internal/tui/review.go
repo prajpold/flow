@@ -169,6 +169,16 @@ func (r *review) find(id string) bool {
 	return false
 }
 
+func (r *review) jump(id string, ref any) bool {
+	if !r.find(id) {
+		return false
+	}
+	if x := r.left.current(); x != nil && x.ref != ref && r.side.aim(ref) {
+		r.focus(true)
+	}
+	return true
+}
+
 func (r *review) unseen() (n int) {
 	for _, p := range r.pages {
 		if !r.seen[p.key()] {
@@ -327,18 +337,26 @@ func (r *review) bar(width int, active bool) string {
 
 func (r *review) view(height int, name string, field *textarea.Model) ([]string, *tea.Cursor) {
 	a, f := r.fit(height), r.frame()
-	left := r.left
+	left, side := r.left, r.side
 	var cursor *tea.Cursor
-	if field != nil && left.current() != nil {
-		cursor = r.edit(&left, field)
-	} else {
-		left.reveal(false)
+	left.reveal(false)
+	if field != nil && r.active().current() != nil {
+		c, x, y := &left, f.x, a.top
+		if r.right {
+			c, x = &side, f.x2
+			if !f.wide {
+				y = a.split + 2
+			}
+		}
+		if cursor = r.edit(c, field); cursor != nil {
+			cursor.X += x - margin
+			cursor.Y += y - c.top
+		}
 	}
-	r.left.top = left.top
-	if cursor != nil {
-		cursor.X += f.x - margin
-		cursor.Y += a.top - left.top
-	}
+	defer func(parts []part) {
+		r.side.parts, r.side.top = parts, side.top
+	}(r.side.parts)
+	r.left.top, r.side = left.top, side
 	out := r.head(name, a)
 	before := strings.Repeat(" ", max(0, f.x-margin-left.gutter))
 	points := left.view(!r.right, r.p)
@@ -432,17 +450,18 @@ func rowsOf(text string, width int) (n int) {
 }
 
 func (r *review) edit(c *column, field *textarea.Model) *tea.Cursor {
+	at := &c.parts[c.cur]
 	const from = 2
-	width := max(1, c.width-from)
+	width := max(1, c.width-from-at.inset)
 	need := rowsOf(field.Value(), width)
 	field.SetWidth(width)
 	field.SetHeight(need)
 	c.parts = slices.Clone(c.parts)
-	at := &c.parts[c.cur]
+	at = &c.parts[c.cur]
 	at.draft = nil
 	mark := line{{text: "│ ", fg: r.p.peach, bg: r.p.field}}.render(from, nil)
 	for _, s := range area(field.View(), width, need, r.p.field) {
-		at.draft = append(at.draft, strip{raw: mark + s})
+		at.draft = append(at.draft, strip{raw: mark + s, from: at.inset})
 	}
 	if next := c.cur + 1; next < len(c.parts) && c.parts[next].gap == 0 {
 		c.parts[next].gap = 1
@@ -452,7 +471,7 @@ func (r *review) edit(c *column, field *textarea.Model) *tea.Cursor {
 	focus, h := last, c.room(len(rows))
 	cursor := field.Cursor()
 	if cursor != nil {
-		cursor.X += from
+		cursor.X += from + at.inset
 		cursor.Y += last - need + 1
 		focus = cursor.Y
 	}
@@ -484,21 +503,24 @@ func (r *review) moves(point, side, back string) (out []hint) {
 	return out
 }
 
-func noteStrips(text, tag string, fg, dim color.Color, width int) (out []strip) {
+func noteStrips(text, tag string, fg, dim color.Color, from, width int) (out []strip) {
+	width = max(noteTail+1, width-from)
 	for _, s := range cleanLines(text) {
 		for _, l := range wrap(line{{text: s, fg: fg}}, max(1, width-noteTail-len(tag)-min(1, len(tag))), 0) {
 			l = append(line{{text: "│ ", fg: fg}}, l...)
 			if len(out) == 0 && tag != "" {
 				l = both(l, line{{text: tag, fg: dim}}, width)
 			}
-			out = append(out, strip{line: l})
+			out = append(out, strip{line: l, from: from})
 		}
 	}
 	return out
 }
 
+const codeLead = 6
+
 func codeStrips(l line, number string, width int) (out []strip) {
-	const lead, more = 6, 4
+	const lead, more = codeLead, 4
 	for i, one := range breakCode(l, max(4, width-lead), max(4, width-lead-more)) {
 		s := strip{line: one, from: lead}
 		if i == 0 {

@@ -5,7 +5,7 @@ import (
 	"errors"
 )
 
-const Protocol = 1
+const Protocol = 2
 
 type Code string
 

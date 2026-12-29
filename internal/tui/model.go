@@ -50,7 +50,7 @@ type field struct {
 	saving  bool
 	unsaved bool
 	inline  bool
-	id      string
+	target  target
 }
 
 type saver func(ctx context.Context, version, text string) (saved, error)

@@ -174,7 +174,7 @@ func planPrompt(req engine.PlanRequest, at place) string {
 		p.text("In the repo fields write: " + at.repos[0].Name)
 	}
 	if req.Previous != "" {
-		p.text("This plan replaces the previous one. In ref give the id of the element of the previous plan that this element keeps or changes, and null for a new element. Keep what the human did not question. Carry out every comment of the human; a comment names the id of its element or is general. A plan from an older version of flow has empty track, files and needs and no step in behavior: fill them in.")
+		p.text("This plan replaces the previous one. In ref give the id of the element of the previous plan that this element keeps or changes, and null for a new element. Keep what the human did not question. Carry out every comment of the human; a comment names the id of its element, with the file and line, the scenario or the field when it is about one of them, and quotes its text, or is general. A plan from an older version of flow has empty track, files and needs and no step in behavior: fill them in.")
 	} else {
 		p.text("There is no previous plan, so every ref is null.")
 	}

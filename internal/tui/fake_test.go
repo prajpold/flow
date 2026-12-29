@@ -202,7 +202,7 @@ func (f *fakeBackend) Draft(_ context.Context, slug string, c plan.Comment) (pla
 	}
 	d := f.plans[slug]
 	d.View.Comments.Drafts = slices.Clone(d.View.Comments.Drafts)
-	if err := d.View.Comments.Draft(d.View.Plan, c.ID, c.Version, c.Text); err != nil {
+	if err := d.View.Comments.Draft(d.View.Plan, c); err != nil {
 		return plan.Comments{}, conflict(err)
 	}
 	f.plans[slug] = d
