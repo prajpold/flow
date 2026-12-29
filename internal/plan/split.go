@@ -14,6 +14,8 @@ const (
 	trackID   = "track/"
 )
 
+type Track = split.Track
+
 func TrackID(name string) string { return trackID + name }
 
 func (p *Plan) Divide(limit int) {
@@ -128,4 +130,41 @@ func (p Plan) Joins(track string) (out []string) {
 	}
 	slices.Reverse(out)
 	return out
+}
+
+func (p *page) tracks() {
+	d := p.View.Plan
+	if len(d.Steps) == 0 {
+		return
+	}
+	p.section("Tracks", 1)
+	if len(d.Tracks()) == 0 {
+		p.line(1, "1 track: %s", d.Why())
+	}
+	for _, t := range d.Tracks() {
+		after := ""
+		if len(t.Waits) > 0 {
+			after = ", after " + strings.Join(t.Waits, ", ")
+		}
+		p.line(1, "%s: %s, steps %s%s", t.Name, strings.Join(t.Repos, ", "), d.numbers(t.Steps), after)
+		for _, text := range d.Joins(t.Name) {
+			p.line(2, "%s", text)
+		}
+		p.comments(2, TrackID(t.Name))
+	}
+	if len(d.Tracks()) > 0 {
+		p.line(1, "This flow does not run tracks at the same time yet: one agent carries out the whole plan.")
+	}
+	if !d.Large() {
+		return
+	}
+	p.line(1, "Large plan: %d steps, %d files.", len(d.Steps), d.FileCount())
+	if parts := d.Divided().Parts; len(parts) > 1 {
+		p.line(1, "These parts do not depend on each other and could be separate tasks:")
+		for _, ids := range parts {
+			p.line(2, "- steps %s", d.numbers(ids))
+		}
+	} else {
+		p.line(1, "Its steps depend on each other. Consider only the shared part first, and a new task for the rest after its merge.")
+	}
 }

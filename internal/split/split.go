@@ -10,6 +10,7 @@ import (
 
 const (
 	MinSteps = 5
+	maxName  = 40
 	All      = "all"
 
 	ByRequirement = "requirement"
@@ -157,15 +158,23 @@ func (w *work) start() {
 	for _, k := range keys {
 		name := k.track
 		if slices.Contains(w.names, name) {
-			base := name + "-" + slug(k.repo)
-			name = base
+			end := "-" + cut(slug(k.repo), maxName/2-1)
+			name = cut(k.track, maxName-len(end)) + end
 			for n := 2; taken[name]; n++ {
-				name = base + "-" + strconv.Itoa(n)
+				more := end + "-" + strconv.Itoa(n)
+				name = cut(k.track, maxName-len(more)) + more
 			}
 			taken[name] = true
 		}
 		w.names = append(w.names, name)
 	}
+}
+
+func cut(s string, most int) string {
+	if len(s) > most {
+		s = s[:most]
+	}
+	return strings.TrimRight(s, "-")
 }
 
 var notInName = regexp.MustCompile(`[^a-z0-9]+`)

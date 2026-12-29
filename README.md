@@ -66,6 +66,8 @@ flow clean
 
 `flow plan` takes the newest code from GitHub into flow's own clone. It does not look at your own copies of the repository and does not change them. The task gets a branch and a worktree in the sandbox, in a repository without a remote, and commits come back to flow after every step.
 
+flow divides a plan of five or more steps into tracks: groups of steps that later could be carried out at the same time. Tracks that change the same file, carry out the same requirement or need each other are joined. The last page of the plan review shows the tracks and what each of them does, and `flow show-plan` prints them. `flow plan --max-tracks <n>` sets the limit for one task, and `flow replan --max-tracks <n>` without comments divides the same plan again without asking Claude. For now one agent still carries out the whole plan, whatever the number of tracks. A plan of more than 20 steps or 40 files gets a warning that proposes separate tasks.
+
 Claude Haiku first reads the description and gives the task a short English title, shown in `flow tui` and `flow status`, and a branch name, which also names the directory of the worktree. `--branch` sets your own branch name. When the name is taken, also on GitHub, it gets the next number. This call has no tools and uses little of the subscription limit. When it fails or takes longer than 90 seconds, or when the sandbox does not exist yet, flow uses the first words of the description instead and goes on.
 
 `flow show-plan` prints the plan with the code it refers to, and `--json` prints the data. `flow replan "<notes>"` sends the plan back, `flow rework "<notes>"` the code, and `flow resume "<hint>"` resumes stopped work with a hint. `flow shell` opens a shell in the sandbox, and `--port 3000` publishes a port of the sandbox on 127.0.0.1 while the shell is open. After you change something there, `flow verify` commits it and repeats tests and review.
@@ -175,7 +177,8 @@ Closing the window does not stop the work. When the connection to the daemon bre
 
 | Key | Meaning |
 |---|---|
-| `max_parallel_tasks` | how many tasks may work at once, 2 by default; the others wait in a queue |
+| `max_parallel_agents` | how many agents may work at once, 2 by default; other tasks wait in a queue. The old name `max_parallel_tasks` still works |
+| `max_tracks_per_task` | the most tracks a plan is divided into, from 1 to 12, 4 by default |
 | `sandbox` | size of the sandbox, `{"memory": "8g", "cpus": 6, "disk": "30g", "docker_disk": "15g"}` by default; a change needs `flow sandbox reset` |
 | `claude_extra_args` | extra arguments for Claude Code |
 | `timeouts` | time limits: `setup`, `plan`, `implement`, `tests`, `review`, `fix`, for example `{"plan": "45m"}`; planning has 30 minutes by default |

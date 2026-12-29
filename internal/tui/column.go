@@ -12,6 +12,7 @@ type strip struct {
 	number span
 	from   int
 	center bool
+	full   bool
 	bg     color.Color
 	raw    string
 }
@@ -24,6 +25,7 @@ type part struct {
 	inset int
 	start bool
 	gap   int
+	hang  int
 	sign  span
 	rows  []strip
 	notes []strip
@@ -181,6 +183,14 @@ func (c *column) room(rows int) int {
 func (c *column) overflows() bool { return len(c.all()) > c.height }
 
 func (c *column) span(rows []drawn) (first, last int) {
+	if x := c.parts[c.cur]; x.pick && len(x.rows) == 0 {
+		at := c.cur
+		for at > 0 && len(c.parts[at].rows) == 0 {
+			at--
+		}
+		first = slices.IndexFunc(rows, func(r drawn) bool { return r.part == at }) + x.hang
+		return first, min(first+1, len(rows)-1)
+	}
 	first = slices.IndexFunc(rows, func(r drawn) bool { return r.part == c.cur })
 	last = first
 	for last+1 < len(rows) && rows[last+1].part == c.cur {
@@ -314,6 +324,9 @@ func (c *column) view(active bool, p palette) (out []string) {
 
 func (c *column) row(r drawn, active bool, p palette) string {
 	on := r.own && r.part == c.cur && c.parts[r.part].pick
+	if r.full {
+		return "\x00" + r.line.render(r.line.width(), nil)
+	}
 	bar := span{text: " "}
 	switch {
 	case on && active:

@@ -11,13 +11,13 @@ func TestParseUser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if time.Duration(u.Timeouts.Tests) != 5*time.Minute || time.Duration(u.Timeouts.Plan) != 30*time.Minute || time.Duration(u.Timeouts.Implement) != time.Hour || u.AuthMode != Subscription || u.MaxParallelTasks != 2 {
+	if time.Duration(u.Timeouts.Tests) != 5*time.Minute || time.Duration(u.Timeouts.Plan) != 30*time.Minute || time.Duration(u.Timeouts.Implement) != time.Hour || u.AuthMode != Subscription || u.MaxParallelAgents != 2 || u.MaxTracksPerTask != 4 {
 		t.Fatalf("%+v", u)
 	}
 	for _, bad := range []string{
 		`{"auth_mode": "api_key"}`, `{"claude_extra_args": ["--bare"]}`, `{"claude_extra_args": ["--settings=x"]}`,
 		`{"timeouts": {"tests": "0s"}}`, `{"timeouts": {"tests": 5}}`, `{"unknown": 1}`, `{"editor_cmd": []}`, `{} {}`,
-		`{"worktree_root": "~/x"}`, `{"max_parallel_tasks": 0}`, `{"sandbox": {"memory": "4"}}`, `{"sandbox": {"cpus": 0}}`,
+		`{"worktree_root": "~/x"}`, `{"max_parallel_tasks": 0}`, `{"max_parallel_agents": 0}`, `{"max_parallel_agents": 2, "max_parallel_tasks": 2}`, `{"max_tracks_per_task": 0}`, `{"max_tracks_per_task": 13}`, `{"sandbox": {"memory": "4"}}`, `{"sandbox": {"cpus": 0}}`,
 		`{"timeouts": {"up": "5m"}}`, `{"allow_unsafe_container": true}`, `{"claude_extra_args": ["--add-dir=/"]}`,
 	} {
 		if _, err := ParseUser([]byte(bad)); err == nil {

@@ -72,7 +72,7 @@ type page struct {
 	solo  int
 	left  []part
 	side  func(id string) []part
-	live  func(left []unseenPage, hidden int) []part
+	live  func(now glance) []part
 	about string
 	parts map[string]string
 	code  bool
@@ -103,6 +103,8 @@ type review struct {
 	hidden  []page
 	full    bool
 	version string
+	track   string
+	lived   string
 	p       palette
 }
 
@@ -146,9 +148,10 @@ func (r *review) show() {
 		r.left.gutter = soloGutter
 	}
 	if now.live != nil {
-		now.left = now.live(r.unseen(), len(r.hidden))
+		r.relive()
+	} else {
+		r.left.set(now.left)
 	}
-	r.left.set(now.left)
 	r.side.width, r.side.gutter, r.side.fill = f.right, sideGutter, true
 	if r.here() == r.of {
 		r.load()
@@ -156,7 +159,21 @@ func (r *review) show() {
 	r.point()
 }
 
+func (r *review) relive() {
+	r.lived = r.left.id()
+	if x := r.left.current(); x != nil {
+		if track, ok := x.ref.(trackRef); ok {
+			r.track = string(track)
+		}
+	}
+	r.left.set(r.page().live(glance{r.unseen(), len(r.hidden), r.track}))
+}
+
 func (r *review) point() {
+	if r.page().live != nil && r.left.id() != r.lived {
+		r.relive()
+		r.left.reveal(false)
+	}
 	if r.here() != r.of {
 		fresh := r.of == ""
 		r.load()
@@ -538,6 +555,10 @@ func (r *review) view(height int, name string, field *textarea.Model) ([]string,
 	switch {
 	case r.page().solo > 0:
 		for _, s := range points {
+			if wide, ok := strings.CutPrefix(s, "\x00"); ok {
+				out = append(out, strings.Repeat(" ", max(0, (r.cols-2*margin-ansi.StringWidth(wide))/2))+wide)
+				continue
+			}
 			out = append(out, before+s)
 		}
 	case f.wide:

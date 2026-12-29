@@ -128,6 +128,25 @@ func TestRules(t *testing.T) {
 	}
 }
 
+func TestLongNames(t *testing.T) {
+	long := strings.Repeat("a", 40)
+	repos := []string{"api", "a very long name of a repository", "a very long name of a repo", "web"}
+	var steps []Step
+	for i, repo := range repos {
+		steps = append(steps, step(2*i+1, repo, long, ""), step(2*i+2, repo, long, ""))
+	}
+	got := Of(steps, nil, 4)
+	names := map[string]bool{}
+	for _, one := range got.Tracks {
+		if names[one.Name] = true; len(one.Name) > 40 || strings.HasSuffix(one.Name, "-") {
+			t.Error(one.Name)
+		}
+	}
+	if len(names) != 4 || got.Tracks[0].Name != long {
+		t.Fatalf("%+v", got.Tracks)
+	}
+}
+
 func random(r *rand.Rand) ([]Step, []Requirement, int) {
 	repos := []string{"api", "web", "lib"}[:1+r.IntN(3)]
 	n := 1 + r.IntN(30)

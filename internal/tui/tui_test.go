@@ -128,6 +128,12 @@ var scenes = []struct {
 		u.m.sel = "audit"
 		u.keys("X")
 	}},
+	{"plan-tracks", func(u *ui) {
+		u.send(tea.WindowSizeMsg{Width: map[int]int{60: 60, 90: 90, 120: 130}[u.m.cols], Height: 50})
+		u.b.plans["reset"] = lockPlan(4)
+		u.open("reset")
+		u.keys("G", "j")
+	}},
 	{"limits", func(u *ui) {
 		u.b.over.Limits = &api.Limits{FiveHours: &api.Limit{Percent: 92, ResetsAt: clock.Add(3 * time.Hour), ReadAt: clock}, SevenDays: &api.Limit{Percent: 31, ReadAt: clock}}
 		u.sync()

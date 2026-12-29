@@ -70,7 +70,7 @@ func (x *codePages) build() (out []page) {
 		}
 		out = append(out, one)
 	}
-	return append(out, page{id: summaryID, title: summaryTitle, solo: soloWidth, live: func(left []unseenPage, hidden int) []part { return x.summary(idle, left, hidden) }})
+	return append(out, page{id: summaryID, title: summaryTitle, solo: soloWidth, live: func(now glance) []part { return x.summary(idle, now.left, now.hidden) }})
 }
 
 func (c *codeView) fileID(i int) string { return c.repo(c.files[i]) + "\x00" + c.files[i].name }

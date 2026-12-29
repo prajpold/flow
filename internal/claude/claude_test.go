@@ -264,13 +264,13 @@ func TestPlan(t *testing.T) {
 		{Name: "api", Guides: []openspec.Guide{{Artifact: "proposal", Instruction: "WRITE WHY", Context: "OUR STACK", Rules: []string{"no jargon"}}}},
 		{Name: "web", Guides: []openspec.Guide{{Artifact: "proposal", Instruction: "WRITE WHY", Rules: []string{"short"}}}},
 	}
-	answer, err := r.Plan(t.Context(), engine.PlanRequest{Call: r.call(), Task: "add X", Guides: guides, Rejected: "BAD", Problems: []string{"step-1: wrong"}})
+	answer, err := r.Plan(t.Context(), engine.PlanRequest{Call: r.call(), Task: "add X", Guides: guides, Rejected: "BAD", Tracks: 6, Problems: []string{"step-1: wrong"}})
 	if string(answer) != `{"goal":"x"}` || err != nil {
 		t.Fatal(string(answer), err)
 	}
 	contains(t, r.box.read("args"), "--permission-mode\nplan\n--tools\n"+workTools+"\n--allowedTools\n"+specReads+"\n--json-schema\n"+plan.Schema())
 	text := r.box.read("stdin")
-	contains(t, text, "add X", "WRITE WHY", "OUR STACK", "of api", "proposal: no jargon", "of web", "proposal: short", "BAD", "step-1: wrong",
+	contains(t, text, "add X", "at most 6 tracks", "WRITE WHY", "OUR STACK", "of api", "proposal: no jargon", "of web", "proposal: short", "BAD", "step-1: wrong",
 		"every ref is null", "Stay within the scope of the task", "say so in the first question", "at most 60", "without the tracks it does not wait for", "One track concerns one repository")
 	if strings.Count(text, "WRITE WHY") != 1 || !slices.Equal(r.box.home, []string{"saved"}) {
 		t.Fatal("repeated instructions or skills in planning", r.box.home)

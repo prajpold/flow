@@ -176,6 +176,7 @@ func (v View) Text() string {
 		p.comments(2, t.ID)
 	}
 	p.items("Out of scope", v.Plan.OutOfScope)
+	p.tracks()
 	lost, drafts := v.Lost(), v.LostDrafts()
 	p.section("General comments", len(lost)+len(drafts))
 	for _, list := range []struct {

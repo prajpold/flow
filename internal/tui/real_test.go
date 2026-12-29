@@ -66,7 +66,7 @@ func TestPlanScreenOnARealTask(t *testing.T) {
 
 func TestWindowKnowsOnlyTheClientSide(t *testing.T) {
 	const module = "github.com/prajpold/flow/internal/"
-	allowed := []string{"api", "client", "openspec", "plan", "sock", "termtext", "tui"}
+	allowed := []string{"api", "client", "openspec", "plan", "sock", "split", "termtext", "tui"}
 	out, err := exec.Command("go", "list", "-deps", module+"client", module+"tui").CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v: %s", err, out)

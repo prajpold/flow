@@ -30,6 +30,16 @@ func (m *Model) buildPlan() {
 	}
 }
 
+func (m *Model) goToTrack(name string) {
+	for _, t := range m.data.plan.View.Plan.Tracks() {
+		if t.Name == name && !m.review.find(t.Steps[0]) && m.review.folds() && !m.review.full {
+			m.review.full = true
+			m.rebuild()
+			m.review.find(t.Steps[0])
+		}
+	}
+}
+
 func (m *Model) draftOf(t target) plan.Comment {
 	one := plan.Comment{ID: t.id, Place: t.place}
 	for _, c := range m.data.plan.View.Comments.Drafts {
@@ -119,6 +129,9 @@ func (m *Model) planKey(it api.Item, k, double string) tea.Cmd {
 		if n := m.commentCount(); n > 0 {
 			warnings = append(warnings, plural(n, "comment")+" not sent")
 		}
+		if n := len(m.data.plan.View.Plan.Tracks()); n > 0 {
+			warnings = append(warnings, fmt.Sprintf("one agent carries out all %d tracks, they do not work at the same time yet", n))
+		}
 		m.ask = &question{text: "Approve the plan?", warnings: warnings, yes: func() tea.Cmd { return m.start(it, api.ActApprove, "") }}
 	case "s":
 		if !comments {
@@ -133,10 +146,17 @@ func (m *Model) planKey(it api.Item, k, double string) tea.Cmd {
 	case "f":
 		m.fold()
 	case "enter":
+		if track, ok := pointed[trackRef](r); last && ok {
+			m.goToTrack(string(track))
+			return nil
+		}
 		if last && !m.goToPage() && at.id != "" && !r.jump(at.id, at) && comments {
 			return m.editComment(at)
 		}
 	case "i":
+		if track, ok := pointed[trackRef](r); last && ok && track != afterMerge && comments {
+			return m.editComment(target{id: plan.TrackID(string(track))})
+		}
 		if at.id != "" && comments {
 			return m.editComment(at)
 		}
@@ -172,11 +192,20 @@ func (m *Model) planHints(it api.Item) (out []hint) {
 		if comments && n == 0 {
 			out = append(out, hint{"s", "send back"})
 		}
+		track, onTrack := pointed[trackRef](r)
 		switch {
+		case onTrack && track != afterMerge:
+			out = append(out, hint{"enter", "steps"})
+			if comments {
+				out = append(out, hint{"i", "comment"})
+			}
 		case at.id == plan.General && comments:
 			out = append(out, hint{"i", "general comment"})
 		case at.id != "" || m.onPage():
 			out = append(out, hint{"enter", "go to"})
+		}
+		if n := len(m.data.plan.View.Plan.Tracks()); n > 0 {
+			out = append(out, hint{"j k", "track"})
 		}
 		return append(append(append(out, hint{"h", "back"}), m.foldHint()...), back)
 	}

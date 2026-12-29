@@ -87,7 +87,7 @@ func TestPagesOfThePlan(t *testing.T) {
 }
 
 func TestPlanWithoutRequirementChanges(t *testing.T) {
-	u := newUI(t, 120, 34)
+	u := newUI(t, 120, 40)
 	u.open("reset")
 	u.keys("G")
 	u.shows("not seen yet: 4 pages", "Sent earlier", "Write a mailer.  no longer in the plan", "│ We already have a mailer.")
