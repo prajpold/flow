@@ -270,7 +270,7 @@ func TestPlan(t *testing.T) {
 	contains(t, r.box.read("args"), "--permission-mode\nplan\n--tools\n"+workTools+"\n--allowedTools\n"+specReads+"\n--json-schema\n"+plan.Schema())
 	text := r.box.read("stdin")
 	contains(t, text, "add X", "WRITE WHY", "OUR STACK", "of api", "proposal: no jargon", "of web", "proposal: short", "BAD", "step-1: wrong",
-		"every ref is null", "Stay within the scope of the task", "say so in the first question")
+		"every ref is null", "Stay within the scope of the task", "say so in the first question", "at most 60", "without the tracks it does not wait for", "One track concerns one repository")
 	if strings.Count(text, "WRITE WHY") != 1 || !slices.Equal(r.box.home, []string{"saved"}) {
 		t.Fatal("repeated instructions or skills in planning", r.box.home)
 	}

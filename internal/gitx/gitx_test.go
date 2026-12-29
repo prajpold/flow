@@ -350,3 +350,19 @@ func TestSubmodulesAndHostConfig(t *testing.T) {
 		t.Fatal("the bare repository uses the configuration of the host:", out)
 	}
 }
+
+func TestExists(t *testing.T) {
+	l := newLab(t)
+	l.write(l.main, "src/[a].txt", "text")
+	l.write(l.main, "big", strings.Repeat("x", maxFile+1))
+	must(t, os.Symlink("big", filepath.Join(l.main, "link")))
+	c := l.load(l.commit(l.main, "files"))
+	for name, want := range map[string]bool{"src/[a].txt": true, "big": true, "link": true, "src": false, "src/a.txt": false, "gone": false} {
+		if got, err := l.r.Exists(t.Context(), c, name); err != nil || got != want {
+			t.Errorf("%s: %v %v", name, got, err)
+		}
+	}
+	if got, err := l.r.Exists(t.Context(), l.base, "big"); err != nil || got {
+		t.Error("a file of a later commit exists", err)
+	}
+}

@@ -17,7 +17,8 @@ const (
 	maxText   = 600
 	maxReason = 200
 	maxName   = 120
-	maxSteps  = 30
+	maxTrack  = 40
+	maxSteps  = 60
 	maxItems  = 20
 	maxCode   = 40
 )
@@ -49,7 +50,10 @@ type answerStep struct {
 	Repo     string           `json:"repo"`
 	Change   string           `json:"change"`
 	Text     string           `json:"text"`
+	Track    string           `json:"track"`
+	Files    []string         `json:"files"`
 	NewFiles []string         `json:"new_files"`
+	Needs    []int            `json:"needs"`
 	Evidence []answerEvidence `json:"evidence"`
 }
 
@@ -73,6 +77,7 @@ type answerTest struct {
 type answerReq struct {
 	Ref        *string    `json:"ref"`
 	Repo       string     `json:"repo"`
+	Step       *int       `json:"step"`
 	Capability string     `json:"capability"`
 	Purpose    *string    `json:"purpose"`
 	Operation  string     `json:"operation"`
@@ -203,19 +208,13 @@ func Build(data []byte, previous *Plan, revision int, created string, repos []st
 	p.Decisions = b.items("decision", "decisions", a.Decisions)
 	b.steps(&p, a.Steps)
 	p.APIDB = b.items("api", "api_db", a.APIDB)
-	b.count("tests", len(a.Tests), maxItems)
+	b.count("tests", len(a.Tests), maxSteps)
 	for _, t := range a.Tests {
 		x := Test{ID: b.id("test", t.Ref), Repo: t.Repo, Text: line(t.Text)}
 		b.repo(x.ID, x.Repo)
 		b.limit(x.ID, x.Text, maxText)
 		if t.Step != nil {
-			if n := *t.Step; n < 1 || n > len(p.Steps) {
-				b.problem("%s: there is no step %d", x.ID, n)
-			} else if step := p.Steps[n-1]; step.Repo != x.Repo {
-				b.problem("%s is in %s, but its step %d is in %s", x.ID, x.Repo, n, step.Repo)
-			} else {
-				x.Step = step.ID
-			}
+			x.Step = b.step(&p, x.ID, x.Repo, *t.Step)
 		}
 		p.Tests = append(p.Tests, x)
 	}
@@ -237,13 +236,55 @@ func Build(data []byte, previous *Plan, revision int, created string, repos []st
 	return p, b.problems
 }
 
+func (b *builder) step(p *Plan, id, repo string, n int) string {
+	if n < 1 || n > len(p.Steps) {
+		b.problem("%s: there is no step %d", id, n)
+		return ""
+	}
+	step := p.Steps[n-1]
+	if step.Repo != repo {
+		b.problem("%s is in %s, but its step %d is in %s", id, repo, n, step.Repo)
+		return ""
+	}
+	return step.ID
+}
+
+func (b *builder) paths(id, name string, list []string) []string {
+	b.count(id+" "+name, len(list), maxItems)
+	out := []string{}
+	for _, f := range list {
+		if clean, ok := cleanPath(f); !ok {
+			b.problem("%s %s: %q is not a path inside the repository", id, name, line(f))
+		} else if !slices.Contains(out, clean) {
+			out = append(out, clean)
+		}
+	}
+	return out
+}
+
+func (b *builder) needs(p *Plan, list []answerStep) {
+	for i, s := range list {
+		x := &p.Steps[i]
+		for _, n := range s.Needs {
+			switch {
+			case n < 1 || n > len(p.Steps):
+				b.problem("%s needs: there is no step %d", x.ID, n)
+			case n == i+1:
+				b.problem("%s needs itself", x.ID)
+			case !slices.Contains(x.Needs, p.Steps[n-1].ID):
+				x.Needs = append(x.Needs, p.Steps[n-1].ID)
+			}
+		}
+	}
+}
+
 func (b *builder) steps(p *Plan, list []answerStep) {
 	if len(list) == 0 {
 		b.problem("the plan has no steps")
 	}
 	b.count("steps", len(list), maxSteps)
 	for _, s := range list {
-		x := Step{ID: b.id("step", s.Ref), Repo: s.Repo, Change: s.Change, Text: line(s.Text), NewFiles: []string{}, Evidence: []Evidence{}}
+		x := Step{ID: b.id("step", s.Ref), Repo: s.Repo, Change: s.Change, Text: line(s.Text), Track: trackName(s.Track), MissingFiles: []string{}, Needs: []string{}, Evidence: []Evidence{}}
 		b.repo(x.ID, x.Repo)
 		b.limit(x.ID, x.Text, maxText)
 		if x.Change != Modify && x.Change != Add {
@@ -252,15 +293,9 @@ func (b *builder) steps(p *Plan, list []answerStep) {
 		if x.Change == Modify && len(s.Evidence) == 0 {
 			b.problem("%s changes existing code, so it needs evidence", x.ID)
 		}
-		b.count(x.ID+" new_files", len(s.NewFiles), maxItems)
+		b.limit(x.ID+" track", x.Track, maxTrack)
+		x.Files, x.NewFiles = b.paths(x.ID, "files", s.Files), b.paths(x.ID, "new_files", s.NewFiles)
 		b.count(x.ID+" evidence", len(s.Evidence), maxItems)
-		for _, f := range s.NewFiles {
-			if name, ok := cleanPath(f); ok {
-				x.NewFiles = append(x.NewFiles, name)
-			} else {
-				b.problem("%s: %q is not a path inside the repository", x.ID, line(f))
-			}
-		}
 		for _, e := range s.Evidence {
 			y := Evidence{
 				File: line(e.File), Start: e.Start, End: e.End, FocusStart: e.FocusStart, FocusEnd: e.FocusEnd,
@@ -272,6 +307,13 @@ func (b *builder) steps(p *Plan, list []answerStep) {
 		}
 		p.Steps = append(p.Steps, x)
 	}
+	b.needs(p, list)
+}
+
+var notInTrack = regexp.MustCompile(`[^a-z0-9]+`)
+
+func trackName(s string) string {
+	return strings.Trim(notInTrack.ReplaceAllString(strings.ToLower(line(s)), "-"), "-")
 }
 
 func cleanPath(name string) (string, bool) {
@@ -289,6 +331,11 @@ func (b *builder) behavior(p *Plan, list []answerReq) {
 			Migration: optional(r.Migration, line), Scenarios: []Scenario{}, Before: []string{},
 		}
 		b.repo(x.ID, x.Repo)
+		if r.Step == nil {
+			b.problem("%s has no step", x.ID)
+		} else {
+			x.Step = b.step(p, x.ID, x.Repo, *r.Step)
+		}
 		b.limit(x.ID+" name", x.Name, maxName)
 		if !capabilityName.MatchString(x.Capability) || len(x.Capability) > maxName {
 			b.problem("%s: capability must be a short name such as login-limit, got %q", x.ID, line(x.Capability))
@@ -337,6 +384,12 @@ func (p Plan) Answer() string {
 		}
 		return out
 	}
+	number := func(id string) *int {
+		if n := slices.IndexFunc(p.Steps, func(s Step) bool { return s.ID == id }) + 1; n > 0 {
+			return &n
+		}
+		return nil
+	}
 	a := answer{
 		Goal: p.Goal, Questions: []answerQuestion{}, Decisions: items(p.Decisions), Steps: []answerStep{}, APIDB: items(p.APIDB),
 		Tests: []answerTest{}, OutOfScope: items(p.OutOfScope), Behavior: []answerReq{},
@@ -345,22 +398,25 @@ func (p Plan) Answer() string {
 		a.Questions = append(a.Questions, answerQuestion{ref(q.ID), q.Text, q.Assumption})
 	}
 	for _, s := range p.Steps {
-		x := answerStep{ref(s.ID), s.Repo, s.Change, s.Text, s.NewFiles, []answerEvidence{}}
+		x := answerStep{
+			ref(s.ID), s.Repo, s.Change, s.Text, s.Track, append([]string{}, s.Files...), append([]string{}, s.NewFiles...), []int{}, []answerEvidence{},
+		}
+		for _, id := range s.Needs {
+			if n := number(id); n != nil {
+				x.Needs = append(x.Needs, *n)
+			}
+		}
 		for _, e := range s.Evidence {
 			x.Evidence = append(x.Evidence, answerEvidence{e.File, e.Start, e.End, e.FocusStart, e.FocusEnd, e.FocusText, e.Reason})
 		}
 		a.Steps = append(a.Steps, x)
 	}
 	for _, t := range p.Tests {
-		x := answerTest{ref(t.ID), t.Repo, nil, t.Text}
-		if n := slices.IndexFunc(p.Steps, func(s Step) bool { return s.ID == t.Step }) + 1; n > 0 {
-			x.Step = &n
-		}
-		a.Tests = append(a.Tests, x)
+		a.Tests = append(a.Tests, answerTest{ref(t.ID), t.Repo, number(t.Step), t.Text})
 	}
 	for _, r := range p.Behavior {
 		a.Behavior = append(a.Behavior, answerReq{
-			ref(r.ID), r.Repo, r.Capability, text(r.Purpose), r.Operation, r.Name, text(r.Text), text(r.Reason), text(r.Migration), r.Scenarios,
+			ref(r.ID), r.Repo, number(r.Step), r.Capability, text(r.Purpose), r.Operation, r.Name, text(r.Text), text(r.Reason), text(r.Migration), r.Scenarios,
 		})
 	}
 	data, err := json.MarshalIndent(a, "", "  ")

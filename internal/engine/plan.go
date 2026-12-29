@@ -229,6 +229,16 @@ func confirm(ctx context.Context, git Repo, r state.Repo, p *plan.Plan) error {
 		if step.Repo != r.Name {
 			continue
 		}
+		p.Steps[i].MissingFiles = []string{}
+		for _, name := range step.Files {
+			found, err := git.Exists(ctx, r.BaseCommit, name)
+			if err != nil {
+				return err
+			}
+			if !found {
+				p.Steps[i].MissingFiles = append(p.Steps[i].MissingFiles, name)
+			}
+		}
 		for j := range step.Evidence {
 			e := &p.Steps[i].Evidence[j]
 			text, found, err := git.File(ctx, r.BaseCommit, e.File)

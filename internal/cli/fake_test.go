@@ -226,6 +226,9 @@ func (r repo) Files(_ context.Context, commit, dir string) (map[string]string, e
 func (r repo) File(_ context.Context, _, name string) (string, bool, error) {
 	return "package main\n", name == "main.go", nil
 }
+func (r repo) Exists(_ context.Context, _, name string) (bool, error) {
+	return name == "main.go", nil
+}
 func (r repo) Changed(_ context.Context, from, to string) (out []string, err error) {
 	for name, text := range r.h.files[to] {
 		if r.h.files[from][name] != text {
@@ -278,7 +281,7 @@ func (c fakeClaude) Plan(ctx context.Context, r engine.PlanRequest) ([]byte, err
 		return nil, c.h.onPlan(ctx)
 	}
 	return []byte(`{"goal":"Make the\u001b]0;swapped title\u0007 task work","questions":[],"decisions":[],"steps":[{"ref":null,"repo":"project","change":"modify",
-		"text":"Start it","new_files":[],"evidence":[{"file":"main.go","start":1,"end":1,"focus_start":1,"focus_end":1,"focus_text":"package main","reason":"Here"}]}],
+		"text":"Start it","track":"work","files":["main.go"],"new_files":[],"needs":[],"evidence":[{"file":"main.go","start":1,"end":1,"focus_start":1,"focus_end":1,"focus_text":"package main","reason":"Here"}]}],
 		"api_db":[],"tests":[{"ref":null,"repo":"project","step":1,"text":"it runs"}],"out_of_scope":[],"behavior":[]}`), nil
 }
 func (c fakeClaude) Implement(context.Context, engine.ImplementRequest) (string, error) {

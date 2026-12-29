@@ -112,14 +112,23 @@ Be brief and specific. Write everything in English, even when the task is in ano
 
 What goes where:
 - goal (Why): why the change is needed and what it achieves, at most 300 characters. Other texts have at most 600 characters.
-- steps (What Changes and tasks): what to do, in order, at most 30. Each step belongs to one repository. "modify" changes existing code and needs evidence; "add" only adds something new. List files to create in new_files.
+- steps (What Changes and tasks): what to do, in order, at most 60. Each step belongs to one repository. "modify" changes existing code and needs evidence; "add" only adds something new. files lists the files that exist now and that the step changes, moves or deletes, and new_files the files it creates. A file that another step of this plan creates belongs only to new_files of that step.
+- track and needs: a proposal how to divide the work, explained below. needs lists the numbers of the steps, counted from 1 in the order of steps, without which this step cannot be done or tested.
 - evidence: the place in the existing code that shows why the step is needed. file is the path from the root of the repository, start and end the lines to show (at most 40), focus_start and focus_end the lines that matter most, focus_text the exact text of the focus lines, copied from the file, and reason one sentence of at most 200 characters. flow compares focus_text with the file.
 - tests: how to check the work. step is the number of the step the test checks, counted from 1 in the order of steps, in the same repository. Every step needs at least one test: a test to add or change, a command or something to observe. text continues the words "verify:", for example "the login test proves the fifth failure locks the account". Use step null only for a check of the whole change.
 - api_db (Impact): changes of the database, API, configuration and other contracts.
 - decisions and questions (design): as above.
 - out_of_scope: what a reader could expect but you will not do.
 - behavior (Capabilities and delta specs): changes of the requirements of the system, explained below.
-- Empty lists are fine. Every list except steps has at most 20 elements.
+- Empty lists are fine. Steps and tests have at most 60 elements, every other list at most 20.
+
+A track is a group of steps that makes sense as one piece for its own review:
+- track is its short name of at most 40 characters, made of lowercase letters, digits and hyphens, for example login-api. Steps with the same name belong to the same track. A small plan may have one track.
+- One track concerns one repository, so give tracks in different repositories different names.
+- The tests of a track must pass without the tracks it does not wait for. A track waits for another one when one of its steps needs a step of that track.
+- Put a shared API contract, types, migrations and new dependencies in an earlier track. The other steps that use them name them in needs, also when they are in another repository.
+- A test that covers several tracks is a separate step that needs all of them.
+- Steps must not need each other in a circle, and neither must tracks.
 
 behavior describes what the system does from the outside, not how the code works:
 - Leave it empty when the task does not change what the system should do, for example when a fix brings back described or obvious behavior, or for refactoring. flow then sets skip_specs.
@@ -127,7 +136,7 @@ behavior describes what the system does from the outside, not how the code works
 - "added": a new requirement. text says what the system SHALL do, and there is at least one scenario.
 - "modified": repeat the exact name from openspec/specs/ and give the whole requirement with all its scenarios, also those that stay the same. Missing scenarios would be lost.
 - "removed": repeat the exact name, and give reason and migration. text is null.
-- Each requirement goes to the repository that implements it. Fields that do not apply are null.
+- Each requirement goes to the repository that implements it, and its step is the number of the step in that repository that carries it out. Fields that do not apply are null.
 - The headings and scenarios must not contradict requirements that stay.`
 
 func (p *prompt) guides(list []engine.RepoGuides) {
@@ -165,7 +174,7 @@ func planPrompt(req engine.PlanRequest, at place) string {
 		p.text("In the repo fields write: " + at.repos[0].Name)
 	}
 	if req.Previous != "" {
-		p.text("This plan replaces the previous one. In ref give the id of the element of the previous plan that this element keeps or changes, and null for a new element. Keep what the human did not question. Carry out every comment of the human; a comment names the id of its element or is general.")
+		p.text("This plan replaces the previous one. In ref give the id of the element of the previous plan that this element keeps or changes, and null for a new element. Keep what the human did not question. Carry out every comment of the human; a comment names the id of its element or is general. A plan from an older version of flow has empty track, files and needs and no step in behavior: fill them in.")
 	} else {
 		p.text("There is no previous plan, so every ref is null.")
 	}
