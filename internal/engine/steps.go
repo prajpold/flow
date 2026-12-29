@@ -269,6 +269,13 @@ func (s *session) review(ctx context.Context) error {
 	}
 	rev.Findings = append(rev.Findings, unmarked...)
 	verdict := judge(it, rev)
+	remarks, err := s.remarks(ctx, it, rev.Findings)
+	if err != nil {
+		return err
+	}
+	if err := s.task.SaveRemarks(remarks); err != nil {
+		return err
+	}
 	if err := s.task.Write(state.ReviewFile, []byte(formatReview(req.Tests, rev, verdict))); err != nil {
 		return err
 	}

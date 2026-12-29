@@ -15,6 +15,21 @@ type RepoCode struct {
 	Critical []string
 	Tests    []string
 	Digests  []string
+	Remarks  []Remark
+}
+
+const (
+	Blocking = "blocking"
+	Minor    = "minor"
+)
+
+type Remark struct {
+	Repo     string `json:"repo"`
+	File     string `json:"file"`
+	Line     int    `json:"line,omitempty"`
+	Quote    string `json:"quote,omitempty"`
+	Severity string `json:"severity"`
+	Text     string `json:"text"`
 }
 
 type MergeInfo struct {

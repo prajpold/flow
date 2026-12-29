@@ -623,6 +623,7 @@ func (r *review) edit(c *column, field *textarea.Model) *tea.Cursor {
 	}
 	rows := c.all()
 	_, last := c.span(rows)
+	last -= len(at.below)
 	focus, h := last, c.room(len(rows))
 	cursor := field.Cursor()
 	if cursor != nil {

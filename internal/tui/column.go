@@ -28,6 +28,7 @@ type part struct {
 	rows  []strip
 	notes []strip
 	draft []strip
+	below []strip
 }
 
 type column struct {
@@ -51,7 +52,7 @@ func (c *column) set(parts []part) {
 	id := c.id()
 	c.parts = parts
 	for i := 1; i < len(parts); i++ {
-		if before := parts[i-1]; parts[i].gap == 0 && len(before.notes)+len(before.draft) > 0 {
+		if before := parts[i-1]; parts[i].gap == 0 && len(before.notes)+len(before.draft)+len(before.below) > 0 {
 			parts[i].gap = 1
 		}
 	}
@@ -163,7 +164,7 @@ func (c *column) all() (out []drawn) {
 		for j, s := range x.rows {
 			out = append(out, drawn{strip: s, part: i, head: j == 0, own: true})
 		}
-		for _, s := range append(x.notes[:len(x.notes):len(x.notes)], x.draft...) {
+		for _, s := range slices.Concat(x.notes, x.draft, x.below) {
 			out = append(out, drawn{strip: s, part: i})
 		}
 	}

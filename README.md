@@ -121,7 +121,7 @@ flow files set --repo name .env < .env
 
 `flow tui` shows all tasks. You act in three places: the prompt, the plan and the code. Everything in between runs on its own, for several tasks at once.
 
-The review of the code follows the plan: a page for every step with the files it names, then the tests, the requirements in `openspec/`, the files outside the plan, and a summary. A file named by several steps is on the page of the first one, and critical files come first with `!`.
+The review of the code follows the plan: a page for every step with the files it names, then the tests, the requirements in `openspec/`, the files outside the plan, and a summary. A file named by several steps is on the page of the first one, and critical files come first with `!`. The remarks of the automatic review are under their lines in blue, below your own comments, and the summary lists all of them.
 
 You can review the plan and the code in parts. `m` marks a page as seen and opens the next one you have not seen. flow remembers the seen pages, the place where you stopped and a comment you did not finish, also after the window, the daemon or the computer closes, and opening the task brings you back to the same line. A seen page stays seen after the agent works on the task again, as long as its content is the same; a page that changed says so and counts as not seen. The summary lists the pages you have not seen, and you can approve or accept without seeing all of them.
 

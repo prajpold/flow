@@ -27,6 +27,7 @@ type codePages struct {
 	editing any
 	at      map[spot][]int
 	stale   map[int]bool
+	remarks []shownRemark
 }
 
 type codeGroup struct {
@@ -39,6 +40,7 @@ type codeGroup struct {
 func (x *codePages) build() (out []page) {
 	x.f = newFrame(x.cols, codeColumn)
 	x.at, x.stale = map[spot][]int{}, map[int]bool{}
+	x.remarks = x.c.remarks()
 	for i, n := range x.notes {
 		at, exact := x.c.anchor(n)
 		x.at[at] = append(x.at[at], i)
@@ -144,6 +146,7 @@ func (x *codePages) comments(to *part, at spot, width int) {
 		}
 	}
 	to.notes = append(to.notes, x.unfinished(at, to.inset, width)...)
+	to.below = x.remarkStrips(at, to.inset, width)
 }
 
 func (x *codePages) unfinished(at spot, from, width int) (out []strip) {
@@ -210,6 +213,9 @@ func (x *codePages) left(g codeGroup) (out []part) {
 		}
 		if n > 0 {
 			right = append(line{{text: fmt.Sprintf("│%d  ", n), fg: p.peach}}, right...)
+		}
+		if n := x.remarksIn(f); n > 0 {
+			right = append(line{{text: fmt.Sprintf("│%d  ", n), fg: p.blue}}, right...)
 		}
 		lines := []line{both(name, right, w)}
 		where := ""
@@ -375,6 +381,9 @@ func (x *codePages) summary(idle []int, left []unseenPage) (out []part) {
 	if critical > 0 {
 		center(0, line{{text: plural(critical, "critical file"), fg: p.peach}})
 	}
+	if n := len(x.remarks); n > 0 {
+		center(0, line{{text: plural(n, "remark") + " of the automatic review", fg: p.blue}})
+	}
 	if x.problem != "" {
 		center(1, line{{text: "The plan cannot be read, so the files are on one page.", fg: p.peach}})
 	}
@@ -393,6 +402,7 @@ func (x *codePages) summary(idle []int, left []unseenPage) (out []part) {
 		}
 		out = append(out, part{rows: strips(lines)})
 	}
+	out = append(out, x.allRemarks(f.left)...)
 	if len(x.notes)+len(x.loose) == 0 {
 		center(2, line{{text: "no comments", fg: p.grey}})
 	}

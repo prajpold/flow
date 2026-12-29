@@ -8,6 +8,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/prajpold/flow/internal/api"
 	"github.com/prajpold/flow/internal/config"
 	"github.com/prajpold/flow/internal/openspec"
 	"github.com/prajpold/flow/internal/state"
@@ -190,8 +191,8 @@ type Finding struct {
 }
 
 const (
-	Blocking = "blocking"
-	Minor    = "minor"
+	Blocking = api.Blocking
+	Minor    = api.Minor
 )
 
 type ClaudeFailure struct {
