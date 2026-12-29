@@ -1,0 +1,30 @@
+  flow            blocked 3   working 1   idle 1   done 1
+            Reset a forgotten password by email
+                       ●  ●  ○  ○  ●
+                          Summary
+
+              2 repositories  3 steps  3 tests
+                   not seen yet: 2 pages
+
+
+  ┃  Goal  Users reset a forgotten password with a link
+  ┃  sent by email. The link works once and stops
+  ┃  working after an hour, so an old message never
+  ┃  opens the account.
+     │ shorter
+
+     Step 2  Add POST /password/reset, answer the same
+     way for unknown addresses.
+     │ limit it also per address
+
+
+     Sent earlier
+     Write a mailer.  no longer in the plan
+     │ We already have a mailer.                   sent
+
+     Approve the plan? y/n   2 pages not seen
+     2 comments not sent
+
+      y  yes    n  no
+
+  2 comments

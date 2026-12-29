@@ -1,30 +1,30 @@
   flow            blocked 3   working 1   idle 1   done 1
+            Reset a forgotten password by email
+                      ●  ●  ●  ●  ○  ○
+                          Behavior
+     ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+       aml-service
+  ┃ ~  Failed login
 
-  Reset a forgotten password by email
-  aml-service  feat/reset
+    +  Link works once
 
-     password-reset
-     Purpose: Lets users who forgot the password back in
-     without help.
-     The system SHALL accept each link once.
-     A link used for the second time by the same user
-       when a user opens a used link
-       then the password stays the same and the page
-       offers a new link
-
-  aml-panel
-  -  Phone number for resets
-     ▾ reason
-     help-page  disappears
-     - The panel SHALL show the phone number.
-     Reason: Users no longer call.
-     Migration: The link on the login page.
-     Help
-       - when a user opens help
-       - then the number is there
+       aml-panel
+    -  Phone number for resets
 
 
-   a  approve    s  send back    i  comment
-   e  hide details    h  back
 
-  ~/tasks/reset/aml-service                           9/14
+     ──────────────────────────────────────────────────
+
+       openspec/specs/login/spec.md
+
+       Today: The system SHALL give the same answer to
+       every failed login.
+
+       The system SHALL give the same answer to every
+       failed login and reset.
+       ⋯ 14 more
+
+        h l  page    j k  point    ^l  details
+        i  comment    q  list
+
+  ~/tasks/reset/aml-service

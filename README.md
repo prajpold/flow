@@ -125,7 +125,7 @@ The top bar counts the tasks, each of them once: `blocked` waits for you, `worki
 
 | Keys | What they do |
 |---|---|
-| `j` `k`, `gg` `G`, `^d` `^u` | move |
+| `j` `k`, `gg` `G`, `^j` `^k` or `^d` `^u` | move down and up, to the first and last, by half a page |
 | `l` or Enter, `h` or Esc | open, go back |
 | `o` | new task; Tab switches between the prompt and the repositories |
 | `b` `w` `i` `d`, `a` | on the list: only blocked, working, idle or done tasks, the same key again or `a` shows all |
@@ -133,10 +133,12 @@ The top bar counts the tasks, each of them once: `blocked` waits for you, `worki
 | Space Space | find a task from any screen; Tab changes the state, Enter opens the task |
 | Space `d` | back to the list from any screen |
 | arrows, Space, letters | among the repositories: move, select, filter |
-| `a` | approve the plan, or accept the code and merge it on GitHub after one question; code that changed after the last check has to pass tests and review again |
+| `h` `l` | in the plan: previous, next page; `gg` and `G` open the first and the last one |
+| `^h` `^l` or Tab, also Esc and Enter | in the plan: go to the left side with the points, or to the right side with the code, the behavior and the tests of a point |
+| `^e` `^y` | in the plan: scroll by one line |
+| `a` | in the summary of the plan: approve it after one question; in the code: accept it and merge it on GitHub after one question; code that changed after the last check has to pass tests and review again |
 | `i`, `dd` | add or change a comment on a part of the plan or a line of the code, delete it |
-| `e`, `E` | in the plan: show the code a step refers to or what changes in a requirement, show all |
-| `s` | in the plan: look at your comment drafts and send them together; in the code: send it back with your comments |
+| `s` | in the summary of the plan: send it back with all your comments, or write a general one when there are none; in the code: send it back with your comments |
 | `J` `K` | next, previous file |
 | `x`, `r` | stop the work, resume it |
 | `i` | on a stuck task: resume it with a hint |

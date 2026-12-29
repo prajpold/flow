@@ -170,6 +170,18 @@ func split(l line, width int, indented bool, indent int) (head, rest line) {
 		g, _ := ansi.FirstGraphemeCluster(text, ansi.GraphemeWidth)
 		at = len(g)
 	}
+	head, rest = divide(l, at)
+	for len(rest) > 0 {
+		rest[0].text = strings.TrimLeft(rest[0].text, " ")
+		if rest[0].text != "" {
+			break
+		}
+		rest = rest[1:]
+	}
+	return head, rest
+}
+
+func divide(l line, at int) (head, rest line) {
 	pos := 0
 	for _, s := range l {
 		end := pos + len(s.text)
@@ -185,14 +197,31 @@ func split(l line, width int, indented bool, indent int) (head, rest line) {
 		}
 		pos = end
 	}
-	for len(rest) > 0 {
-		rest[0].text = strings.TrimLeft(rest[0].text, " ")
-		if rest[0].text != "" {
-			break
-		}
-		rest = rest[1:]
-	}
 	return head, rest
+}
+
+func breakCode(l line, first, more int) (out []line) {
+	for width := first; ; width = more {
+		if l.width() <= width {
+			return append(out, l)
+		}
+		var plain strings.Builder
+		for _, s := range l {
+			plain.WriteString(s.text)
+		}
+		text := plain.String()
+		at := len(ansi.Truncate(text, width, ""))
+		if i := strings.LastIndexAny(text[:min(at+1, len(text))], " .,("); i > at/2 {
+			at = i
+		}
+		if at == 0 {
+			g, _ := ansi.FirstGraphemeCluster(text, ansi.GraphemeWidth)
+			at = len(g)
+		}
+		var head line
+		head, l = divide(l, at)
+		out = append(out, head)
+	}
 }
 
 type pager struct{ cur, top int }

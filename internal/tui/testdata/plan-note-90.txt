@@ -1,30 +1,30 @@
   flow                                          blocked 3   working 1   idle 1   done 1
+                           Reset a forgotten password by email
+                                      ●  ●  ○  ○  ○
+                                    Steps  aml-service
+     ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  ┃ 1  Add a table for reset tokens.
+       │ use the table we already have
 
-  Reset a forgotten password by email
-  aml-service  feat/reset
+    2  Add POST /password/reset, answer the same way for unknown addresses. !
+       │ Do not say which addresses exist.                                       sent
 
-  Goal
-  Users reset a forgotten password with a link sent by email. The link works once and
-  stops working after an hour, so an old message never opens the account.
 
-  Questions and decisions
-  ?  How long does the link work?
-     Assumed: One hour.
-     │ use the table we already have
-  -  Only the hash of the token is stored, so a leaked database opens no account.
 
-  Steps
-  aml-service
-  1. Add a table for reset tokens.                                             + 002.sql
-  2. Add POST /password/reset, answer the same way for                ▸ login.go:23 +1 !
-     unknown addresses.
-     │ Do not say which addresses exist.                                            sent
-  aml-panel
-  3. Link to the form from the login page.                              ▸ Login.tsx:15 !
 
-  Behavior
-  No requirement changes
 
-   enter  save    esc  cancel
 
-  ~/tasks/reset/aml-service                                                         2/12
+     ────────────────────────────────────────────────────────────────────────────────
+
+       migrations/002.sql  new file
+
+       Tests
+       ·  A link works once.
+
+
+
+
+
+        enter  save    esc  cancel
+
+  ~/tasks/reset/aml-service

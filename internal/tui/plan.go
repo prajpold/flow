@@ -5,468 +5,454 @@ import (
 	"image/color"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/prajpold/flow/internal/api"
+	"github.com/prajpold/flow/internal/openspec"
 	"github.com/prajpold/flow/internal/plan"
 )
 
-type planLine struct {
-	line
-	from int
-	bg   color.Color
-	raw  string
+const (
+	stepsTitle   = "Steps"
+	summaryTitle = "Summary"
+)
+
+type planPages struct {
+	v       plan.View
+	f       frame
+	width   int
+	p       palette
+	editing string
 }
 
-func (l planLine) render(width int) string {
-	if l.raw != "" {
-		return strings.Repeat(" ", l.from) + l.raw
-	}
-	return strings.Repeat(" ", min(l.from, width)) + l.line.render(max(0, width-l.from), l.bg)
-}
-
-type block struct {
-	id    string
-	pick  bool
-	opens bool
-	head  []line
-	body  []planLine
-	draft []planLine
-	quote string
-}
-
-func (b block) size() int { return len(b.head) + len(b.body) + len(b.draft) }
-
-type blocks struct {
-	list     []block
-	cur, top int
-	height   int
-}
-
-func (b *blocks) set(list []block) {
-	b.list = list
-	b.cur = max(0, min(b.cur, len(list)-1))
-	if len(list) > 0 && !list[b.cur].pick {
-		if !b.step(1) {
-			b.step(-1)
-		}
-	}
-}
-
-func (b *blocks) step(by int) bool {
-	for i := b.cur + by; i >= 0 && i < len(b.list); i += by {
-		if b.list[i].pick {
-			b.cur = i
-			return true
-		}
-	}
-	return false
-}
-
-func (b *blocks) current() *block {
-	if b.cur < 0 || b.cur >= len(b.list) || !b.list[b.cur].pick {
-		return nil
-	}
-	return &b.list[b.cur]
-}
-
-func (b *blocks) find(id string) {
-	if i := slices.IndexFunc(b.list, func(x block) bool { return x.pick && x.id == id }); i >= 0 {
-		b.cur = i
-	}
-}
-
-func (b *blocks) position() (at, all int) {
-	for i, x := range b.list {
-		if x.pick {
-			all++
-			if i <= b.cur {
-				at++
-			}
-		}
-	}
-	return at, all
-}
-
-func (b *blocks) span() (above, start, end, total int) {
-	for i, x := range b.list {
-		if i == b.cur {
-			start, end = total, total+x.size()
-		}
-		total += x.size()
-	}
-	above = start
-	for i := b.cur - 1; i >= 0 && !b.list[i].pick; i-- {
-		above -= b.list[i].size()
-	}
-	if last := b.cur; !slices.ContainsFunc(b.list[min(last+1, len(b.list)):], func(x block) bool { return x.pick }) {
-		end = total
-	}
-	return above, start, end, total
-}
-
-func (b *blocks) move(by int) {
-	step := 1
-	if by < 0 {
-		step = -1
-	}
-	for range by * step {
-		_, start, end, _ := b.span()
-		switch {
-		case step > 0 && end-start > b.height && b.top < end-b.height, step < 0 && end-start > b.height && b.top > start:
-			b.top += step
-		default:
-			if !b.step(step) {
-				return
-			}
-			b.fit(false)
-		}
-	}
-}
-
-func (b *blocks) fit(editing bool) {
-	above, start, end, total := b.span()
-	switch {
-	case end-start > b.height && editing:
-		b.top = end - b.height
-	case end-start > b.height:
-		b.top = max(above, min(b.top, end-b.height))
-	default:
-		if end > b.top+b.height {
-			b.top = end - b.height
-		}
-		if start < b.top || above < b.top && end-above <= b.height {
-			b.top = above
-			if end-above > b.height {
-				b.top = start
-			}
-		}
-	}
-	b.top = max(0, min(b.top, total-b.height))
-}
-
-func (b *blocks) view(height, width int, cursor color.Color, editing bool) (out []string) {
-	if height <= 0 || len(b.list) == 0 {
-		return nil
-	}
-	b.height = height
-	b.fit(editing)
-	at := 0
-	add := func(render func() string) {
-		if at >= b.top && len(out) < height {
-			out = append(out, render())
-		}
-		at++
-	}
-	for i, x := range b.list {
-		var bg color.Color
-		if x.pick && i == b.cur {
-			bg = cursor
-		}
-		for _, l := range x.head {
-			add(func() string { return l.render(width, bg) })
-		}
-		for _, l := range x.body {
-			add(func() string { return l.render(width) })
-		}
-		for _, l := range x.draft {
-			add(func() string { return l.render(width) })
-		}
-	}
-	return out
-}
-
-const refWidth = 34
-
-type planPage struct {
-	v     plan.View
-	width int
-	wide  bool
-	open  map[string]bool
-	p     palette
-	list  []block
-	first bool
-}
-
-func planBlocks(d api.PlanData, width int, wide bool, open map[string]bool, p palette) []block {
-	x := &planPage{v: d.View, width: width, wide: wide, open: open, p: p}
+func pagesOf(d api.PlanData, cols int, editing string, p palette) []page {
+	x := &planPages{v: d.View, f: newFrame(cols, planColumn), p: p, editing: editing}
+	x.width = x.f.left
 	if len(d.View.Plan.Steps) == 0 {
-		return oldPlan(d.Old, width, p)
+		return []page{x.old(d.Old, cols)}
 	}
-	x.build()
-	return x.list
+	return x.build(cols)
 }
 
-func oldPlan(text string, width int, p palette) []block {
-	out := []block{{head: append(wrap(line{{text: "An older flow made this task. You can only look at it, then close it with flow reset and flow clean.", fg: p.peach}}, width, 0), nil)}}
-	for _, s := range cleanLines(text) {
-		out = append(out, block{pick: strings.TrimSpace(s) != "", head: wrap(line{{text: s, fg: p.text}}, width, len(s)-len(strings.TrimLeft(s, " ")))})
+func (x *planPages) old(text string, cols int) page {
+	f := newSolo(cols, stackWidth)
+	out := page{title: "Plan of an older flow", solo: stackWidth}
+	why := line{{text: "An older flow made this task. You can only look at it, then close it with flow reset and flow clean.", fg: x.p.peach}}
+	out.left = []part{{rows: strips(wrap(why, f.left, 0))}}
+	for i, s := range cleanLines(text) {
+		if strings.TrimSpace(s) == "" {
+			out.left = append(out.left, part{rows: []strip{{}}})
+			continue
+		}
+		one := part{id: strconv.Itoa(i), pick: true, rows: strips(wrap(line{{text: s, fg: x.p.text}}, f.left, len(s)-len(strings.TrimLeft(s, " "))))}
+		if i == 0 {
+			one.gap = 1
+		}
+		out.left = append(out.left, one)
 	}
 	return out
 }
 
-func (x *planPage) title(text string) {
-	head := []line{{{text: text, fg: x.p.purple, bold: true}}}
-	if n := len(x.list); n > 0 && (!x.list[n-1].opens || !x.open[x.list[n-1].id]) {
-		head = append([]line{nil}, head...)
+func strips(lines []line) (out []strip) {
+	for _, l := range lines {
+		out = append(out, strip{line: l})
 	}
-	x.list = append(x.list, block{head: head})
+	return out
 }
 
-func (x *planPage) repo(name string, last *string) {
-	many := slices.ContainsFunc(x.v.Plan.Steps, func(s plan.Step) bool { return s.Repo != x.v.Plan.Steps[0].Repo })
-	if many && name != *last {
-		x.list = append(x.list, block{head: []line{{{text: clean(name), fg: x.p.turquoise}}}})
-	}
-	*last = name
-}
-
-type element struct {
-	id     string
-	mark   span
-	indent int
-	text   string
-	more   string
-	ref    line
-	opens  bool
-	body   []planLine
-}
-
-func (x *planPage) add(e element) {
-	b := block{id: e.id, pick: true, opens: e.opens, quote: clean(e.text)}
-	room := x.width - e.indent - 2
-	if x.wide && len(e.ref) > 0 {
-		room = x.width - e.indent - refWidth
-	}
-	lines := wrap(line{{text: clean(e.text), fg: x.p.text}}, room, 0)
-	if e.more != "" {
-		lines = append(lines, wrap(line{{text: clean(e.more), fg: x.p.grey}}, room, 0)...)
-	}
-	for i, l := range lines {
-		before := line{{text: strings.Repeat(" ", e.indent)}}
-		if i == 0 && e.indent > 0 {
-			before = pad(line{e.mark}, e.indent)
+func (x *planPages) repos() (out []string) {
+	for _, s := range x.v.Plan.Steps {
+		if !slices.Contains(out, s.Repo) {
+			out = append(out, s.Repo)
 		}
-		l = append(before, l...)
-		if i == 0 && x.wide && len(e.ref) > 0 {
-			l = both(l, e.ref.cut(refWidth-2), x.width)
+	}
+	return out
+}
+
+type group struct {
+	title string
+	parts []part
+}
+
+func (x *planPages) join(groups []group) (out []part) {
+	many := 0
+	for _, g := range groups {
+		if len(g.parts) > 0 {
+			many++
 		}
-		b.head = append(b.head, l)
 	}
-	if !x.wide && len(e.ref) > 0 {
-		b.head = append(b.head, append(line{{text: strings.Repeat(" ", e.indent)}}, e.ref...))
+	for _, g := range groups {
+		for i, one := range g.parts {
+			if i == 0 && many > 1 {
+				head := part{rows: []strip{{line: line{{text: g.title, fg: x.p.purple}}}}}
+				if len(out) > 0 {
+					head.gap = 1
+				}
+				out = append(out, head)
+			} else if len(out) > 0 {
+				one.gap = 1
+			}
+			out = append(out, one)
+		}
 	}
-	b.body = e.body
-	for _, c := range x.v.SentOf(e.id) {
-		b.body = append(b.body, comment(c.Text, "sent", x.p.grey, x.width, x.p)...)
+	return out
+}
+
+func (x *planPages) build(cols int) (out []page) {
+	p := x.v.Plan
+	dot := span{text: "·", fg: x.p.grey}
+	items := func(list []plan.Item) (out []part) {
+		for _, i := range list {
+			out = append(out, x.point(i.ID, dot, i.Text, "", false))
+		}
+		return out
+	}
+	var open []part
+	for _, q := range p.Questions {
+		open = append(open, x.point(q.ID, span{text: "?", fg: x.p.peach, bold: true}, q.Text, "Assumed: "+q.Assumption, false))
+	}
+	title := "Goal"
+	if open = append(open, items(p.Decisions)...); len(open) > 0 {
+		title = "Goal and decisions"
+	}
+	out = append(out, page{title: title, left: x.join([]group{
+		{"Goal", []part{x.point(plan.GoalID, span{}, p.Goal, "", false)}}, {"Questions and decisions", open},
+	})})
+	for _, repo := range x.repos() {
+		var steps []part
+		for i, s := range p.Steps {
+			if s.Repo == repo {
+				steps = append(steps, x.point(s.ID, x.number(i), s.Text, "", x.doubtful(s)))
+			}
+		}
+		out = append(out, page{title: stepsTitle, sub: clean(repo), left: x.join([]group{{"", steps}}), side: x.step})
+	}
+	var same []part
+	if len(p.Behavior) == 0 {
+		same = []part{x.point(plan.NoBehavior, dot, plan.NoBehaviorText, "", false)}
+	} else {
+		var groups []group
+		for _, r := range p.Behavior {
+			i := slices.IndexFunc(groups, func(g group) bool { return g.title == clean(r.Repo) })
+			if i < 0 {
+				i, groups = len(groups), append(groups, group{title: clean(r.Repo)})
+			}
+			groups[i].parts = append(groups[i].parts, x.point(r.ID, x.sign(r), r.Name, "", false))
+		}
+		out = append(out, page{title: "Behavior", left: x.join(groups), side: x.requirement})
+	}
+	var tests []part
+	for _, t := range p.Tests {
+		tests = append(tests, x.point(t.ID, dot, t.Text, "", false))
+	}
+	out = append(out, page{title: "Tests and scope", side: x.test, left: x.join([]group{
+		{"Behavior", same}, {"Database and API", items(p.APIDB)}, {"Tests", tests}, {"Out of scope", items(p.OutOfScope)},
+	})})
+	return append(out, page{title: summaryTitle, solo: soloWidth, live: func(unseen int) []part { return x.summary(cols, unseen) }})
+}
+
+func (x *planPages) number(i int) span {
+	return span{text: strconv.Itoa(i + 1), fg: x.p.yellow, bold: true}
+}
+
+func (x *planPages) sign(r plan.Requirement) span {
+	c := x.p.yellow
+	switch r.Operation {
+	case plan.Added:
+		c = x.p.green
+	case plan.Removed:
+		c = x.p.red
+	}
+	return span{text: r.Mark(), fg: c, bold: true}
+}
+
+func (x *planPages) doubtful(s plan.Step) bool {
+	return len(s.MissingFiles) > 0 || slices.ContainsFunc(s.Evidence, func(e plan.Evidence) bool { return !e.Confirmed || x.v.HasMoved(s.Repo, e.File) })
+}
+
+func (x *planPages) point(id string, sign span, text, more string, doubt bool) part {
+	out := part{id: id, pick: true, sign: sign}
+	l := line{{text: clean(text), fg: x.p.text}}
+	if doubt {
+		l = append(l, span{text: " !", fg: x.p.peach, bold: true})
+	}
+	out.rows = strips(wrap(l, x.width, 0))
+	if more != "" {
+		out.rows = append(out.rows, strips(wrap(line{{text: clean(more), fg: x.p.grey}}, x.width, 0))...)
+	}
+	grey, peach := x.p.grey, x.p.peach
+	for _, c := range x.v.SentOf(id) {
+		out.notes = append(out.notes, noteStrips(c.Text, "sent", grey, grey, x.width)...)
 	}
 	for _, c := range x.v.Comments.Drafts {
-		if c.ID == e.id {
-			b.draft = comment(c.Text, "draft", x.p.peach, x.width, x.p)
-		}
-	}
-	if e.opens && x.open[e.id] {
-		b.draft = append(b.draft, planLine{})
-	}
-	x.list = append(x.list, b)
-}
-
-func comment(text, tag string, fg color.Color, width int, p palette) (out []planLine) {
-	for _, s := range cleanLines(text) {
-		for _, l := range wrap(line{{text: s, fg: fg}}, width-14, 0) {
-			l = append(line{{text: "│ ", fg: fg}}, l...)
-			if len(out) == 0 {
-				l = both(l, line{{text: tag, fg: p.grey}}, width-3)
-			}
-			out = append(out, planLine{line: l, from: 3})
+		if c.ID == id {
+			out.draft = noteStrips(c.Text, "", peach, grey, x.width)
 		}
 	}
 	return out
 }
 
-func (x *planPage) build() {
-	p := x.v.Plan
-	x.title("Goal")
-	x.add(element{id: plan.GoalID, text: p.Goal})
-	dash := span{text: "-", fg: x.p.yellow}
-	items := func(list []plan.Item) {
-		for _, i := range list {
-			x.add(element{id: i.ID, mark: dash, indent: 3, text: i.Text})
+type sidePage struct {
+	x   *planPages
+	out []part
+}
+
+func (s *sidePage) add(id string, gap int, lines ...line) {
+	s.out = append(s.out, part{id: id, pick: id != "", gap: gap, rows: strips(lines)})
+}
+
+func (s *sidePage) text(id string, gap int, l line) { s.add(id, gap, wrap(l, s.x.f.right, 0)...) }
+
+func (s *sidePage) gap() int { return min(1, len(s.out)) }
+
+func (s *sidePage) named(id string, sign span, text string) {
+	lines := wrap(line{{text: clean(text), fg: s.x.p.text}}, s.x.f.right-3, 0)
+	for i := range lines {
+		before := span{}
+		if i == 0 {
+			before = sign
 		}
+		lines[i] = append(pad(line{before}, 3), lines[i]...)
 	}
-	if len(p.Questions)+len(p.Decisions) > 0 {
-		x.title("Questions and decisions")
-	}
-	for _, q := range p.Questions {
-		x.add(element{id: q.ID, mark: span{text: "?", fg: x.p.peach, bold: true}, indent: 3, text: q.Text, more: "Assumed: " + q.Assumption})
-	}
-	items(p.Decisions)
-	x.title("Steps")
-	last, indent := "", 3
-	if len(p.Steps) > 9 {
-		indent = 4
-	}
-	for i, s := range p.Steps {
-		x.repo(s.Repo, &last)
-		x.add(element{
-			id: s.ID, mark: span{text: fmt.Sprintf("%d.", i+1), fg: x.p.yellow}, indent: indent, text: s.Text,
-			ref: x.stepRef(s), opens: len(s.Evidence) > 0, body: x.evidence(s),
-		})
-	}
-	x.behavior()
-	if len(p.APIDB) > 0 {
-		x.title("Database and API")
-		items(p.APIDB)
-	}
-	if len(p.Tests) > 0 {
-		x.title("Tests")
-	}
-	for _, t := range p.Tests {
-		x.add(element{id: t.ID, mark: dash, indent: 3, text: t.Text})
-	}
-	if len(p.OutOfScope) > 0 {
-		x.title("Out of scope")
-		items(p.OutOfScope)
-	}
-	x.general()
+	s.add(id, 0, lines...)
 }
 
-func (x *planPage) arrow(id string) string {
-	if x.open[id] {
-		return "▾ "
-	}
-	return "▸ "
+func (s *sidePage) label(text string) {
+	s.add("", s.gap(), line{{text: text, fg: s.x.p.purple}})
 }
 
-func (x *planPage) stepRef(s plan.Step) line {
-	if len(s.Evidence) == 0 {
-		if len(s.NewFiles) == 0 {
-			return nil
-		}
-		return line{{text: "+ " + clean(path.Base(s.NewFiles[0])) + more(len(s.NewFiles)), fg: x.p.grey}}
-	}
-	e := s.Evidence[0]
-	out := line{{text: fmt.Sprintf("%s%s:%d%s", x.arrow(s.ID), clean(path.Base(e.File)), e.FocusStart, more(len(s.Evidence))), fg: x.p.turquoise}}
-	if slices.ContainsFunc(s.Evidence, func(e plan.Evidence) bool { return !e.Confirmed || x.v.HasMoved(s.Repo, e.File) }) {
-		out = append(out, span{text: " !", fg: x.p.peach, bold: true})
-	}
-	return out
-}
-
-func more(n int) string {
-	if n < 2 {
-		return ""
-	}
-	return fmt.Sprintf(" +%d", n-1)
-}
-
-func (x *planPage) evidence(s plan.Step) (out []planLine) {
-	if !x.open[s.ID] {
+func (x *planPages) step(id string) []part {
+	i := slices.IndexFunc(x.v.Plan.Steps, func(s plan.Step) bool { return s.ID == id })
+	if i < 0 {
 		return nil
 	}
-	const from = 3
-	width := x.width - from
-	text := func(l line) {
-		for _, one := range wrap(l, width, 0) {
-			out = append(out, planLine{line: one, from: from})
-		}
+	step, s, p := x.v.Plan.Steps[i], &sidePage{x: x}, x.p
+	for i, f := range step.NewFiles {
+		s.text(fmt.Sprintf("new/%d", i), 0, line{{text: clean(f), fg: p.turquoise}, {text: "  new file", fg: p.green}})
 	}
-	for i, e := range s.Evidence {
-		if i > 0 {
-			out = append(out, planLine{})
-		}
+	for i, f := range step.MissingFiles {
+		s.text(fmt.Sprintf("missing/%d", i), 0, line{{text: clean(f), fg: p.turquoise}, {text: "  not in the repository", fg: p.peach}})
+	}
+	for i, e := range step.Evidence {
 		name := clean(e.File)
-		if !x.wide {
-			name = path.Base(name)
+		where := line{{text: path.Base(name), fg: p.turquoise}}
+		if dir := strings.TrimSuffix(name, path.Base(name)); (line{{text: name}}).width() <= x.f.right && dir != "" {
+			where = append(line{{text: dir, fg: p.grey}}, where...)
 		}
-		lines := fmt.Sprintf(":%d–%d", e.Start, e.End)
-		if e.Start == e.End {
-			lines = fmt.Sprintf(":%d", e.Start)
+		s.text("", s.gap(), where)
+		moved := x.v.HasMoved(step.Repo, e.File)
+		if moved {
+			s.text("", 0, line{{text: "This file changed on the base branch since the plan.", fg: p.peach}})
 		}
-		text(line{{text: name, fg: x.p.turquoise}, {text: lines, fg: x.p.grey}})
+		s.text("", 0, line{{text: clean(e.Reason), fg: p.grey}})
 		if !e.Confirmed {
-			text(line{{text: "Not confirmed: this text is not in the file.", fg: x.p.peach}})
-			text(line{{text: clean(e.FocusText), fg: x.p.grey}})
+			s.text(fmt.Sprintf("%d/0", i), 0, line{{text: "Not confirmed: this text is not in the file.", fg: p.peach}})
+			s.text(fmt.Sprintf("%d/1", i), 0, line{{text: clean(e.FocusText), fg: p.text}})
 		}
-		if x.v.HasMoved(s.Repo, e.File) {
-			text(line{{text: "This file changed on the base branch since the plan.", fg: x.p.peach}})
+		s.code(i, e)
+	}
+	var behavior, tests []func()
+	for _, r := range x.v.Plan.Behavior {
+		if r.Step == id {
+			behavior = append(behavior, func() { s.named("", x.sign(r), r.Name) })
 		}
-		text(line{{text: clean(e.Reason), fg: x.p.text}})
-		out = append(out, x.code(e, from)...)
 	}
-	if len(s.NewFiles) > 0 {
-		out = append(out, planLine{})
+	for _, t := range x.v.Plan.Tests {
+		if t.Step == id {
+			tests = append(tests, func() { s.named("", span{text: "·", fg: p.grey}, t.Text) })
+		}
 	}
-	for _, f := range s.NewFiles {
-		text(line{{text: "+ " + clean(f), fg: x.p.grey}})
+	for i, list := range [][]func(){behavior, tests} {
+		if len(list) > 0 {
+			s.label([]string{"Behavior", "Tests"}[i])
+		}
+		for _, add := range list {
+			add()
+		}
 	}
-	return out
+	return s.out
 }
 
-func (x *planPage) code(e plan.Evidence, from int) (out []planLine) {
-	f := diffFile{name: e.File}
-	for i, s := range e.Code {
-		f.lines = append(f.lines, diffLine{kind: ' ', new: e.Start + i, text: s})
+func (s *sidePage) code(at int, e plan.Evidence) {
+	f, p := diffFile{name: e.File}, s.x.p
+	for i, text := range e.Code {
+		f.lines = append(f.lines, diffLine{kind: ' ', new: e.Start + i, text: text})
 	}
-	paint := highlight(f, x.p)
+	paint := highlight(f, p)
 	for i, l := range f.lines {
-		number, bg := span{text: fmt.Sprintf("%4d  ", l.new), fg: x.p.grey}, x.p.code
-		if l.new >= e.FocusStart && l.new <= e.FocusEnd {
-			number.fg, bg = x.p.yellow, x.p.focus
+		rows := codeStrips(paint[i], fmt.Sprintf("%4d", l.new), s.x.f.right)
+		focus := l.new >= e.FocusStart && l.new <= e.FocusEnd
+		for j := range rows {
+			rows[j].number.fg, rows[j].bg = p.grey, p.code
+			if focus {
+				rows[j].number.fg, rows[j].bg = p.yellow, p.focus
+			}
 		}
-		out = append(out, planLine{line: append(line{number}, paint[i]...), from: from, bg: bg})
+		s.out = append(s.out, part{id: fmt.Sprintf("%d/%d", at, l.new), pick: true, start: l.new == e.FocusStart, rows: rows})
 	}
-	return out
 }
 
-func (x *planPage) general() {
-	sent, drafts := x.v.Lost(), x.v.LostDrafts()
-	if len(sent)+len(drafts) == 0 {
+func (x *planPages) carried(s *sidePage, title, id string) {
+	i := slices.IndexFunc(x.v.Plan.Steps, func(s plan.Step) bool { return s.ID == id })
+	if i < 0 {
 		return
 	}
-	x.title("General comments")
-	add := func(list []plan.Comment, tag string, fg color.Color) {
-		for _, c := range list {
-			b := block{}
-			if c.Quote != "" {
-				for _, l := range wrap(line{{text: clean(c.Quote), fg: x.p.grey}}, x.width-3, 0) {
-					b.head = append(b.head, append(line{{text: "   "}}, l...))
-				}
-			}
-			b.body = comment(c.Text, tag, fg, x.width, x.p)
-			x.list = append(x.list, b)
-		}
-	}
-	add(sent, "sent", x.p.grey)
-	add(drafts, "draft", x.p.peach)
+	s.label(title)
+	s.named("", x.number(i), x.v.Plan.Steps[i].Text)
 }
 
-func draftBlocks(v plan.View, width int, p palette) (out []block) {
-	at := func(id string) int {
-		for i, x := range v.Plan.Order() {
-			if x == id {
-				return i
+func (x *planPages) test(id string) []part {
+	s := &sidePage{x: x}
+	for _, t := range x.v.Plan.Tests {
+		if t.ID == id {
+			x.carried(s, "Checks step", t.Step)
+		}
+	}
+	return s.out
+}
+
+func (x *planPages) requirement(id string) []part {
+	i := slices.IndexFunc(x.v.Plan.Behavior, func(r plan.Requirement) bool { return r.ID == id })
+	if i < 0 {
+		return nil
+	}
+	r, s, p := x.v.Plan.Behavior[i], &sidePage{x: x}, x.p
+	where := line{{text: clean(openspec.SpecPath(r.Capability)), fg: p.turquoise}}
+	if where.width() > x.f.right {
+		where[0].text = clean(r.Capability)
+	}
+	if r.Retires {
+		where = append(where, span{text: "  the file disappears", fg: p.red})
+	}
+	s.text("", 0, where)
+	say := func(id, name, text string, fg color.Color) {
+		if text != "" {
+			s.text(id, s.gap(), line{{text: name + clean(text), fg: fg}})
+		}
+	}
+	grey, plainText := p.grey, p.text
+	say("purpose", "Purpose: ", r.Purpose, grey)
+	text, before := r.Previous()
+	if text != r.Text {
+		say("today", "Today: ", text, grey)
+	}
+	say("text", "", r.Text, plainText)
+	find := func(list []plan.Scenario, name string) (plan.Scenario, bool) {
+		i := slices.IndexFunc(list, func(s plan.Scenario) bool { return s.Name == name })
+		if i < 0 {
+			return plan.Scenario{}, false
+		}
+		return list[i], true
+	}
+	scenario := func(id string, one plan.Scenario, tag line, today string) {
+		lines := wrap(append(line{{text: clean(one.Name), fg: p.text, bold: true}}, tag...), x.f.right, 0)
+		inside := func(text string, fg color.Color) {
+			for _, l := range wrap(line{{text: clean(text), fg: fg}}, x.f.right-2, 0) {
+				lines = append(lines, append(line{{text: "  "}}, l...))
 			}
 		}
-		return len(v.Comments.Drafts) + 1000
+		if today != "" {
+			inside("Today: "+today, grey)
+		}
+		inside(sentenceOf(one), plainText)
+		s.add(id, s.gap(), lines...)
 	}
-	list := slices.Clone(v.Comments.Drafts)
+	for i, one := range r.Scenarios {
+		tag, today := line(nil), ""
+		if r.Operation == plan.Modified {
+			old, known := find(before, one.Name)
+			switch {
+			case !known:
+				tag = line{{text: "  new", fg: p.green}}
+			case old != one:
+				today = sentenceOf(old)
+			}
+		}
+		scenario(fmt.Sprintf("scenario/%d", i), one, tag, today)
+	}
+	for i, one := range before {
+		if _, kept := find(r.Scenarios, one.Name); !kept {
+			scenario(fmt.Sprintf("gone/%d", i), one, line{{text: "  removed", fg: p.red}}, "")
+		}
+	}
+	say("reason", "Reason: ", r.Reason, plainText)
+	say("migration", "Migration: ", r.Migration, plainText)
+	x.carried(s, "Carries out step", r.Step)
+	return s.out
+}
+
+func sentenceOf(s plan.Scenario) string { return "when " + s.When + ", then " + s.Then }
+
+func (x *planPages) summary(cols, unseen int) (out []part) {
+	f, p := newSolo(cols, soloWidth), x.p
+	center := func(gap int, l line) {
+		out = append(out, part{gap: gap, rows: []strip{{line: l.cut(f.left), center: true}}})
+	}
+	counts := ""
+	for _, one := range []struct {
+		n    int
+		word string
+	}{{len(x.repos()), "repositor"}, {len(x.v.Plan.Steps), "step"}, {len(x.v.Plan.Behavior), "behavior change"}, {len(x.v.Plan.Tests), "test"}} {
+		text := plural(one.n, one.word)
+		if one.word == "repositor" {
+			text = strings.TrimSuffix(text, "s") + map[bool]string{true: "y", false: "ies"}[one.n == 1]
+		}
+		if one.n == 0 || len(counts)+2+len(text) > f.left {
+			continue
+		}
+		if counts != "" {
+			counts += "  "
+		}
+		counts += text
+	}
+	center(0, line{{text: counts, fg: p.text}})
+	if unseen > 0 {
+		center(0, line{{text: "not seen yet: " + plural(unseen, "page"), fg: p.peach}})
+	}
+	order := x.v.Plan.Order()
+	at := func(id string) int {
+		if i := slices.Index(order, id); i >= 0 {
+			return i
+		}
+		return len(order)
+	}
+	list := slices.Clone(x.v.Comments.Drafts)
 	slices.SortStableFunc(list, func(a, b plan.Comment) int { return at(a.ID) - at(b.ID) })
-	if !slices.ContainsFunc(list, func(c plan.Comment) bool { return c.ID == plan.General }) {
-		list = append(list, plan.Comment{ID: plan.General})
+	if x.editing != "" && !slices.ContainsFunc(list, func(c plan.Comment) bool { return c.ID == x.editing }) {
+		list = append(list, plan.Comment{ID: x.editing})
 	}
-	for _, c := range list {
-		b := block{id: c.ID, pick: true}
-		title := v.Plan.Label(c.ID)
-		if quote, known := v.Plan.Quote(c.ID); known {
-			title += "  " + clean(quote)
+	if len(list) == 0 {
+		center(2, line{{text: "no comments", fg: p.grey}})
+	}
+	about := func(c plan.Comment) []strip {
+		quote, known := x.v.Plan.Quote(c.ID)
+		label := x.v.Plan.Label(c.ID) + "  "
+		switch {
+		case c.ID == plan.General:
+			return strips([]line{{{text: "General", fg: p.turquoise}}})
+		case !known:
+			quote, label = c.Quote, ""
 		}
-		b.head = []line{line{{text: title, fg: p.grey}}.cut(width)}
-		if c.Text != "" {
-			b.draft = comment(c.Text, "", p.peach, width, p)
+		l := line{{text: label, fg: p.turquoise}, {text: clean(quote), fg: p.text}}
+		if !known {
+			l = append(l, span{text: "  no longer in the plan", fg: p.peach})
 		}
-		b.draft = append(b.draft, planLine{})
-		out = append(out, b)
+		return strips(wrap(l, f.left, 0))
+	}
+	grey, peach := p.grey, p.peach
+	for i, c := range list {
+		one := part{id: c.ID, pick: true, gap: 1, rows: about(c), draft: noteStrips(c.Text, "", peach, grey, f.left)}
+		if i == 0 {
+			one.gap = 2
+		}
+		out = append(out, one)
+	}
+	for i, c := range x.v.Lost() {
+		if i == 0 {
+			out = append(out, part{gap: 2, rows: []strip{{line: line{{text: "Sent earlier", fg: p.purple}}}}})
+		}
+		out = append(out, part{rows: about(c), notes: noteStrips(c.Text, "sent", grey, grey, f.left)})
 	}
 	return out
 }
