@@ -118,6 +118,18 @@ func TestMissingFileIsCorrectedOnce(t *testing.T) {
 	}
 }
 
+func TestStepChangesAFileOfAnotherStep(t *testing.T) {
+	w, e := newWorld(t)
+	w.onPlan = func(context.Context) (string, error) {
+		return w.answer(`"files":["main.go"],"new_files":[]`, `"files":["main.go","new.go"],"new_files":["new.go"]`), nil
+	}
+	w.planned(e)
+	w.wantCalls("plan")
+	if p, _, _, err := e.Store.Task(slug).Plan(); err != nil || len(p.Steps[0].MissingFiles) != 0 {
+		t.Fatal(p, err)
+	}
+}
+
 func TestReplanOfAPlanBeforeTracks(t *testing.T) {
 	w, e := newWorld(t)
 	w.planned(e)

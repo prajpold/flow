@@ -235,7 +235,7 @@ func confirm(ctx context.Context, git Repo, r state.Repo, p *plan.Plan) error {
 			if err != nil {
 				return err
 			}
-			if !found {
+			if !found && !p.Creates(r.Name, name) {
 				p.Steps[i].MissingFiles = append(p.Steps[i].MissingFiles, name)
 			}
 		}

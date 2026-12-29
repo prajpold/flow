@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -142,6 +143,10 @@ func (p Plan) HasRepo(repo string) bool {
 		}
 	}
 	return false
+}
+
+func (p Plan) Creates(repo, file string) bool {
+	return slices.ContainsFunc(p.Steps, func(s Step) bool { return s.Repo == repo && slices.Contains(s.NewFiles, file) })
 }
 
 func (p Plan) RequirementsOf(repo string) (out []Requirement) {
