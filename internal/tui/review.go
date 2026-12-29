@@ -72,7 +72,7 @@ type page struct {
 	solo  int
 	left  []part
 	side  func(id string) []part
-	live  func(left []unseenPage) []part
+	live  func(left []unseenPage, hidden int) []part
 	about string
 	parts map[string]string
 	code  bool
@@ -88,19 +88,22 @@ type unseenPage struct {
 }
 
 type review struct {
-	pages  []page
-	at     int
-	right  bool
-	left   column
-	side   column
-	of     string
-	synced string
-	cols   int
-	rows   int
-	column int
-	seen   map[string]api.Seen
-	landed bool
-	p      palette
+	pages   []page
+	at      int
+	right   bool
+	left    column
+	side    column
+	of      string
+	synced  string
+	cols    int
+	rows    int
+	column  int
+	seen    map[string]api.Seen
+	landed  bool
+	hidden  []page
+	full    bool
+	version string
+	p       palette
 }
 
 func (r *review) page() page {
@@ -113,8 +116,19 @@ func (r *review) page() page {
 func (r *review) last() bool { return r.at == len(r.pages)-1 }
 
 func (r *review) set(pages []page) {
-	r.pages = pages
-	r.at = max(0, min(r.at, len(pages)-1))
+	now := r.page().id
+	r.pages, r.hidden = nil, nil
+	for _, p := range pages {
+		if !r.full && r.old(p) {
+			r.hidden = append(r.hidden, p)
+		} else {
+			r.pages = append(r.pages, p)
+		}
+	}
+	if at := r.index(now); at >= 0 && now != "" {
+		r.at = at
+	}
+	r.at = max(0, min(r.at, len(r.pages)-1))
 	r.show()
 }
 
@@ -132,7 +146,7 @@ func (r *review) show() {
 		r.left.gutter = soloGutter
 	}
 	if now.live != nil {
-		now.left = now.live(r.unseen())
+		now.left = now.live(r.unseen(), len(r.hidden))
 	}
 	r.left.set(now.left)
 	r.side.width, r.side.gutter, r.side.fill = f.right, sideGutter, true
@@ -215,7 +229,7 @@ func (r *review) jump(id string, ref any) bool {
 	return true
 }
 
-func (r *review) seek(id string, ref any) bool {
+func (r *review) seek(id string, ref any) (found, aimed bool) {
 	for i, p := range r.pages {
 		if !slices.Contains(p.holds, id) {
 			continue
@@ -223,14 +237,18 @@ func (r *review) seek(id string, ref any) bool {
 		r.open(i)
 		r.left.find(id)
 		r.left.reveal(true)
-		r.right = r.side.aim(ref) || r.left.picks() == 0
+		aimed = r.side.aim(ref)
+		if x := r.left.current(); x != nil && x.ref == ref {
+			aimed = true
+		}
+		r.right = aimed && r.side.aim(ref) || r.left.picks() == 0
 		if r.right {
 			r.side.reveal(true)
 		}
 		r.point()
-		return true
+		return true, aimed
 	}
-	return false
+	return false, false
 }
 
 func (r *review) state(p page) (seen, changed bool) {
@@ -252,7 +270,7 @@ func (r *review) unseen() (out []unseenPage) {
 }
 
 func (r *review) count() (seen, all int) {
-	for _, p := range r.pages {
+	for _, p := range r.every() {
 		if p.parts != nil {
 			all++
 		}
@@ -464,7 +482,11 @@ func (r *review) head(name string, a areas) []string {
 		if now.sub != "" {
 			sub = append(sub, span{text: "  "})
 		}
-		sub = append(sub, span{text: "changed since you saw it", fg: r.p.peach})
+		text := "changed since you saw it"
+		if !r.full && now.code {
+			text = "only the changes since you saw it"
+		}
+		sub = append(sub, span{text: text, fg: r.p.peach})
 	}
 	if a.compact {
 		if sub.width() > 0 {

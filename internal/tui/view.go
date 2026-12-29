@@ -925,7 +925,7 @@ func (m *Model) helpLines() []line {
 	right := []hint{
 		{"h l", "previous, next page of a review"}, {"^h ^l tab", "left side, right side"}, {"^e ^y", "scroll by a line"},
 		{"a", "approve plan, accept code"}, {"s", "send back with comments"}, {"i", "add or change comment"},
-		{"dd", "delete comment"}, {"m", "mark the page as seen, or not seen"}, {"[c ]c", "previous, next change"}, {"r", "resume, retry"}, {"x", "stop"},
+		{"dd", "delete comment"}, {"m", "mark the page as seen, or not seen"}, {"f", "all pages, or only what changed"}, {"[c ]c", "previous, next change"}, {"r", "resume, retry"}, {"x", "stop"},
 		{"X", "delete the task"}, {"L", "log"}, {"?", "shortcuts"},
 	}
 	one := func(h hint) line {

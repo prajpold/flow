@@ -19,7 +19,9 @@ func (m *Model) buildPlan() {
 	if m.field != nil {
 		editing, _ = m.field.ref.(target)
 	}
-	r.set(pagesOf(d, m.kept().Unfinished, m.w, editing, m.p))
+	pages := pagesOf(d, m.kept().Unfinished, m.w, editing, m.p)
+	m.tagChanged(pages)
+	r.set(pages)
 	if fresh {
 		m.land()
 	}
@@ -128,6 +130,8 @@ func (m *Model) planKey(it api.Item, k, double string) tea.Cmd {
 		return m.editComment(target{id: plan.General})
 	case "m":
 		m.markPage()
+	case "f":
+		m.fold()
 	case "enter":
 		if last && !m.goToPage() && at.id != "" && !r.jump(at.id, at) && comments {
 			return m.editComment(at)
@@ -174,7 +178,7 @@ func (m *Model) planHints(it api.Item) (out []hint) {
 		case at.id != "" || m.onPage():
 			out = append(out, hint{"enter", "go to"})
 		}
-		return append(out, hint{"h", "back"}, back)
+		return append(append(append(out, hint{"h", "back"}), m.foldHint()...), back)
 	}
 	side := "details"
 	if r.page().title == stepsTitle {
@@ -187,5 +191,5 @@ func (m *Model) planHints(it api.Item) (out []hint) {
 			out = append(out, hint{"dd", "delete"})
 		}
 	}
-	return append(append(out, m.markHint()...), back)
+	return append(append(append(out, m.foldHint()...), m.markHint()...), back)
 }

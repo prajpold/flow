@@ -137,7 +137,7 @@ func (x *codePages) allRemarks(width int) (out []part) {
 func (m *Model) goToPlace() bool {
 	at, ok := pointed[placeRef](&m.review)
 	if ok {
-		m.review.seek(at.repo+"\x00"+at.file, spot(at))
+		m.seek(at.repo+"\x00"+at.file, spot(at))
 	}
 	return ok
 }

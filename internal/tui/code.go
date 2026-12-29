@@ -15,6 +15,7 @@ import (
 const codeColumn = 30
 
 type codePages struct {
+	r       *review
 	c       *codeView
 	plan    plan.Plan
 	problem string
@@ -37,6 +38,8 @@ type codeGroup struct {
 	step      int
 	about     string
 	files     []int
+	shown     []shownFile
+	gone      []string
 }
 
 func (x *codePages) build() (out []page) {
@@ -50,21 +53,24 @@ func (x *codePages) build() (out []page) {
 	}
 	groups, idle := x.groups()
 	for _, g := range groups {
-		one := page{id: g.id, title: g.title, code: true, left: x.left(g), side: func(string) []part { return x.diff(g) }}
+		parts := map[string]string{}
+		for _, i := range g.files {
+			parts[x.c.fileID(i)] = x.c.files[i].digest
+		}
+		g.shown, g.gone = x.shown(g, parts)
+		one := page{id: g.id, title: g.title, code: true, parts: parts, left: x.left(g), side: func(string) []part { return x.diff(g) }}
 		if g.step >= 0 && len(x.c.repos) > 1 {
 			one.sub = clean(x.plan.Steps[g.step].Repo)
 		}
 		if g.step >= 0 {
 			one.about = clean(x.plan.Steps[g.step].Text)
 		}
-		one.parts = map[string]string{}
 		for _, i := range g.files {
-			one.parts[x.c.fileID(i)] = x.c.files[i].digest
 			one.holds = append(one.holds, x.c.fileID(i))
 		}
 		out = append(out, one)
 	}
-	return append(out, page{id: summaryID, title: summaryTitle, solo: soloWidth, live: func(left []unseenPage) []part { return x.summary(idle, left) }})
+	return append(out, page{id: summaryID, title: summaryTitle, solo: soloWidth, live: func(left []unseenPage, hidden int) []part { return x.summary(idle, left, hidden) }})
 }
 
 func (c *codeView) fileID(i int) string { return c.repo(c.files[i]) + "\x00" + c.files[i].name }
@@ -118,8 +124,7 @@ func (x *codePages) groups() (out []codeGroup, idle []int) {
 	return out, idle
 }
 
-func (x *codePages) count(i int) line {
-	f := x.c.files[i]
+func (x *codePages) count(f *diffFile) line {
 	var out line
 	if f.added > 0 {
 		out = append(out, span{text: "+" + strconv.Itoa(f.added), fg: x.p.green})
@@ -192,17 +197,19 @@ func (x *codePages) left(g codeGroup) (out []part) {
 	add(1, line{{text: "Files", fg: p.purple}})
 	names := map[string]int{}
 	repos := map[int]bool{}
-	for _, i := range g.files {
+	for _, one := range g.shown {
+		i := one.i
 		names[path.Base(x.c.files[i].name)]++
 		repos[x.c.files[i].repo] = true
 	}
-	for _, i := range g.files {
+	for _, shown := range g.shown {
+		i := shown.i
 		f, base := x.c.files[i], path.Base(x.c.files[i].name)
 		name := line{{text: clean(base), fg: p.turquoise}}
 		if f.critical {
 			name = append(line{{text: "! ", fg: p.peach, bold: true}}, name...)
 		}
-		right := x.count(i)
+		right := x.count(shown.file)
 		n := 0
 		for at, list := range x.at {
 			if at.line > 0 && at.file == f.name && at.repo == x.c.repo(f) {
@@ -263,10 +270,10 @@ func (x *codePages) left(g codeGroup) (out []part) {
 	return out
 }
 
-func (x *codePages) heading(i, width int) line {
-	f, p := x.c.files[i], x.p
+func (x *codePages) heading(shown shownFile, width int) line {
+	f, p := x.c.files[shown.i], x.p
 	name := path.Join(x.c.repo(f), f.name)
-	right := x.count(i)
+	right := x.count(shown.file)
 	out := line{{text: strings.TrimSuffix(clean(name), clean(path.Base(name))), fg: p.grey}, {text: clean(path.Base(name)), fg: p.turquoise}}
 	if out.width()+right.width()+4 > width {
 		out = out[1:]
@@ -274,8 +281,11 @@ func (x *codePages) heading(i, width int) line {
 	if f.critical {
 		out = append(line{{text: "! ", fg: p.peach, bold: true}}, out...)
 	}
-	if f.tag != "" {
+	if f.tag != "" && !shown.since {
 		out = append(out, span{text: "  " + clean(f.tag), fg: p.green})
+	}
+	if shown.moved {
+		out = append(out, span{text: "  whole diff", fg: p.grey})
 	}
 	return both(out, right, width)
 }
@@ -283,15 +293,16 @@ func (x *codePages) heading(i, width int) line {
 func (x *codePages) diff(g codeGroup) (out []part) {
 	p, w := x.p, x.f.right
 	digits := 3
-	for _, i := range g.files {
-		for _, l := range x.c.files[i].lines {
+	for _, one := range g.shown {
+		for _, l := range one.file.lines {
 			digits = max(digits, len(strconv.Itoa(l.number())))
 		}
 	}
 	lead := digits + 3
-	for k, i := range g.files {
-		f, id := x.c.files[i], x.c.fileID(i)
-		head := part{id: id, of: id, rows: strips([]line{x.heading(i, w)})}
+	for k, shown := range g.shown {
+		i := shown.i
+		f, id := shown.file, x.c.fileID(i)
+		head := part{id: id, of: id, rows: strips([]line{x.heading(shown, w)})}
 		if k > 0 {
 			head.gap = 2
 		}
@@ -301,8 +312,8 @@ func (x *codePages) diff(g codeGroup) (out []part) {
 			x.comments(&head, x.c.whole(i), w)
 		}
 		out = append(out, head)
-		colors := x.c.colors(i, p)
-		first := true
+		colors := f.colors(p)
+		first, start := true, false
 		for j, l := range f.lines {
 			switch {
 			case l.kind == '@':
@@ -339,10 +350,20 @@ func (x *codePages) diff(g codeGroup) (out []part) {
 			for n := range rows {
 				rows[n].number.fg, rows[n].bg = fg, bg
 			}
-			one := part{id: id + "\x00" + string(l.kind) + strconv.Itoa(l.number()), of: id, pick: true, start: l.start, inset: lead, rows: rows}
-			x.comments(&one, x.c.spot(i, l), w)
+			start = start || l.start
+			one := part{id: id + "\x00" + string(l.kind) + strconv.Itoa(l.number()), of: id, inset: lead, rows: rows}
+			if !shown.since || l.kind != '-' {
+				one.pick, one.start, start = true, start, false
+				x.comments(&one, x.c.spot(i, l), w)
+			}
 			out = append(out, one)
 		}
+		if n := x.outside(shown); n > 0 {
+			out = append(out, part{of: id, gap: 1, rows: []strip{{line: line{{text: plural(n, "comment") + " outside these changes, f shows all", fg: p.grey}}.cut(w - lead), from: lead}}})
+		}
+	}
+	for _, name := range g.gone {
+		out = append(out, part{gap: 1, rows: strips([]line{line{{text: clean(name), fg: p.turquoise}, {text: "  is not changed any more", fg: p.grey}}.cut(w)})})
 	}
 	return out
 }
@@ -362,7 +383,7 @@ func (x *codePages) order(n api.Note) int {
 	return pos
 }
 
-func (x *codePages) summary(idle []int, left []unseenPage) (out []part) {
+func (x *codePages) summary(idle []int, left []unseenPage, hidden int) (out []part) {
 	f, p := newSolo(x.cols, soloWidth), x.p
 	center := func(gap int, l line) {
 		out = append(out, part{gap: gap, rows: []strip{{line: l.cut(f.left), center: true}}})
@@ -392,6 +413,9 @@ func (x *codePages) summary(idle []int, left []unseenPage) (out []part) {
 	}
 	if x.problem != "" {
 		center(1, line{{text: "The plan cannot be read, so the files are on one page.", fg: p.peach}})
+	}
+	if hidden > 0 {
+		center(0, line{{text: plural(hidden, "page") + " you saw did not change", fg: p.grey}})
 	}
 	out = append(out, unseenParts(left, f.left, p)...)
 	for i, at := range idle {

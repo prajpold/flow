@@ -11,10 +11,11 @@
   o         new task                        i         add or change comment
   /         search tasks                    dd        delete comment
   b w i d   blocked, working, idle, done    m         mark the page as seen, or not seen
-  a         all tasks                       [c ]c     previous, next change
-  space ×2  find a task                     r         resume, retry
-  space d   dashboard                       x         stop
-  q         back, close the window          X         delete the task
+  a         all tasks                       f         all pages, or only what changed
+  space ×2  find a task                     [c ]c     previous, next change
+  space d   dashboard                       r         resume, retry
+  q         back, close the window          x         stop
+                                            X         delete the task
                                             L         log
                                             ?         shortcuts
 
@@ -23,7 +24,6 @@
   flow login
   flow repo add <owner/name>
   flow files set --repo <name> <path>
-
 
    esc  back
 

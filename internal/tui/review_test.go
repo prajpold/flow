@@ -608,7 +608,7 @@ func TestReviewStartsAgainWithANewPlan(t *testing.T) {
 	u.b.plans["reset"] = d
 	u.keys("q")
 	u.open("reset")
-	u.shows("✓  ●  ○  ○  ○", "Steps", "changed since you saw it")
+	u.shows("●  ○  ○  ○", "Steps", "changed since you saw it", "f  show all")
 }
 
 func TestReviewFitsAnyPlan(t *testing.T) {

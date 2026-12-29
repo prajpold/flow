@@ -18,6 +18,7 @@ func (e *Engine) Code(ctx context.Context) ([]RepoCode, error) {
 		return nil, usage("there is no task here")
 	}
 	s := &session{Engine: e, task: e.Store.Task(e.Slug), st: st, Tools: e.Host.Tools(st)}
+	marks := s.task.Reviews().Code.Seen
 	var out []RepoCode
 	if s.cfg, err = s.configs(); err != nil {
 		return nil, err
@@ -42,8 +43,9 @@ func (e *Engine) Code(ctx context.Context) ([]RepoCode, error) {
 				c.Tests = append(c.Tests, f)
 			}
 		}
+		c.Since, err = sinceSeen(ctx, git, r, c.Head, marks)
 		out = append(out, c)
-		return nil
+		return err
 	})
 	placeRemarks(out, s.task.Remarks())
 	return out, err

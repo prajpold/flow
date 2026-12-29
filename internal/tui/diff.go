@@ -42,13 +42,19 @@ type diffFile struct {
 
 	added, cut int
 	paint      map[int]line
+	painted    palette
 }
 
 type codeView struct {
 	repos      []api.RepoCode
 	files      []diffFile
 	added, cut int
-	painted    palette
+	since      map[api.Commit]sinceView
+}
+
+type sinceView struct {
+	full  bool
+	files []diffFile
 }
 
 const maxHighlight = 4000
@@ -56,7 +62,7 @@ const maxHighlight = 4000
 var hunk = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
 
 func newCode(list []api.RepoCode) *codeView {
-	c := &codeView{repos: list}
+	c := &codeView{repos: list, since: map[api.Commit]sinceView{}}
 	for i, r := range list {
 		files := parseDiff(r.Diff)
 		for j := range files {
@@ -83,6 +89,14 @@ func newCode(list []api.RepoCode) *codeView {
 			return 1
 		})
 		c.files = append(c.files, files...)
+		for _, one := range r.Since {
+			view := sinceView{full: one.Full, files: parseDiff(one.Diff)}
+			for j := range view.files {
+				view.files[j].repo = i
+				view.files[j].finish()
+			}
+			c.since[api.Commit{Repo: r.Name, Commit: one.Commit}] = view
+		}
 	}
 	return c
 }
@@ -284,15 +298,9 @@ func common(a, b string) (start, end int) {
 	return start, end
 }
 
-func (c *codeView) colors(i int, p palette) map[int]line {
-	if c.painted != p {
-		c.painted = p
-		for j := range c.files {
-			c.files[j].paint = nil
-		}
-	}
-	f := &c.files[i]
-	if f.paint == nil {
+func (f *diffFile) colors(p palette) map[int]line {
+	if f.paint == nil || f.painted != p {
+		f.painted = p
 		f.paint = highlight(*f, p)
 		for j, l := range f.lines {
 			if l.to <= l.from {
@@ -315,7 +323,12 @@ func (c *codeView) colors(i int, p palette) map[int]line {
 
 func (c *codeView) colorAll(p palette) {
 	for i := range c.files {
-		c.colors(i, p)
+		c.files[i].colors(p)
+	}
+	for _, one := range c.since {
+		for i := range one.files {
+			one.files[i].colors(p)
+		}
 	}
 }
 
