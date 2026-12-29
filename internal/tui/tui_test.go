@@ -36,32 +36,33 @@ var scenes = []struct {
 		u.typed("Reset a forgotten password")
 		u.keys("tab", "right", "space")
 	}},
-	{"plan", func(u *ui) {
+	{"plan", func(u *ui) { u.open("reset") }},
+	{"plan-steps", func(u *ui) {
 		u.open("reset")
-		u.keys("j", "j", "j", "j", "i")
+		u.keys("l", "j", "i")
 		u.typed("limit it also per address")
 		u.keys("enter")
 	}},
 	{"plan-code", func(u *ui) {
 		u.open("reset")
-		u.keys("j", "j", "j", "j", "e")
-	}},
-	{"plan-end", func(u *ui) {
-		u.open("reset")
-		u.keys("G")
-	}},
-	{"plan-drafts", func(u *ui) {
-		u.open("reset")
-		u.keys("G", "i")
-		u.typed("why not?")
-		u.keys("enter", "g", "g", "i")
-		u.typed("shorter")
-		u.keys("enter", "s")
+		u.keys("l", "j", "ctrl+l", "j")
 	}},
 	{"plan-behavior", func(u *ui) {
 		u.b.plans["reset"] = behaviorPlan()
 		u.open("reset")
-		u.keys("G", "k", "k", "k", "k", "k", "k", "k", "e", "j", "e", "j", "e")
+		u.keys("l", "l", "l")
+	}},
+	{"plan-tests", func(u *ui) {
+		u.open("reset")
+		u.keys("G", "h", "j", "j")
+	}},
+	{"plan-summary", func(u *ui) {
+		u.open("reset")
+		u.keys("i")
+		u.typed("shorter")
+		u.keys("enter", "l", "j", "i")
+		u.typed("limit it also per address")
+		u.keys("enter", "G", "a")
 	}},
 	{"question", func(u *ui) {
 		u.b.change("export", func(it *api.Item) {
@@ -75,7 +76,7 @@ var scenes = []struct {
 	}},
 	{"plan-note", func(u *ui) {
 		u.open("reset")
-		u.keys("j", "i")
+		u.keys("l", "i")
 		u.typed("use the table we already have")
 	}},
 	{"progress", func(u *ui) {
@@ -341,151 +342,6 @@ func TestNewTaskNeedsRepository(t *testing.T) {
 	}
 }
 
-func (u *ui) drafts() []plan.Comment { return u.b.plans["reset"].View.Comments.Drafts }
-
-func TestPlanComments(t *testing.T) {
-	u := newUI(t, 120, 30)
-	u.open("reset")
-	u.shows("1/12", "?  How long does the link work?", "Assumed: One hour.", "▸ login.go:23 +1 !", "+ 002.sql", "aml-panel", "│ Do not say which addresses exist.", "sent", "Behavior", "No requirement changes")
-	u.keys("i")
-	u.typed("drop h j k")
-	u.keys("esc")
-	if len(u.drafts()) != 0 {
-		t.Fatal("a cancelled comment was saved")
-	}
-	u.keys("j", "enter")
-	u.typed("two hours")
-	u.keys("enter")
-	if d := u.drafts(); len(d) != 1 || d[0].ID != "question-1" || d[0].Quote != "How long does the link work?" || d[0].Revision != 2 {
-		t.Fatalf("%+v", d)
-	}
-	u.shows("│ two hours", "draft", "1 draft", "2/12", "change comment")
-	u.keys("h")
-	u.b.change("reset", func(it *api.Item) { it.Drafts = 1 })
-	u.sync()
-	u.shows("review plan, 1 draft")
-	u.keys("l")
-	u.shows("│ two hours")
-	u.keys("j", "i")
-	u.typed("!")
-	u.keys("enter")
-	if got := u.drafts()[0].Text; got != "two hours!" {
-		t.Fatal(got)
-	}
-	u.keys("a")
-	u.shows("Approve without sending 1 comment? y/n")
-	u.keys("n", "s")
-	u.shows("Question  How long does the link work?", "│ two hours!", "General", "delete", "in the plan")
-	u.keys("j", "i")
-	u.typed("fewer steps")
-	u.keys("enter")
-	u.shows("│ fewer steps", "2 drafts")
-	u.keys("g", "g", "l")
-	u.shows("2/12", "approve")
-	u.keys("s", "s")
-	if got := u.b.called(); got != "act reset replan " {
-		t.Fatal(got)
-	}
-}
-
-func TestPlanWithoutDrafts(t *testing.T) {
-	u := newUI(t, 120, 30)
-	u.open("reset")
-	u.keys("i")
-	u.typed("x")
-	u.keys("enter", "s", "d", "d")
-	if len(u.drafts()) != 0 {
-		t.Fatal(u.drafts())
-	}
-	u.shows("approve")
-	u.b.err = errBusy
-	u.keys("i")
-	u.typed("x")
-	u.keys("enter")
-	u.shows("busy")
-	u.b.err = nil
-	u.keys("esc", "s")
-	u.shows("Comments", "send")
-	u.typed("shorter")
-	u.keys("enter", "a")
-	if got := u.b.called(); got != "act reset replan shorter\nact reset approve " {
-		t.Fatal(got)
-	}
-}
-
-func TestPlanEvidence(t *testing.T) {
-	u := newUI(t, 120, 50)
-	u.open("reset")
-	u.keys("e")
-	u.shows("Nothing to show here")
-	u.keys("j", "j", "j", "j", "e")
-	u.shows("▾ login.go:23 +1 !", "internal/auth/login.go:21–24", "The answer tells unknown addresses apart.", "  23          http.Error(w", "Not confirmed: this text is not in the file.", "func Routes() {", "hide code")
-	u.hides("internal/auth/login.go:21–24\n\n", "This file changed on the base branch")
-	u.keys("E")
-	u.shows("This file changed on the base branch since the plan.", "  15    <LoginForm")
-	u.keys("E")
-	u.hides("The answer tells", "LoginForm")
-	u.keys("G")
-	u.shows("12/12", "Write a mailer.", "│ We already have a mailer.")
-}
-
-func TestBehavior(t *testing.T) {
-	u := newUI(t, 120, 80)
-	u.b.plans["reset"] = behaviorPlan()
-	u.open("reset")
-	u.shows("~  Failed login", "▸ 2 scenarios", "+  Link works once", "▸ 1 scenario", "-  Phone number for resets", "▸ reason")
-	u.hides("SHALL", "No requirement changes")
-	u.keys("E")
-	u.shows("openspec/specs/login/spec.md", "- The system SHALL give the same answer to every failed login.", "+ The system SHALL give the same answer to every failed login and reset.",
-		"Unknown address       - when a user logs in with an unknown address", "+ when a user logs in or asks", "then the answer is the same",
-		"Purpose: Lets users", "openspec/specs/help-page/spec.md  the file disappears", "- The panel SHALL show the phone number.", "Reason: Users no longer call.", "Migration: The link", "- when a user opens help")
-	u.hides("- when a user gives", "- then the answer")
-	for range 6 {
-		u.keys("j")
-	}
-	u.shows("hide details")
-	u.keys("i")
-	u.typed("why?")
-	u.keys("enter")
-	if d := u.drafts(); len(d) != 1 || d[0].ID != "req-1" || d[0].Quote != "Failed login" {
-		t.Fatalf("%+v", d)
-	}
-}
-
-func TestLongEvidenceScrolls(t *testing.T) {
-	u := newUI(t, 100, 20)
-	d := u.b.plans["reset"]
-	var code []string
-	for i := range 40 {
-		code = append(code, fmt.Sprintf("line%02d", i))
-	}
-	d.View.Plan.Steps[1].Evidence[0].Code = code
-	u.b.plans["reset"] = d
-	u.open("reset")
-	u.keys("j", "j", "j", "j", "e")
-	seen := map[string]bool{}
-	for range 60 {
-		for _, l := range code {
-			if strings.Contains(u.text(), l) {
-				seen[l] = true
-			}
-		}
-		if u.m.steps.current().id != "step-2" {
-			break
-		}
-		u.keys("j")
-	}
-	if len(seen) != 40 || u.m.steps.current().id != "step-4" {
-		t.Fatal(len(seen), u.m.steps.current().id)
-	}
-	u.keys("k")
-	u.shows("Do not say which addresses exist.")
-	for range 60 {
-		u.keys("k")
-	}
-	u.shows("1/12", "Goal")
-}
-
 func TestPlanOfAnOlderFlow(t *testing.T) {
 	u := newUI(t, 90, 30)
 	u.b.plans["reset"] = api.PlanData{Old: "# Password reset\n\n1. Add a table\n"}
@@ -633,7 +489,7 @@ func TestWindowClosesWithoutStoppingWork(t *testing.T) {
 	u := newUI(t, 120, 30)
 	u.b.block = true
 	u.open("reset")
-	u.keys("a")
+	u.keys("G", "a", "y")
 	<-u.b.started
 	u.sync()
 	u.shows("stop", "working 2", "idle 1")
@@ -753,12 +609,12 @@ func TestLeaderAndFinder(t *testing.T) {
 	u.keys("esc")
 	u.hides("find task")
 	u.keys("space", "j")
-	u.shows("4/12")
+	u.shows("·  Only the hash")
 	u.keys("space", "space")
 	u.typed("audit log")
 	u.shows("Audit log for logins", "1/20")
 	u.keys("esc")
-	u.shows("4/12", "Reset a forgotten password")
+	u.shows("·  Only the hash", "Reset a forgotten password")
 	u.keys("space", "space")
 	u.typed("rtlmts")
 	u.shows("Rate limits", "1 task")
@@ -878,7 +734,7 @@ func TestHeldNoticeAndErrors(t *testing.T) {
 	u := newUI(t, 60, 30)
 	u.b.failAct = errBusy
 	u.open("reset")
-	u.keys("a")
+	u.keys("G", "a", "y")
 	u.shows("busy")
 	u.b.over.Errors = []string{"corrupted file \x1b]0;x\x07state.json"}
 	u.sync()
@@ -961,12 +817,12 @@ func TestPlanCommentOfTwoWindows(t *testing.T) {
 	u.open("reset")
 	u.keys("i")
 	u.typed("mine")
-	if _, err := u.b.Draft(t.Context(), "reset", plan.Comment{ID: u.m.steps.current().id, Text: "theirs"}); err != nil {
+	if _, err := u.b.Draft(t.Context(), "reset", plan.Comment{ID: plan.GoalID, Text: "theirs"}); err != nil {
 		t.Fatal(err)
 	}
 	u.keys("enter")
 	u.shows("changed in another window to: theirs", "mine")
-	u.keys("esc", "s")
+	u.keys("esc", "G")
 	u.shows("theirs")
 	u.keys("s")
 	if len(u.b.act.Notes) != 1 || u.b.act.Plan.Revision != 2 {

@@ -1,30 +1,30 @@
   flow                                          blocked 3   working 1   idle 1   done 1
+                           Reset a forgotten password by email
+                                      ●  ○  ○  ○  ○
+                                    Goal and decisions
+     ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+       Goal
+  ┃    Users reset a forgotten password with a link sent by email. The link works
+  ┃    once and stops working after an hour, so an old message never opens the
+  ┃    account.
 
-  Reset a forgotten password by email
-  aml-service  feat/reset
+       Questions and decisions
+    ?  How long does the link work?
+       Assumed: One hour.
 
-  Goal
-  Users reset a forgotten password with a link sent by email. The link works once and
-  stops working after an hour, so an old message never opens the account.
+    ·  Only the hash of the token is stored, so a leaked database opens no account.
 
-  Questions and decisions
-  ?  How long does the link work?
-     Assumed: One hour.
-  -  Only the hash of the token is stored, so a leaked database opens no account.
+     ────────────────────────────────────────────────────────────────────────────────
 
-  Steps
-  aml-service
-  1. Add a table for reset tokens.                                             + 002.sql
-  2. Add POST /password/reset, answer the same way for                ▸ login.go:23 +1 !
-     unknown addresses.
-     │ Do not say which addresses exist.                                            sent
-     │ limit it also per address                                                   draft
-  aml-panel
-  3. Link to the form from the login page.                              ▸ Login.tsx:15 !
+                           ███████╗██╗      ██████╗ ██╗    ██╗
+                           ██╔════╝██║     ██╔═══██╗██║    ██║
+                           █████╗  ██║     ██║   ██║██║ █╗ ██║
+                           ██╔══╝  ██║     ██║   ██║██║███╗██║
+                           ██║     ███████╗╚██████╔╝╚███╔███╔╝
+                           ╚═╝     ╚══════╝ ╚═════╝  ╚══╝╚══╝
 
-  Behavior
-  No requirement changes
 
-   a  approve    s  1 draft    i  change comment    e  show code    h  back
 
-  ~/tasks/reset/aml-service                                                5/12  1 draft
+        h l  page    j k  point    i  comment    q  list
+
+  ~/tasks/reset/aml-service

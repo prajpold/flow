@@ -1,0 +1,30 @@
+  flow            blocked 3   working 1   idle 1   done 1
+            Reset a forgotten password by email
+                       ●  ●  ○  ○  ○
+                     Steps  aml-service
+     ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    1  Add a table for reset tokens.
+
+  ┃ 2  Add POST /password/reset, answer the same way
+  ┃    for unknown addresses. !
+       │ Do not say which addresses exist.         sent
+       │ limit it also per address
+
+
+
+
+     ──────────────────────────────────────────────────
+
+       internal/auth/login.go
+       The answer tells unknown addresses apart.
+         21  func (h Handler) Login(w http
+                 .ResponseWriter, r *http.Request) {
+         22      if _, err := h.users.Find(r.FormValue
+                 ("email")); err != nil {
+         23          http.Error(w, "unknown address",
+       ⋯ 11 more
+
+        h l  page    j k  point    ^l  code    i  comment
+        dd  delete    q  list
+
+  1 comment

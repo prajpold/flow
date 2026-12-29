@@ -1,0 +1,512 @@
+package tui
+
+import (
+	"image/color"
+	"slices"
+	"strings"
+
+	"charm.land/bubbles/v2/textarea"
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+)
+
+const (
+	twoColumns  = 112
+	planColumn  = 42
+	leftGutter  = 5
+	sideGutter  = 2
+	soloGutter  = 3
+	soloWidth   = 72
+	stackWidth  = 84
+	frameWidth  = 124
+	noteTail    = 3
+	betweenSide = 6
+)
+
+var logo = []string{
+	"███████╗██╗      ██████╗ ██╗    ██╗",
+	"██╔════╝██║     ██╔═══██╗██║    ██║",
+	"█████╗  ██║     ██║   ██║██║ █╗ ██║",
+	"██╔══╝  ██║     ██║   ██║██║███╗██║",
+	"██║     ███████╗╚██████╔╝╚███╔███╔╝",
+	"╚═╝     ╚══════╝ ╚═════╝  ╚══╝╚══╝ ",
+}
+
+type frame struct {
+	cols      int
+	wide      bool
+	x, left   int
+	x2, right int
+}
+
+func newFrame(cols, column int) frame {
+	f := frame{cols: cols, wide: cols >= twoColumns}
+	if f.wide {
+		all := min(frameWidth, cols-6)
+		start := (cols - all) / 2
+		f.x, f.left = start+6, column
+		f.x2 = f.x + column + betweenSide
+		f.right = start + all - f.x2
+		return f
+	}
+	f.left = max(1, min(stackWidth, cols-12))
+	f.x = max((cols-f.left)/2, leftGutter+margin)
+	f.x2, f.right = f.x, f.left
+	return f
+}
+
+func newSolo(cols, width int) frame {
+	f := frame{cols: cols, left: max(1, min(width, cols-10))}
+	f.x = max((cols-f.left)/2, soloGutter+margin)
+	return f
+}
+
+type page struct {
+	title string
+	sub   string
+	solo  int
+	left  []part
+	side  func(id string) []part
+	live  func(unseen int) []part
+}
+
+func (p page) key() string { return p.title + "\x00" + p.sub }
+
+type review struct {
+	pages  []page
+	at     int
+	right  bool
+	left   column
+	side   column
+	of     string
+	cols   int
+	rows   int
+	column int
+	seen   map[string]bool
+	p      palette
+}
+
+func (r *review) page() page {
+	if r.at < 0 || r.at >= len(r.pages) {
+		return page{}
+	}
+	return r.pages[r.at]
+}
+
+func (r *review) last() bool { return r.at == len(r.pages)-1 }
+
+func (r *review) set(pages []page) {
+	r.pages = pages
+	r.at = max(0, min(r.at, len(pages)-1))
+	r.show()
+}
+
+func (r *review) frame() frame {
+	if n := r.page().solo; n > 0 {
+		return newSolo(r.cols, n)
+	}
+	return newFrame(r.cols, r.column)
+}
+
+func (r *review) show() {
+	now, f := r.page(), r.frame()
+	r.left.width, r.left.gutter = f.left, leftGutter
+	if now.solo > 0 {
+		r.left.gutter = soloGutter
+	}
+	r.seen[now.key()] = true
+	if now.live != nil {
+		now.left = now.live(r.unseen())
+	}
+	r.left.set(now.left)
+	r.side.width, r.side.gutter, r.side.fill = f.right, sideGutter, true
+	if r.here() == r.of {
+		r.load()
+	}
+	r.point()
+}
+
+func (r *review) point() {
+	if r.here() != r.of {
+		r.load()
+		r.side.reset()
+	}
+}
+
+func (r *review) here() string { return r.page().key() + "\x00" + r.left.id() }
+
+func (r *review) load() {
+	var parts []part
+	if side := r.page().side; side != nil {
+		parts = side(r.left.id())
+	}
+	r.of = r.here()
+	r.side.set(parts)
+	r.right = r.right && r.side.picks() > 0
+}
+
+func (r *review) open(at int) {
+	if at < 0 || at >= len(r.pages) || at == r.at {
+		return
+	}
+	r.at, r.right, r.of = at, false, ""
+	r.left = column{}
+	r.show()
+	r.left.reset()
+	r.point()
+}
+
+func (r *review) find(id string) bool {
+	for i, p := range r.pages {
+		if p.solo == 0 && slices.ContainsFunc(p.left, func(x part) bool { return x.pick && x.id == id }) {
+			r.open(i)
+			r.left.find(id)
+			r.left.reveal(true)
+			r.point()
+			return true
+		}
+	}
+	return false
+}
+
+func (r *review) unseen() (n int) {
+	for _, p := range r.pages {
+		if !r.seen[p.key()] {
+			n++
+		}
+	}
+	return n
+}
+
+func (r *review) active() *column {
+	if r.right {
+		return &r.side
+	}
+	return &r.left
+}
+
+func (r *review) focus(right bool) {
+	r.right = right && r.side.picks() > 0
+	if r.right {
+		r.side.reveal(true)
+	}
+}
+
+func (r *review) key(k, double string) bool {
+	c := r.active()
+	switch k {
+	case "l", "right":
+		r.open(r.at + 1)
+	case "h", "left":
+		r.open(r.at - 1)
+	case "j", "down":
+		c.move(1)
+	case "k", "up":
+		c.move(-1)
+	case "ctrl+j", "ctrl+d", "pgdown":
+		c.half(1)
+	case "ctrl+k", "ctrl+u", "pgup":
+		c.half(-1)
+	case "ctrl+e":
+		c.scroll(1)
+	case "ctrl+y":
+		c.scroll(-1)
+	case "ctrl+l":
+		r.focus(true)
+	case "ctrl+h", "backspace":
+		r.focus(false)
+	case "tab":
+		r.focus(!r.right)
+	case "enter":
+		if r.page().solo > 0 {
+			return false
+		}
+		r.focus(true)
+	case "esc":
+		if !r.right {
+			return false
+		}
+		r.focus(false)
+	case "G", "end":
+		r.open(len(r.pages) - 1)
+	case "home":
+		r.open(0)
+	case "g":
+		if double == "gg" {
+			r.open(0)
+		}
+	default:
+		return false
+	}
+	r.point()
+	return true
+}
+
+type areas struct {
+	compact    bool
+	top, split int
+}
+
+func (r *review) areas(height int) areas {
+	f, solo := r.frame(), r.page().solo > 0
+	a := areas{compact: r.rows < 28 || !f.wide && r.rows < 34, top: 9}
+	switch {
+	case a.compact:
+		a.top = 4
+	case solo:
+		a.top = 7
+	}
+	a.split = height
+	if !f.wide && !solo {
+		share := 50
+		if f.cols < 60 {
+			share = 42
+		}
+		a.split = a.top + (max(0, height-a.top)*share+99)/100
+		if r.page().side == nil && len(r.left.all()) > a.split-a.top {
+			a.split = height
+		}
+	}
+	return a
+}
+
+func (r *review) fit(height int) areas {
+	a, f := r.areas(height), r.frame()
+	r.left.height = max(0, a.split-a.top)
+	r.side.height = r.left.height
+	if !f.wide {
+		r.side.height = max(0, height-a.split-2)
+	}
+	return a
+}
+
+func (r *review) head(name string, a areas) []string {
+	w := r.cols - 2*margin
+	center := func(l line) string {
+		l = l.cut(w)
+		return append(line{{text: strings.Repeat(" ", max(0, (w-l.width())/2))}}, l...).render(w, nil)
+	}
+	now := r.page()
+	gap := 3
+	if r.cols < len(r.pages)*3+4 {
+		gap = 2
+	}
+	var dots line
+	for i, p := range r.pages {
+		dot := span{text: "○", fg: r.p.off}
+		switch {
+		case i == r.at:
+			dot = span{text: "●", fg: r.p.blue}
+		case r.seen[p.key()]:
+			dot = span{text: "●", fg: r.p.grey}
+		}
+		if i > 0 {
+			dots = append(dots, span{text: strings.Repeat(" ", gap-1)})
+		}
+		dots = append(dots, dot)
+	}
+	task := line{{text: name, fg: r.p.grey}}
+	title := line{{text: now.title, fg: r.p.purple, bold: true}}
+	sub := line{{text: now.sub, fg: r.p.turquoise}}
+	if a.compact {
+		if now.sub != "" {
+			title = append(append(title, span{text: "  "}), sub...)
+		}
+		return []string{center(task), center(dots), center(title), ""}
+	}
+	out := []string{"", center(task), "", center(dots), "", center(title), center(sub), "", ""}
+	return out[:a.top]
+}
+
+func (r *review) bar(width int, active bool) string {
+	if active {
+		return line{{text: strings.Repeat("━", width), fg: r.p.blue}}.render(width, nil)
+	}
+	return line{{text: strings.Repeat("─", width), fg: r.p.off}}.render(width, nil)
+}
+
+func (r *review) view(height int, name string, field *textarea.Model) ([]string, *tea.Cursor) {
+	a, f := r.fit(height), r.frame()
+	left := r.left
+	var cursor *tea.Cursor
+	if field != nil && left.current() != nil {
+		cursor = r.edit(&left, field)
+	} else {
+		left.reveal(false)
+	}
+	r.left.top = left.top
+	if cursor != nil {
+		cursor.X += f.x - margin
+		cursor.Y += a.top - left.top
+	}
+	out := r.head(name, a)
+	before := strings.Repeat(" ", max(0, f.x-margin-left.gutter))
+	points := left.view(!r.right, r.p)
+	switch {
+	case r.page().solo > 0:
+		for _, s := range points {
+			out = append(out, before+s)
+		}
+	case f.wide:
+		out = r.beside(out, a, f, before, points, height)
+	default:
+		out = r.below(out, a, f, before, points, height)
+	}
+	for i := range out {
+		out[i] = ansi.Truncate(out[i], max(1, f.cols-2*margin), "")
+	}
+	return out[:min(len(out), height)], cursor
+}
+
+func (r *review) beside(out []string, a areas, f frame, before string, points []string, height int) []string {
+	wall := "  " + line{{text: "│", fg: r.p.off}}.render(1, nil) + " "
+	blank := strings.Repeat(" ", f.left+leftGutter)
+	side := r.shown(f, height-a.top+1)
+	top := a.top - 2
+	if a.compact {
+		top = a.top - 1
+	}
+	out[top] = before + strings.Repeat(" ", leftGutter-2) + r.bar(f.left+2, !r.right) + wall + r.bar(f.right+2, r.right)
+	if !a.compact {
+		out[a.top-1] = before + blank + wall + side[0]
+	}
+	for i := range max(0, height-a.top) {
+		l := blank
+		if i < len(points) {
+			l = points[i]
+		}
+		out = append(out, before+l+wall+side[i+1])
+	}
+	return out
+}
+
+func (r *review) below(out []string, a areas, f frame, before string, points []string, height int) []string {
+	bar := func(active bool) string {
+		return before + strings.Repeat(" ", leftGutter-2) + r.bar(f.left+2, active)
+	}
+	out[a.top-1] = bar(!r.right)
+	if !a.compact {
+		out[a.top-2], out[a.top-1] = out[a.top-1], ""
+	}
+	for i := range max(0, a.split-a.top) {
+		l := ""
+		if i < len(points) {
+			l = before + points[i]
+		}
+		out = append(out, l)
+	}
+	if a.split == height {
+		return out
+	}
+	out = append(out, bar(r.right))
+	for _, s := range r.shown(f, height-a.split-1) {
+		out = append(out, before+strings.Repeat(" ", leftGutter-2)+s)
+	}
+	return out
+}
+
+func (r *review) shown(f frame, height int) []string {
+	height = max(1, height)
+	out := make([]string, height)
+	if len(r.side.parts) > 0 {
+		copy(out[1:], r.side.view(r.right, r.p))
+		return out
+	}
+	width := f.right + sideGutter
+	if height < len(logo) || width < ansi.StringWidth(logo[0]) {
+		return out
+	}
+	top := (height - len(logo)) / 2
+	for i, s := range logo {
+		l := line{{text: strings.Repeat(" ", (width-ansi.StringWidth(s))/2)}, {text: s, fg: r.p.purple}}
+		out[top+i] = l.render(width, nil)
+	}
+	return out
+}
+
+func rowsOf(text string, width int) (n int) {
+	for _, s := range strings.Split(text, "\n") {
+		n += len(wrap(line{{text: s + " "}}, max(1, width), 0))
+	}
+	return n
+}
+
+func (r *review) edit(c *column, field *textarea.Model) *tea.Cursor {
+	const from = 2
+	width := max(1, c.width-from)
+	need := rowsOf(field.Value(), width)
+	field.SetWidth(width)
+	field.SetHeight(need)
+	c.parts = slices.Clone(c.parts)
+	at := &c.parts[c.cur]
+	at.draft = nil
+	mark := line{{text: "│ ", fg: r.p.peach, bg: r.p.field}}.render(from, nil)
+	for _, s := range area(field.View(), width, need, r.p.field) {
+		at.draft = append(at.draft, strip{raw: mark + s})
+	}
+	if next := c.cur + 1; next < len(c.parts) && c.parts[next].gap == 0 {
+		c.parts[next].gap = 1
+	}
+	rows := c.all()
+	_, last := c.span(rows)
+	focus, h := last, c.room(len(rows))
+	cursor := field.Cursor()
+	if cursor != nil {
+		cursor.X += from
+		cursor.Y += last - need + 1
+		focus = cursor.Y
+	}
+	c.reveal(false)
+	c.top = c.clamp(max(c.top, last+1-h), focus+1-h, focus, len(rows))
+	return cursor
+}
+
+func (r *review) moves(point, side, back string) (out []hint) {
+	if len(r.pages) > 1 {
+		out = append(out, hint{"h l", "page"})
+	}
+	c := r.active()
+	if r.right {
+		point = "line"
+	}
+	if c.picks() > 1 {
+		out = append(out, hint{"j k", point})
+	}
+	if c.overflows() {
+		out = append(out, hint{"^j ^k", "scroll"})
+	}
+	if r.right {
+		return append(out, hint{"^h", back})
+	}
+	if r.side.picks() > 0 {
+		out = append(out, hint{"^l", side})
+	}
+	return out
+}
+
+func noteStrips(text, tag string, fg, dim color.Color, width int) (out []strip) {
+	for _, s := range cleanLines(text) {
+		for _, l := range wrap(line{{text: s, fg: fg}}, max(1, width-noteTail-len(tag)-min(1, len(tag))), 0) {
+			l = append(line{{text: "│ ", fg: fg}}, l...)
+			if len(out) == 0 && tag != "" {
+				l = both(l, line{{text: tag, fg: dim}}, width)
+			}
+			out = append(out, strip{line: l})
+		}
+	}
+	return out
+}
+
+func codeStrips(l line, number string, width int) (out []strip) {
+	const lead, more = 6, 4
+	for i, one := range breakCode(l, max(4, width-lead), max(4, width-lead-more)) {
+		s := strip{line: one, from: lead}
+		if i == 0 {
+			s.number = span{text: number}
+		} else {
+			s.from += more
+		}
+		out = append(out, s)
+	}
+	return out
+}

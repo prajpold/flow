@@ -128,7 +128,7 @@ func killedInTheMiddle(t *testing.T, l *daemontest.Lab) {
 	l.Until("the plan is shown", func() bool { o := latest(); return len(o.Items) == 1 && o.Items[0].Group == api.GroupBlocked })
 
 	l.Hold("code")
-	one.press(t, "l", "a")
+	one.press(t, "l", "G", "a", "y")
 	l.Reached("code")
 	one.kill()
 	time.Sleep(time.Second)

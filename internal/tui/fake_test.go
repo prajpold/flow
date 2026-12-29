@@ -78,7 +78,7 @@ func behaviorPlan() api.PlanData {
 	v := sampleView()
 	v.Comments = plan.Comments{}
 	v.Plan.Behavior = []plan.Requirement{
-		{ID: "req-1", Repo: "aml-service", Capability: "login", Operation: plan.Modified, Name: "Failed login",
+		{ID: "req-1", Step: "step-2", Repo: "aml-service", Capability: "login", Operation: plan.Modified, Name: "Failed login",
 			Text: "The system SHALL give the same answer to every failed login and reset.",
 			Before: []string{"The system SHALL give the same answer to every failed login.",
 				"#### Scenario: Unknown address", "- **WHEN** a user logs in with an unknown address", "- **THEN** the answer is the same",
@@ -90,7 +90,7 @@ func behaviorPlan() api.PlanData {
 			Text: "The system SHALL accept each link once.",
 			Scenarios: []plan.Scenario{
 				{Name: "A link used for the second time by the same user", When: "a user opens a used link", Then: "the password stays the same and the page offers a new link"}}},
-		{ID: "req-3", Repo: "aml-panel", Capability: "help-page", Operation: plan.Removed, Name: "Phone number for resets", Retires: true,
+		{ID: "req-3", Step: "step-4", Repo: "aml-panel", Capability: "help-page", Operation: plan.Removed, Name: "Phone number for resets", Retires: true,
 			Reason: "Users no longer call.", Migration: "The link on the login page.",
 			Before: []string{"The panel SHALL show the phone number.", "#### Scenario: Help", "- **WHEN** a user opens help", "- **THEN** the number is there"}},
 	}

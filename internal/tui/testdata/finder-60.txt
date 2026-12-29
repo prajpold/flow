@@ -1,11 +1,11 @@
   flow            blocked 3   working 1   idle 1   done 1
-
-  Reset a forgotten password by email
-  aml-service  feat/reset
-
-  Goal
-  Users reset a forgotten password with a link sent by
-  email. The link works once and stops working after an
+            Reset a forgotten password by email
+                       ●  ○  ○  ○  ○
+                     Goal and decisions
+     ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+       Goal
+  ┃    Users reset a forgotten password with a link
+  ┃    sent by email. The link works once and stops
 
    / log▏                                          1 task
 
@@ -16,14 +16,14 @@
 
 
 
-  1. Add a table for reset tokens.
-     + 002.sql
-  2. Add POST /password/reset, answer the same way for
-     unknown addresses.
-     ▸ login.go:23 +1 !
-     │ Do not say which addresses exist.              sent
-  aml-panel
-  3. Link to the form from the login page.
+
+
+
+
+
+
+
+
 
    enter  open    tab  all    esc  close
 

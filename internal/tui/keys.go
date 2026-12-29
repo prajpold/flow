@@ -85,6 +85,9 @@ func (m *Model) typed(msg tea.Msg) tea.Cmd {
 	var cmd tea.Cmd
 	switch {
 	case m.field != nil:
+		if m.field.inline {
+			m.field.area.SetHeight(rowsOf(m.field.area.Value()+paste.Content, m.field.area.Width()) + 2)
+		}
 		m.field.area, cmd = m.field.area.Update(msg)
 	case m.making && !m.onRepos:
 		m.draft, cmd = m.draft.Update(msg)
@@ -169,6 +172,7 @@ func (m *Model) fieldKey(k string, msg tea.KeyPressMsg) tea.Cmd {
 	switch k {
 	case "esc":
 		m.field = nil
+		m.noteRev++
 	case "enter":
 		f := m.field
 		if f.saving {
@@ -215,9 +219,9 @@ func (m *Model) motion(r *rows, k, double string) bool {
 		r.move(1)
 	case "k", "up":
 		r.move(-1)
-	case "ctrl+d", "pgdown":
+	case "ctrl+j", "ctrl+d", "pgdown":
 		r.move(half)
-	case "ctrl+u", "pgup":
+	case "ctrl+k", "ctrl+u", "pgup":
 		r.move(-half)
 	case "G", "end":
 		r.end(true)
@@ -344,12 +348,11 @@ func (m *Model) newKey(k string, msg tea.KeyPressMsg) tea.Cmd {
 func (m *Model) taskKey(k, double string) tea.Cmd {
 	it, _ := m.item(m.open)
 	on := m.screen()
+	if m.reviewReady() {
+		return m.planKey(it, k, double)
+	}
 	switch k {
 	case "h", "esc", "left", "q":
-		if on == screenDrafts {
-			m.onDrafts = false
-			return nil
-		}
 		if on == screenCode && m.peek {
 			m.peek = false
 			return nil
@@ -390,14 +393,6 @@ func (m *Model) taskKey(k, double string) tea.Cmd {
 			m.peek = true
 			return m.load(false)
 		}
-	case screenPlan, screenDrafts:
-		if !m.data.loaded || m.data.slug != m.open {
-			return nil
-		}
-		if on == screenDrafts {
-			return m.draftsKey(it, k, double)
-		}
-		return m.planKey(it, k, double)
 	case screenCode:
 		if !m.data.loaded || m.data.slug != m.open || m.motion(&m.body, k, double) {
 			return nil
@@ -412,9 +407,6 @@ func (m *Model) canHint(it api.Item) bool {
 }
 
 func (m *Model) canAccept(it api.Item) bool {
-	if m.screen() == screenPlan {
-		return m.can(it, api.ActApprove)
-	}
 	return m.can(it, api.ActDone) || m.can(it, api.ActMerge)
 }
 
@@ -501,6 +493,7 @@ func (m *Model) noteSaver(note api.Note) saver {
 func (m *Model) save(f *field, text string) tea.Cmd {
 	if text == "" && f.version == "" {
 		m.field = nil
+		m.noteRev++
 		return nil
 	}
 	f.saving, m.notice = true, ""
@@ -528,7 +521,6 @@ func (m *Model) saved(msg savedMsg) tea.Cmd {
 		}
 		if msg.saved.comments != nil {
 			m.data.plan.View.Comments = *msg.saved.comments
-			m.onDrafts = m.onDrafts && m.draftCount() > 0
 		}
 		m.noteRev++
 		m.dataSeq++

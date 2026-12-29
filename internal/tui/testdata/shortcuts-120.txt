@@ -3,25 +3,25 @@
   Shortcuts
 
 
-  j k       down, up                        a         approve plan, accept code
-  gg G      first, last                     i enter   add or change comment
-  ^d ^u     half a page                     dd        delete comment
-  l enter   open                            e         show or hide details
-  h esc     back                            E         show or hide all
-  o         new task                        s         comment drafts, send back
-  /         search tasks                    J K       next, previous file
-  b w i d   blocked, working, idle, done    r         resume, retry
-  a         all tasks                       x         stop
-  space ×2  find a task                     X         delete the task
-  space d   dashboard                       L         log
-  q         back, close the window          ?         shortcuts
+  j k       down, up                        h l       previous, next page of a plan
+  gg G      first, last                     ^h ^l tab left side, right side
+  ^j ^k     half a page, also ^d ^u         ^e ^y     scroll by a line
+  l enter   open                            a         approve plan, accept code
+  h esc     back                            s         send back with comments
+  o         new task                        i         add or change comment
+  /         search tasks                    dd        delete comment
+  b w i d   blocked, working, idle, done    J K       next, previous file
+  a         all tasks                       r         resume, retry
+  space ×2  find a task                     x         stop
+  space d   dashboard                       X         delete the task
+  q         back, close the window          L         log
+                                            ?         shortcuts
 
   In a terminal
   flow shell --task <task>
   flow login
   flow repo add <owner/name>
   flow files set --repo <name> <path>
-
 
 
 

@@ -5,7 +5,7 @@
 
   j k       down, up
   gg G      first, last
-  ^d ^u     half a page
+  ^j ^k     half a page, also ^d ^u
   l enter   open
   h esc     back
   o         new task
@@ -15,15 +15,15 @@
   space ×2  find a task
   space d   dashboard
   q         back, close the window
+  h l       previous, next page of a plan
+  ^h ^l tab left side, right side
+  ^e ^y     scroll by a line
   a         approve plan, accept code
-  i enter   add or change comment
+  s         send back with comments
+  i         add or change comment
   dd        delete comment
-  e         show or hide details
-  E         show or hide all
-  s         comment drafts, send back
   J K       next, previous file
   r         resume, retry
-  x         stop
 
    esc  back
 

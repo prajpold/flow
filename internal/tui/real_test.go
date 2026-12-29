@@ -35,15 +35,15 @@ func TestPlanScreenOnARealTask(t *testing.T) {
 		}
 	}
 	text := ""
-	for _, x := range planBlocks(d, 90, true, map[string]bool{id: true}, newPalette(true)) {
-		for _, l := range x.head {
-			text += l.render(90, nil) + "\n"
-		}
-		for _, l := range append(x.body, x.draft...) {
-			text += l.render(90) + "\n"
-		}
+	r := newReview()
+	r.cols, r.rows, r.p = 120, 44, newPalette(true)
+	r.set(pagesOf(d, 120, "", r.p))
+	for i := range r.pages {
+		r.open(i)
+		lines, _ := r.view(40, "Say hello", nil)
+		text += strings.Join(lines, "\n")
 	}
-	for _, want := range []string{"Say hello", "file:1", "start", "louder", plan.NoBehaviorText} {
+	for _, want := range []string{"Say hello", "file", "start", "louder", plan.NoBehaviorText} {
 		if !strings.Contains(text, want) {
 			t.Errorf("missing %q in:\n%s", want, text)
 		}

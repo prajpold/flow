@@ -24,7 +24,6 @@ const (
 	screenList screen = iota
 	screenNew
 	screenPlan
-	screenDrafts
 	screenProgress
 	screenCode
 	screenStuck
@@ -51,6 +50,7 @@ type field struct {
 	saving  bool
 	unsaved bool
 	inline  bool
+	id      string
 }
 
 type saver func(ctx context.Context, version, text string) (saved, error)
@@ -114,10 +114,10 @@ type Model struct {
 	file    int
 	fileCur map[string]pager
 
-	steps    blocks
-	drafts   blocks
-	onDrafts bool
-	shown    map[string]bool
+	review      review
+	reviewOf    string
+	seen        map[string]map[string]bool
+	contentRows int
 
 	field  *field
 	ask    *question
@@ -208,7 +208,7 @@ type (
 func New(ctx context.Context, b Backend) *Model {
 	m := &Model{
 		ctx: ctx, b: b, now: time.Now, w: 80, h: 24, dark: true,
-		jobs: map[string]job{}, wg: &sync.WaitGroup{}, fileCur: map[string]pager{}, shown: map[string]bool{},
+		jobs: map[string]job{}, wg: &sync.WaitGroup{}, fileCur: map[string]pager{}, seen: map[string]map[string]bool{},
 	}
 	m.p = newPalette(m.dark)
 	m.draft = m.newArea()
@@ -389,8 +389,6 @@ func (m *Model) screen() screen {
 		return screenProgress
 	case it.State.Phase == api.Idle, (m.dead(it) || it.State.Phase == api.Blocked) && !m.peek:
 		return screenStuck
-	case it.State.Phase == api.PlanReview && m.onDrafts:
-		return screenDrafts
 	case it.State.Phase == api.PlanReview:
 		return screenPlan
 	}
@@ -443,7 +441,7 @@ func (m *Model) apply(over api.Overview) tea.Cmd {
 			m.notice = lost
 		} else if m.phase != it.State.Phase {
 			lost := m.lostComment("The task moved on")
-			m.phase, m.peek, m.onDrafts, m.field, m.ask, m.notice = it.State.Phase, false, false, nil, nil, lost
+			m.phase, m.peek, m.field, m.ask, m.notice = it.State.Phase, false, nil, nil, lost
 		}
 	}
 	if m.screen() != was {
@@ -517,7 +515,7 @@ func (m *Model) load(force bool) tea.Cmd {
 		m.data.plan, m.data.code, m.data.notes, m.data.loaded = old.plan, old.code, old.notes, old.loaded
 	} else {
 		m.body, m.file, m.fileCur = rows{}, 0, map[string]pager{}
-		m.steps, m.drafts, m.onDrafts, m.shown = blocks{}, blocks{}, false, map[string]bool{}
+		m.reviewOf = ""
 	}
 	m.bodyKey = ""
 	m.dataSeq++
@@ -822,7 +820,7 @@ func (m *Model) merged(msg mergedMsg) {
 }
 
 func (m *Model) back() {
-	m.open, m.peek, m.onDrafts, m.log, m.logText = "", false, false, false, ""
+	m.open, m.peek, m.log, m.logText = "", false, false, ""
 	m.field, m.ask, m.notice, m.prev = nil, nil, "", ""
 	m.data = taskData{}
 	m.dataSeq++

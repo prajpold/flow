@@ -16,7 +16,6 @@ import (
 
 const (
 	margin     = 2
-	planWidth  = 116
 	textWidth  = 92
 	filesWidth = 32
 	nameWidth  = 33
@@ -197,21 +196,16 @@ func (m *Model) build() {
 		at := max(0, slices.IndexFunc(list, func(r row) bool { return r.pick && r.quote == m.sel }))
 		m.list.cur = at
 		m.list.set(list)
-	case screenPlan, screenDrafts, screenCode:
-		id := fmt.Sprint(m.screen(), m.w, m.file, m.noteRev, m.dataSeq, m.data.loaded, m.data.slug)
+	case screenPlan, screenCode:
+		id := fmt.Sprint(m.screen(), m.w, m.h, m.file, m.noteRev, m.dataSeq, m.data.loaded, m.data.slug)
 		if id == m.bodyKey {
 			return
 		}
 		m.bodyKey = id
 		var list []row
-		width := min(m.width(), planWidth)
-		if on := m.screen(); on != screenCode {
-			if !m.data.loaded {
-				return
-			}
-			m.steps.set(planBlocks(m.data.plan, width, m.wide(), m.shown, m.p))
-			if on == screenDrafts {
-				m.drafts.set(draftBlocks(m.data.plan.View, width, m.p))
+		if m.screen() == screenPlan {
+			if m.data.loaded {
+				m.buildPlan()
 			}
 			return
 		}
@@ -287,7 +281,7 @@ func (m *Model) hints() []hint {
 			out = append(out, hint{"l", "code"})
 		}
 		return append(out, hint{"h", "back"})
-	case screenPlan, screenDrafts:
+	case screenPlan:
 		return m.planHints(it)
 	case screenCode:
 		var out []hint
@@ -333,7 +327,14 @@ func (m *Model) hintLines() []line {
 	if m.over.Link.Down {
 		parts = append(parts, line{{text: " ^r ", fg: m.p.text, bg: m.p.field}, {text: " reconnect", fg: m.p.grey}})
 	}
-	return flow(parts, m.width())
+	return flow(parts, m.width()-m.inset())
+}
+
+func (m *Model) inset() int {
+	if !m.reviewReady() || m.find != nil || m.help || m.w < 40 {
+		return 0
+	}
+	return m.review.frame().x - margin
 }
 
 func flow(parts []line, width int) []line {
@@ -352,7 +353,7 @@ func flow(parts []line, width int) []line {
 }
 
 func (m *Model) block() (out []string, cursor *tea.Cursor) {
-	w := m.width()
+	w := max(1, m.width()-m.inset())
 	add := func(l line) { out = append(out, l.render(w, nil)) }
 	if l := m.over.Link; l.Failed && m.ask == nil {
 		for _, one := range wrap(line{{text: clean(l.Text), fg: m.p.red}}, min(w, textWidth), 0) {
@@ -410,7 +411,10 @@ func area(view string, width, height int, bg color.Color) []string {
 
 func (m *Model) contentHeight() int {
 	block, _ := m.block()
-	return max(0, m.h-1-len(m.header())-m.bottom(len(block)))
+	for range 3 {
+		m.contentRows = max(0, m.h-1-len(m.header())-m.bottom(len(block)))
+	}
+	return m.contentRows
 }
 
 func (m *Model) bottom(block int) int { return 1 + block + len(m.hintLines()) + 2 }
@@ -447,11 +451,18 @@ func (m *Model) draw() (string, *tea.Cursor) {
 		inner.Y += len(head)
 		cursor = inner
 	} else if cursor != nil {
+		cursor.X += m.inset()
 		cursor.Y += len(out)
 	}
-	out = append(out, block...)
+	inset := strings.Repeat(" ", m.inset())
+	for _, s := range block {
+		if s != "" {
+			s = inset + s
+		}
+		out = append(out, s)
+	}
 	for _, l := range m.hintLines() {
-		out = append(out, l.render(w, nil))
+		out = append(out, inset+l.render(max(1, w-m.inset()), nil))
 	}
 	out = append(out, "")
 	left := strings.Repeat(" ", margin)
@@ -478,6 +489,9 @@ func (m *Model) draw() (string, *tea.Cursor) {
 }
 
 func (m *Model) header() []string {
+	if m.reviewReady() && !m.help {
+		return nil
+	}
 	w := m.width()
 	title, sub, third := line(nil), line(nil), line(nil)
 	on := m.screen()
@@ -548,7 +562,7 @@ func (m *Model) content(height int) ([]string, *tea.Cursor) {
 		return draw(m.progress(it, height)), nil
 	case screenStuck:
 		return draw(m.stuck(it)), nil
-	case screenPlan, screenDrafts:
+	case screenPlan:
 		if m.data.problem != "" {
 			return draw(m.problem()), nil
 		}
@@ -871,6 +885,9 @@ func (m *Model) barLeft() line {
 	if m.msg.text != "" && m.now().Before(m.msg.until) {
 		return line{{text: m.msg.text, fg: m.msg.color}}
 	}
+	if n := m.draftCount(); n > 0 && m.reviewReady() {
+		return line{{text: plural(n, "comment"), fg: m.p.peach}}
+	}
 	text, id := "", m.open
 	switch m.screen() {
 	case screenNew:
@@ -989,13 +1006,6 @@ func (m *Model) bottomBar() string {
 		if r := m.body.current(); r != nil {
 			add(span{text: fmt.Sprintf("%d:%d", m.body.cur+1, len(m.body.list)), fg: m.p.grey})
 		}
-	case m.data.loaded && (on == screenPlan || on == screenDrafts):
-		if at, all := m.steps.position(); on == screenPlan && all > 0 {
-			add(span{text: fmt.Sprintf("%d/%d", at, all), fg: m.p.grey})
-		}
-		if n := m.draftCount(); n > 0 {
-			add(span{text: plural(n, "draft"), fg: m.p.peach})
-		}
 	}
 	left := m.barLeft()
 	for _, l := range m.limits() {
@@ -1008,13 +1018,14 @@ func (m *Model) bottomBar() string {
 
 func (m *Model) helpLines() []line {
 	left := []hint{
-		{"j k", "down, up"}, {"gg G", "first, last"}, {"^d ^u", "half a page"}, {"l enter", "open"},
+		{"j k", "down, up"}, {"gg G", "first, last"}, {"^j ^k", "half a page, also ^d ^u"}, {"l enter", "open"},
 		{"h esc", "back"}, {"o", "new task"}, {"/", "search tasks"}, {"b w i d", "blocked, working, idle, done"},
 		{"a", "all tasks"}, {"space ×2", "find a task"}, {"space d", "dashboard"}, {"q", "back, close the window"},
 	}
 	right := []hint{
-		{"a", "approve plan, accept code"}, {"i enter", "add or change comment"}, {"dd", "delete comment"},
-		{"e", "show or hide details"}, {"E", "show or hide all"}, {"s", "comment drafts, send back"}, {"J K", "next, previous file"}, {"r", "resume, retry"}, {"x", "stop"},
+		{"h l", "previous, next page of a plan"}, {"^h ^l tab", "left side, right side"}, {"^e ^y", "scroll by a line"},
+		{"a", "approve plan, accept code"}, {"s", "send back with comments"}, {"i", "add or change comment"},
+		{"dd", "delete comment"}, {"J K", "next, previous file"}, {"r", "resume, retry"}, {"x", "stop"},
 		{"X", "delete the task"}, {"L", "log"}, {"?", "shortcuts"},
 	}
 	one := func(h hint) line {

@@ -1,30 +1,30 @@
   flow                                                                        blocked 3   working 1   idle 1   done 1
 
-  Reset a forgotten password by email
-  aml-service  feat/reset
+                                          Reset a forgotten password by email
 
-  ?  How long does the link work?
-     Assumed: One hour.
-  -  Only the hash of the token is stored, so a leaked database opens no account.
+                                                     ●  ●  ○  ○  ○
 
-  Steps
-  aml-service
-  1. Add a table for reset tokens.                                                                           + 002.sql
-  2. Add POST /password/reset, answer the same way for unknown addresses.                           ▾ login.go:23 +1 !
-     internal/auth/login.go:21–24
-     The answer tells unknown addresses apart.
-       21  func (h Handler) Login(w http.ResponseWriter, r *http.Request) {
-       22      if _, err := h.users.Find(r.FormValue("email")); err != nil {
-       23          http.Error(w, "unknown address", 404) // a very long comment that does not fit into a narrow termi…
-       24      }
+                                                         Steps
+                                                      aml-service
+       ────────────────────────────────────────────  │ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+                                                     │
+      1  Add a table for reset tokens.               │   internal/auth/login.go
+                                                     │   The answer tells unknown addresses apart.
+    ┃ 2  Add POST /password/reset, answer the same   │     21  func (h Handler) Login(w http.ResponseWriter, r *http
+    ┃    way for unknown addresses. !                │             .Request) {
+         │ Do not say which addresses exist.   sent  │     22      if _, err := h.users.Find(r.FormValue("email"));
+                                                     │              err != nil {
+                                                     │     23          http.Error(w, "unknown address", 404) // a
+                                                     │              very long comment that does not fit into a narrow
+                                                     │              terminal
+                                                     │ ┃   24      }
+                                                     │
+                                                     │   internal/web/routes.go
+                                                     │   New routes go here.
+                                                     │   Not confirmed: this text is not in the file.
+                                                     │   func Routes() {
+                                                     │   ⋯ 3 more
 
-     internal/web/routes.go:9
-     Not confirmed: this text is not in the file.
-     func Routes() {
-     New routes go here.
-     │ Do not say which addresses exist.                                                                          sent
+          h l  page    j k  line    ^j ^k  scroll    ^h  plan    i  comment    q  list
 
-
-   a  approve    s  send back    i  comment    e  hide code    h  back
-
-  ~/tasks/reset/aml-service                                                                                       5/12
+  ~/tasks/reset/aml-service
