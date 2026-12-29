@@ -3,6 +3,7 @@ package tui
 import (
 	"image/color"
 	"slices"
+	"strconv"
 	"strings"
 
 	"charm.land/bubbles/v2/textarea"
@@ -62,15 +63,18 @@ func newSolo(cols, width int) frame {
 }
 
 type page struct {
+	id    string
 	title string
 	sub   string
 	solo  int
 	left  []part
 	side  func(id string) []part
 	live  func(unseen int) []part
+	code  bool
+	holds []string
 }
 
-func (p page) key() string { return p.title + "\x00" + p.sub }
+func (p page) key() string { return p.id + "\x00" + p.title + "\x00" + p.sub }
 
 type review struct {
 	pages  []page
@@ -79,6 +83,7 @@ type review struct {
 	left   column
 	side   column
 	of     string
+	synced string
 	cols   int
 	rows   int
 	column int
@@ -128,12 +133,32 @@ func (r *review) show() {
 
 func (r *review) point() {
 	if r.here() != r.of {
+		fresh := r.of == ""
 		r.load()
 		r.side.reset()
+		if fresh && r.page().code {
+			r.right, r.synced = r.side.picks() > 0, r.left.id()
+		}
 	}
+	if !r.page().code {
+		return
+	}
+	if r.right {
+		if x := r.side.current(); x != nil {
+			r.left.find(x.of)
+		}
+	} else if r.left.id() != r.synced {
+		r.side.show(r.left.id())
+	}
+	r.synced = r.left.id()
 }
 
-func (r *review) here() string { return r.page().key() + "\x00" + r.left.id() }
+func (r *review) here() string {
+	if r.page().code {
+		return r.page().key()
+	}
+	return r.page().key() + "\x00" + r.left.id()
+}
 
 func (r *review) load() {
 	var parts []part
@@ -142,7 +167,7 @@ func (r *review) load() {
 	}
 	r.of = r.here()
 	r.side.set(parts)
-	r.right = r.right && r.side.picks() > 0
+	r.right = (r.right || r.page().code && r.left.picks() == 0) && r.side.picks() > 0
 }
 
 func (r *review) open(at int) {
@@ -179,6 +204,24 @@ func (r *review) jump(id string, ref any) bool {
 	return true
 }
 
+func (r *review) seek(id string, ref any) bool {
+	for i, p := range r.pages {
+		if !slices.Contains(p.holds, id) {
+			continue
+		}
+		r.open(i)
+		r.left.find(id)
+		r.left.reveal(true)
+		r.right = r.side.aim(ref) || r.left.picks() == 0
+		if r.right {
+			r.side.reveal(true)
+		}
+		r.point()
+		return true
+	}
+	return false
+}
+
 func (r *review) unseen() (n int) {
 	for _, p := range r.pages {
 		if !r.seen[p.key()] {
@@ -196,7 +239,7 @@ func (r *review) active() *column {
 }
 
 func (r *review) focus(right bool) {
-	r.right = right && r.side.picks() > 0
+	r.right = (right || r.left.picks() == 0) && r.side.picks() > 0
 	if r.right {
 		r.side.reveal(true)
 	}
@@ -204,6 +247,9 @@ func (r *review) focus(right bool) {
 
 func (r *review) key(k, double string) bool {
 	c := r.active()
+	if r.page().code && (double == "]c" || double == "[c") {
+		k = double
+	}
 	switch k {
 	case "l", "right":
 		r.open(r.at + 1)
@@ -233,10 +279,16 @@ func (r *review) key(k, double string) bool {
 		}
 		r.focus(true)
 	case "esc":
-		if !r.right {
+		if !r.right || r.left.picks() == 0 {
 			return false
 		}
 		r.focus(false)
+	case "]c", "[c":
+		if !r.right {
+			r.focus(true)
+		} else {
+			c.jump(map[string]int{"]c": 1, "[c": -1}[k])
+		}
 	case "G", "end":
 		r.open(len(r.pages) - 1)
 	case "home":
@@ -276,6 +328,9 @@ func (r *review) areas(height int) areas {
 		if r.page().side == nil && len(r.left.all()) > a.split-a.top {
 			a.split = height
 		}
+		if r.page().code {
+			a.split = a.top + min(len(r.left.all()), max(0, height-a.top)*2/5)
+		}
 	}
 	return a
 }
@@ -302,7 +357,13 @@ func (r *review) head(name string, a areas) []string {
 		gap = 2
 	}
 	var dots line
+	if len(r.pages)*2 > w {
+		dots = line{{text: strconv.Itoa(r.at+1) + "/" + strconv.Itoa(len(r.pages)), fg: r.p.blue}}
+	}
 	for i, p := range r.pages {
+		if len(r.pages)*2 > w {
+			break
+		}
 		dot := span{text: "○", fg: r.p.off}
 		switch {
 		case i == r.at:
@@ -402,7 +463,9 @@ func (r *review) below(out []string, a areas, f frame, before string, points []s
 	bar := func(active bool) string {
 		return before + strings.Repeat(" ", leftGutter-2) + r.bar(f.left+2, active)
 	}
-	out[a.top-1] = bar(!r.right)
+	if a.split > a.top {
+		out[a.top-1] = bar(!r.right)
+	}
 	if !a.compact {
 		out[a.top-2], out[a.top-1] = out[a.top-1], ""
 	}
@@ -495,7 +558,13 @@ func (r *review) moves(point, side, back string) (out []hint) {
 		out = append(out, hint{"^j ^k", "scroll"})
 	}
 	if r.right {
-		return append(out, hint{"^h", back})
+		if r.page().code {
+			out = append(out, hint{"[c ]c", "change"})
+		}
+		if r.left.picks() > 0 {
+			out = append(out, hint{"^h", back})
+		}
+		return out
 	}
 	if r.side.picks() > 0 {
 		out = append(out, hint{"^l", side})
@@ -519,8 +588,8 @@ func noteStrips(text, tag string, fg, dim color.Color, from, width int) (out []s
 
 const codeLead = 6
 
-func codeStrips(l line, number string, width int) (out []strip) {
-	const lead, more = codeLead, 4
+func codeStrips(l line, number string, lead, width int) (out []strip) {
+	const more = 4
 	for i, one := range breakCode(l, max(4, width-lead), max(4, width-lead-more)) {
 		s := strip{line: one, from: lead}
 		if i == 0 {

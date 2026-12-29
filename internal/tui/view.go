@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"path"
 	"slices"
 	"strings"
 	"time"
@@ -15,10 +14,9 @@ import (
 )
 
 const (
-	margin     = 2
-	textWidth  = 92
-	filesWidth = 32
-	nameWidth  = 33
+	margin    = 2
+	textWidth = 92
+	nameWidth = 33
 )
 
 var frames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
@@ -197,30 +195,19 @@ func (m *Model) build() {
 		m.list.cur = at
 		m.list.set(list)
 	case screenPlan, screenCode:
-		id := fmt.Sprint(m.screen(), m.w, m.h, m.file, m.noteRev, m.dataSeq, m.data.loaded, m.data.slug)
+		id := fmt.Sprint(m.screen(), m.w, m.h, m.noteRev, m.dataSeq, m.data.loaded, m.data.slug)
 		if id == m.bodyKey {
 			return
 		}
 		m.bodyKey = id
-		var list []row
-		if m.screen() == screenPlan {
-			if m.data.loaded {
-				m.buildPlan()
-			}
-			return
+		switch {
+		case !m.data.loaded:
+		case m.screen() == screenPlan:
+			m.buildPlan()
+		case m.data.code != nil:
+			m.buildCode()
 		}
-		if m.data.code != nil && len(m.data.code.files) > 0 {
-			list = diffRows(m.data.code, m.file, m.data.notes, m.diffWidth(), m.p)
-		}
-		m.body.set(list)
 	}
-}
-
-func (m *Model) diffWidth() int {
-	if m.w >= 90 {
-		return m.width() - filesWidth - 2
-	}
-	return m.width()
 }
 
 type hint struct{ key, text string }
@@ -249,7 +236,6 @@ func (m *Model) hints() []hint {
 		return []hint{{"esc", "back"}}
 	}
 	it, _ := m.item(m.open)
-	send := hint{"s", "send back"}
 	switch on := m.screen(); on {
 	case screenNew:
 		if m.onRepos {
@@ -284,17 +270,7 @@ func (m *Model) hints() []hint {
 	case screenPlan:
 		return m.planHints(it)
 	case screenCode:
-		var out []hint
-		if n := len(m.data.notes); n > 0 {
-			send.text += fmt.Sprintf(" (%d)", n)
-		}
-		if m.canAccept(it) {
-			out = append(out, hint{"a", "accept"})
-		}
-		if m.can(it, api.ActRework) {
-			out = append(out, send, hint{"i", "comment"})
-		}
-		return append(out, hint{"J K", "file"}, hint{"h", "back"})
+		return m.codeHints(it)
 	}
 	if m.filter.typing {
 		return []hint{{"enter", "keep"}, {"esc", "clear"}}
@@ -493,7 +469,7 @@ func (m *Model) header() []string {
 		return nil
 	}
 	w := m.width()
-	title, sub, third := line(nil), line(nil), line(nil)
+	title, sub := line(nil), line(nil)
 	on := m.screen()
 	switch {
 	case m.help:
@@ -504,13 +480,6 @@ func (m *Model) header() []string {
 		it, _ := m.item(m.open)
 		title = line{{text: it.Name, fg: m.p.text, bold: true}}
 		sub = m.where(it, m.w >= 60)
-		if on == screenCode {
-			if c := m.data.code; c != nil {
-				title = both(title, line{{text: fmt.Sprintf("+%d", c.added), fg: m.p.green}, {text: " "},
-					{text: fmt.Sprintf("−%d", c.cut), fg: m.p.red}}, w)
-			}
-			third = m.checks(it.State)
-		}
 	}
 	if on == screenList && !m.help {
 		if !m.filter.typing && m.filter.query == "" {
@@ -518,7 +487,7 @@ func (m *Model) header() []string {
 		}
 		return []string{"", m.searchLine(m.filter, len(m.slugs), w, m.filter.typing).render(w, nil), ""}
 	}
-	return []string{"", title.render(w, nil), sub.render(w, nil), third.render(w, nil)}
+	return []string{"", title.render(w, nil), sub.render(w, nil), ""}
 }
 
 func (m *Model) checks(st api.State) line {
@@ -562,16 +531,14 @@ func (m *Model) content(height int) ([]string, *tea.Cursor) {
 		return draw(m.progress(it, height)), nil
 	case screenStuck:
 		return draw(m.stuck(it)), nil
-	case screenPlan:
+	case screenPlan, screenCode:
 		if m.data.problem != "" {
 			return draw(m.problem()), nil
 		}
-		if !m.data.loaded {
+		if !m.reviewReady() {
 			return nil, nil
 		}
-		return m.planContent(height)
-	case screenCode:
-		return m.code(height), nil
+		return m.reviewContent(height)
 	}
 	if !m.loaded {
 		return nil, nil
@@ -798,86 +765,6 @@ func sentence(text string) string {
 	return text
 }
 
-func (m *Model) code(height int) []string {
-	w := m.width()
-	if m.data.problem != "" {
-		out := []string{""}
-		for _, l := range m.problem() {
-			out = append(out, l.render(w, nil))
-		}
-		return out
-	}
-	c := m.data.code
-	if c == nil {
-		return nil
-	}
-	if len(c.files) == 0 {
-		return []string{"", line{{text: "No changes", fg: m.p.grey}}.render(w, nil)}
-	}
-	f := c.files[m.file]
-	room := max(0, height-1)
-	name := line{{text: clean(f.name), fg: m.p.text, bold: true}}
-	if m.w < 90 {
-		if repo := c.repo(f); repo != "" {
-			name = append(line{{text: clean(repo) + "  ", fg: m.p.turquoise}}, name...)
-		}
-		if f.critical {
-			name = append(line{{text: "! ", fg: m.p.peach}}, name...)
-		}
-		return append([]string{"", name.render(w, nil)}, m.body.view(room-1, w, m.p.cursor)...)
-	}
-	right := append([]string{name.render(m.diffWidth(), nil)}, m.body.view(room-1, m.diffWidth(), m.p.cursor)...)
-	left := m.files(room)
-	out := []string{""}
-	for i := range min(room, max(len(left), len(right))) {
-		a, b := strings.Repeat(" ", filesWidth), ""
-		if i < len(left) {
-			a = left[i]
-		}
-		if i < len(right) {
-			b = right[i]
-		}
-		out = append(out, a+"  "+b)
-	}
-	return out
-}
-
-func (m *Model) files(height int) []string {
-	c := m.data.code
-	var list rows
-	repo := -1
-	for i, f := range c.files {
-		if f.repo != repo && len(c.repos) > 1 {
-			head := row{lines: []line{{{text: clean(c.repos[f.repo].Name), fg: m.p.turquoise}}}}
-			if repo >= 0 {
-				head.lines = append([]line{nil}, head.lines...)
-			}
-			list.list = append(list.list, head)
-		}
-		repo = f.repo
-		n := 0
-		for _, note := range m.data.notes {
-			if c.shows(i, note) {
-				n++
-			}
-		}
-		mark := span{text: "  "}
-		if f.critical {
-			mark = span{text: "! ", fg: m.p.peach}
-		}
-		count := line(nil)
-		if n > 0 {
-			count = line{{text: fmt.Sprint(n), fg: m.p.peach}}
-		}
-		if i == m.file {
-			list.cur = len(list.list)
-		}
-		list.list = append(list.list, row{pick: true, lines: []line{
-			both(line{mark, {text: clean(path.Base(f.name)), fg: m.p.text}}, count, filesWidth)}})
-	}
-	return list.view(height, filesWidth, m.p.cursor)
-}
-
 func (m *Model) barLeft() line {
 	if m.over.Link.Down && !m.over.Link.Failed {
 		return line{{text: clean(m.over.Link.Text) + ", trying again", fg: m.p.red}}
@@ -885,7 +772,7 @@ func (m *Model) barLeft() line {
 	if m.msg.text != "" && m.now().Before(m.msg.until) {
 		return line{{text: m.msg.text, fg: m.msg.color}}
 	}
-	if n := m.draftCount(); n > 0 && m.reviewReady() {
+	if n := m.commentCount(); n > 0 && m.reviewReady() {
 		return line{{text: plural(n, "comment"), fg: m.p.peach}}
 	}
 	text, id := "", m.open
@@ -992,7 +879,6 @@ func (m *Model) bottomBar() string {
 		right = append(right, l...)
 	}
 	on := m.screen()
-	c := m.data.code
 	switch {
 	case m.find != nil:
 		if list := m.found(); len(list) > 0 {
@@ -1001,11 +887,6 @@ func (m *Model) bottomBar() string {
 	case m.help:
 	case on == screenList && len(m.slugs) > 0:
 		add(span{text: fmt.Sprintf("%d/%d", slices.Index(m.slugs, m.sel)+1, len(m.slugs)), fg: m.p.grey})
-	case on == screenCode && c != nil && len(c.files) > 0:
-		add(span{text: fmt.Sprintf("%d/%d", m.file+1, len(c.files)), fg: m.p.turquoise})
-		if r := m.body.current(); r != nil {
-			add(span{text: fmt.Sprintf("%d:%d", m.body.cur+1, len(m.body.list)), fg: m.p.grey})
-		}
 	}
 	left := m.barLeft()
 	for _, l := range m.limits() {
@@ -1023,9 +904,9 @@ func (m *Model) helpLines() []line {
 		{"a", "all tasks"}, {"space ×2", "find a task"}, {"space d", "dashboard"}, {"q", "back, close the window"},
 	}
 	right := []hint{
-		{"h l", "previous, next page of a plan"}, {"^h ^l tab", "left side, right side"}, {"^e ^y", "scroll by a line"},
+		{"h l", "previous, next page of a review"}, {"^h ^l tab", "left side, right side"}, {"^e ^y", "scroll by a line"},
 		{"a", "approve plan, accept code"}, {"s", "send back with comments"}, {"i", "add or change comment"},
-		{"dd", "delete comment"}, {"J K", "next, previous file"}, {"r", "resume, retry"}, {"x", "stop"},
+		{"dd", "delete comment"}, {"[c ]c", "previous, next change"}, {"r", "resume, retry"}, {"x", "stop"},
 		{"X", "delete the task"}, {"L", "log"}, {"?", "shortcuts"},
 	}
 	one := func(h hint) line {

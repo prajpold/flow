@@ -68,11 +68,18 @@ func NotesText(notes []Note) string {
 	var parts []string
 	for _, n := range notes {
 		if n.File == "" {
+			if n.Line == 0 && n.Quote == "" {
+				parts = append(parts, strings.TrimSpace(n.Text))
+			}
 			continue
 		}
 		where := n.File
 		if n.Repo != "" {
 			where = n.Repo + "/" + where
+		}
+		if n.Line == 0 {
+			parts = append(parts, fmt.Sprintf("%s:\n\n%s", where, strings.TrimSpace(n.Text)))
+			continue
 		}
 		where = fmt.Sprintf("%s, line %d", where, n.Line)
 		if n.Old {

@@ -13,6 +13,7 @@ type RepoCode struct {
 	Diff     string
 	Files    []string
 	Critical []string
+	Tests    []string
 }
 
 type MergeInfo struct {

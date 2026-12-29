@@ -241,3 +241,13 @@ func TestRecover(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+func TestCodeNamesTheTestFiles(t *testing.T) {
+	w, e := newWorld(t)
+	w.diff.Files = []string{"main.go", "main_test.go", "src/login.spec.ts", "openspec/specs/login/spec.md"}
+	w.reviewed(e)
+	code, err := e.Code(t.Context())
+	if err != nil || len(code) != 1 || strings.Join(code[0].Tests, " ") != "main_test.go src/login.spec.ts" {
+		t.Fatal(code, err)
+	}
+}
