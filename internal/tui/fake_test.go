@@ -418,7 +418,10 @@ func (u *ui) run(cmd tea.Cmd) {
 	}
 }
 
-func (u *ui) sync() { u.run(u.m.apply(u.b.now())) }
+func (u *ui) sync() {
+	u.run(u.m.apply(u.b.now()))
+	u.send(nil)
+}
 
 func press(s string) tea.KeyPressMsg {
 	switch s {
