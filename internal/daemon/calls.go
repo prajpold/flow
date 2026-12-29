@@ -95,6 +95,17 @@ func (s *Server) calls() map[string]call {
 			defer s.kick()
 			return e.Draft(ctx, a.Comment)
 		}),
+		api.CallReviews: onTask(func(_ context.Context, e *engine.Engine) (any, error) { return e.Store.Task(e.Slug).Reviews(), nil }),
+		api.CallSaveReview: typed(func(ctx context.Context, a api.SaveReview) (any, error) {
+			e, err := s.task(ctx, a.Task, nil)
+			if err != nil {
+				return nil, err
+			}
+			if a.Change.Pages != nil || a.Change.Seen != nil || a.Change.NotSeen != "" {
+				defer s.kick()
+			}
+			return e.SaveReview(ctx, a.Change)
+		}),
 		api.CallLog:    typed(s.tail),
 		api.CallCancel: typed(s.cancel),
 		api.CallRepos:  typed(s.repositories),

@@ -19,6 +19,8 @@ type Backend interface {
 	Draft(ctx context.Context, slug string, c plan.Comment) (plan.Comments, error)
 	Notes(ctx context.Context, slug string) ([]api.Note, error)
 	SaveNote(ctx context.Context, slug string, n api.Note) ([]api.Note, error)
+	Reviews(ctx context.Context, slug string) (api.Reviews, error)
+	SaveReview(ctx context.Context, slug string, c api.ReviewChange) (api.Reviews, error)
 	Code(ctx context.Context, slug string) ([]api.RepoCode, error)
 	Preview(ctx context.Context, slug string) (api.MergeInfo, error)
 	Merge(ctx context.Context, slug string, info api.MergeInfo) ([]api.Merged, error)

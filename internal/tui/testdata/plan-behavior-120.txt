@@ -2,7 +2,7 @@
 
                                           Reset a forgotten password by email
 
-                                                    ●  ●  ●  ●  ○  ○
+                                                    ○  ○  ○  ●  ○  ○
 
                                                         Behavior
 
@@ -25,6 +25,6 @@
                                                      │   Wrong password
                                                      │   ⋯ 5 more
 
-          h l  page    j k  point    ^l  details    i  comment    q  list
+          h l  page    j k  point    ^l  details    i  comment    m  seen    q  list
 
-  ~/tasks/reset/aml-service
+  seen 0/5

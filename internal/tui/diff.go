@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/prajpold/flow/internal/api"
+	"github.com/prajpold/flow/internal/plan"
 )
 
 type diffLine struct {
@@ -35,6 +36,7 @@ type diffFile struct {
 	from     string
 	critical bool
 	test     bool
+	digest   string
 	tag      string
 	lines    []diffLine
 
@@ -61,6 +63,12 @@ func newCode(list []api.RepoCode) *codeView {
 			f := &files[j]
 			f.repo = i
 			f.critical = slices.Contains(r.Critical, f.name) || slices.Contains(r.Critical, f.from)
+			if len(r.Digests) == len(files) {
+				f.digest = r.Digests[j]
+			}
+			if f.digest == "" {
+				f.digest = plan.Version(changesOf(f))
+			}
 			f.test = slices.Contains(r.Tests, f.name)
 			f.finish()
 			c.added, c.cut = c.added+f.added, c.cut+f.cut
@@ -77,6 +85,17 @@ func newCode(list []api.RepoCode) *codeView {
 		c.files = append(c.files, files...)
 	}
 	return c
+}
+
+func changesOf(f *diffFile) string {
+	var out strings.Builder
+	out.WriteString(f.from + "\x00" + f.name)
+	for _, l := range f.lines {
+		if l.code() || l.kind == 'i' || l.kind == '\\' {
+			out.WriteString("\n" + string(l.kind) + l.text)
+		}
+	}
+	return out.String()
 }
 
 func parseDiff(text string) []diffFile {

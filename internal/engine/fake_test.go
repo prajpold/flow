@@ -43,6 +43,7 @@ type gitWorld struct {
 	pushed   []string
 	sentBase int
 	diff     Diff
+	digests  []string
 	prefixes []string
 
 	testCode    []int
@@ -476,6 +477,9 @@ func (f fakeRepo) CommitTree(_ context.Context, c string) (string, error) {
 func (f fakeRepo) Diff(_ context.Context, _, _, prefix string) (Diff, error) {
 	f.w.prefixes = append(f.w.prefixes, prefix)
 	return f.w.diff, nil
+}
+func (f fakeRepo) Digests(context.Context, string, string) ([]string, error) {
+	return f.w.digests, nil
 }
 func (f fakeRepo) CountCommits(_ context.Context, from, to string) (int, error) {
 	n := 0

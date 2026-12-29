@@ -17,23 +17,38 @@ import (
 const (
 	stepsTitle   = "Steps"
 	summaryTitle = "Summary"
+	summaryID    = "summary"
 )
 
 type planPages struct {
 	v       plan.View
+	loose   []api.Unfinished
+	sums    map[string]string
 	f       frame
 	width   int
 	p       palette
 	editing target
 }
 
-func pagesOf(d api.PlanData, cols int, editing target, p palette) []page {
-	x := &planPages{v: d.View, f: newFrame(cols, planColumn), p: p, editing: editing}
+func pagesOf(d api.PlanData, loose []api.Unfinished, cols int, editing target, p palette) []page {
+	x := &planPages{v: d.View, loose: loose, sums: d.View.Plan.Digests(), f: newFrame(cols, planColumn), p: p, editing: editing}
 	x.width = x.f.left
 	if len(d.View.Plan.Steps) == 0 {
 		return []page{x.old(d.Old, cols)}
 	}
-	return x.build(cols)
+	out := x.build(cols)
+	for i := range out {
+		if out[i].solo > 0 {
+			continue
+		}
+		out[i].parts = map[string]string{}
+		for _, one := range out[i].left {
+			if one.pick {
+				out[i].parts[one.id] = x.sums[one.id]
+			}
+		}
+	}
+	return out
 }
 
 func (x *planPages) old(text string, cols int) page {
@@ -117,7 +132,7 @@ func (x *planPages) build(cols int) (out []page) {
 	if open = append(open, items(p.Decisions)...); len(open) > 0 {
 		title = "Goal and decisions"
 	}
-	out = append(out, page{title: title, left: x.join([]group{
+	out = append(out, page{id: "goal", title: title, left: x.join([]group{
 		{"Goal", []part{x.point(plan.GoalID, span{}, p.Goal, "", false)}}, {"Questions and decisions", open},
 	})})
 	for _, repo := range x.repos() {
@@ -127,7 +142,7 @@ func (x *planPages) build(cols int) (out []page) {
 				steps = append(steps, x.point(s.ID, x.number(i), s.Text, "", x.doubtful(s)))
 			}
 		}
-		out = append(out, page{title: stepsTitle, sub: clean(repo), left: x.join([]group{{"", steps}}), side: x.step})
+		out = append(out, page{id: "steps/" + repo, title: stepsTitle, sub: clean(repo), left: x.join([]group{{"", steps}}), side: x.step})
 	}
 	var same []part
 	if len(p.Behavior) == 0 {
@@ -141,16 +156,16 @@ func (x *planPages) build(cols int) (out []page) {
 			}
 			groups[i].parts = append(groups[i].parts, x.point(r.ID, x.sign(r), r.Name, "", false))
 		}
-		out = append(out, page{title: "Behavior", left: x.join(groups), side: x.requirement})
+		out = append(out, page{id: "behavior", title: "Behavior", left: x.join(groups), side: x.requirement})
 	}
 	var tests []part
 	for _, t := range p.Tests {
 		tests = append(tests, x.point(t.ID, dot, t.Text, "", false))
 	}
-	out = append(out, page{title: "Tests and scope", side: x.test, left: x.join([]group{
+	out = append(out, page{id: "tests", title: "Tests and scope", side: x.test, left: x.join([]group{
 		{"Behavior", same}, {"Database and API", items(p.APIDB)}, {"Tests", tests}, {"Out of scope", items(p.OutOfScope)},
 	})})
-	return append(out, page{title: summaryTitle, solo: soloWidth, live: func(unseen int) []part { return x.summary(cols, unseen) }})
+	return append(out, page{id: summaryID, title: summaryTitle, solo: soloWidth, live: func(left []unseenPage) []part { return x.summary(cols, left) }})
 }
 
 func (x *planPages) number(i int) span {
@@ -181,6 +196,11 @@ func (x *planPages) point(id string, sign span, text, more string, doubt bool) p
 	drafts, all := 0, 0
 	for _, c := range x.v.Comments.Drafts {
 		if c.ID == id && c.Place != (plan.Place{}) {
+			drafts++
+		}
+	}
+	for _, u := range x.loose {
+		if u.Comment != nil && u.Comment.ID == id && u.Comment.Place != (plan.Place{}) {
 			drafts++
 		}
 	}
@@ -228,6 +248,16 @@ func (x *planPages) comments(to *part, t target, width int) {
 			to.draft = noteStrips(c.Text, "", peach, grey, to.inset, width)
 		}
 	}
+	to.notes = append(to.notes, x.unfinished(t, to.inset, width)...)
+}
+
+func (x *planPages) unfinished(t target, from, width int) (out []strip) {
+	for _, u := range x.loose {
+		if t != x.editing && u.Comment != nil && u.Comment.ID == t.id && u.Comment.Place == t.place {
+			out = append(out, noteStrips(u.Text(), unfinishedTag, x.p.peach, x.p.grey, from, width)...)
+		}
+	}
+	return out
 }
 
 func shortPlace(p plan.Place) string {
@@ -445,7 +475,7 @@ func (x *planPages) requirement(id string) []part {
 	return s.out
 }
 
-func (x *planPages) summary(cols, unseen int) (out []part) {
+func (x *planPages) summary(cols int, left []unseenPage) (out []part) {
 	f, p := newSolo(cols, soloWidth), x.p
 	center := func(gap int, l line) {
 		out = append(out, part{gap: gap, rows: []strip{{line: l.cut(f.left), center: true}}})
@@ -468,9 +498,7 @@ func (x *planPages) summary(cols, unseen int) (out []part) {
 		counts += text
 	}
 	center(0, line{{text: counts, fg: p.text}})
-	if unseen > 0 {
-		center(0, line{{text: "not seen yet: " + plural(unseen, "page"), fg: p.peach}})
-	}
+	out = append(out, unseenParts(left, f.left, p)...)
 	order := x.v.Plan.Order()
 	at := func(id string) int {
 		if i := slices.Index(order, id); i >= 0 {
@@ -488,10 +516,17 @@ func (x *planPages) summary(cols, unseen int) (out []part) {
 	missing := func(t target) bool {
 		return !slices.ContainsFunc(list, func(c plan.Comment) bool { return c.ID == t.id && c.Place == t.place })
 	}
+	for _, u := range x.loose {
+		if u.Comment != nil && missing(target{u.Comment.ID, u.Comment.Place}) {
+			one := *u.Comment
+			one.Text = ""
+			list = append(list, one)
+		}
+	}
 	if x.editing.id != "" && missing(x.editing) {
 		list = append(list, plan.Comment{ID: x.editing.id, Place: x.editing.place})
 	}
-	if len(x.v.Comments.Drafts) == 0 {
+	if len(x.v.Comments.Drafts)+len(x.loose) == 0 {
 		center(2, line{{text: "no comments", fg: p.grey}})
 	}
 	if missing(target{id: plan.General}) {
@@ -518,7 +553,7 @@ func (x *planPages) summary(cols, unseen int) (out []part) {
 	grey, peach := p.grey, p.peach
 	for i, c := range list {
 		t := target{c.ID, c.Place}
-		one := part{id: t.key(), ref: t, pick: true, gap: 1, rows: about(c), draft: noteStrips(c.Text, "", peach, grey, 0, f.left)}
+		one := part{id: t.key(), ref: t, pick: true, gap: 1, rows: about(c), notes: x.unfinished(t, 0, f.left), draft: noteStrips(c.Text, "", peach, grey, 0, f.left)}
 		if i == 0 {
 			one.gap = 2
 		}

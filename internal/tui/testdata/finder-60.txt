@@ -27,4 +27,4 @@
 
    enter  open    tab  all    esc  close
 
-  ~/tasks/reset/aml-service                            1/1
+  seen 0/4                                             1/1

@@ -170,6 +170,7 @@ func (m *Model) key(msg tea.KeyPressMsg) tea.Cmd {
 func (m *Model) fieldKey(k string, msg tea.KeyPressMsg) tea.Cmd {
 	switch k {
 	case "esc":
+		m.dropText(m.field)
 		m.field = nil
 		m.noteRev++
 	case "enter":
@@ -190,11 +191,13 @@ func (m *Model) fieldKey(k string, msg tea.KeyPressMsg) tea.Cmd {
 }
 
 func (m *Model) askQuit() tea.Cmd {
-	if f := m.field; f != nil && f.save != nil && strings.TrimSpace(f.area.Value()) != "" && (f.unsaved || m.over.Link.Down) {
+	if f := m.field; f != nil && f.save != nil && strings.TrimSpace(f.area.Value()) != "" && (f.unsaved || f.loose || m.over.Link.Down) {
 		m.find, m.help, m.leader = nil, false, false
 		m.ask = &question{text: "Close flow?", warnings: []string{"your comment is not saved and will be lost"}, yes: func() tea.Cmd { return tea.Quit }}
 		return nil
 	}
+	m.keepText()
+	m.keepPlace()
 	return tea.Quit
 }
 
@@ -409,6 +412,7 @@ func (m *Model) canAccept(it api.Item) bool {
 
 func (m *Model) save(f *field, text string) tea.Cmd {
 	if text == "" && f.version == "" {
+		m.dropText(f)
 		m.field = nil
 		m.noteRev++
 		return nil
@@ -433,6 +437,7 @@ func (m *Model) saved(msg savedMsg) tea.Cmd {
 		if msg.saved.slug != m.data.slug {
 			return nil
 		}
+		m.dropText(f)
 		if msg.saved.notes != nil {
 			m.data.notes = *msg.saved.notes
 		}

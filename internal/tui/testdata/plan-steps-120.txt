@@ -2,7 +2,7 @@
 
                                           Reset a forgotten password by email
 
-                                                     ●  ●  ○  ○  ○
+                                                     ○  ●  ○  ○  ○
 
                                                          Steps
                                                       aml-service
@@ -25,6 +25,6 @@
                                                      │   func Routes() {
                                                      │   ⋯ 3 more
 
-          h l  page    j k  point    ^l  code    i  comment    dd  delete    q  list
+          h l  page    j k  point    ^l  code    i  comment    dd  delete    m  seen    q  list
 
-  1 comment
+  seen 0/4  comments 1

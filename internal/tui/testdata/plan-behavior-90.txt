@@ -1,6 +1,6 @@
   flow                                          blocked 3   working 1   idle 1   done 1
                            Reset a forgotten password by email
-                                     ●  ●  ●  ●  ○  ○
+                                     ○  ○  ○  ●  ○  ○
                                          Behavior
      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
        aml-service
@@ -25,6 +25,6 @@
        Unknown address
        ⋯ 10 more
 
-        h l  page    j k  point    ^l  details    i  comment    q  list
+        h l  page    j k  point    ^l  details    i  comment    m  seen    q  list
 
-  ~/tasks/reset/aml-service
+  seen 0/5

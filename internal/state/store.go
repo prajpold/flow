@@ -28,6 +28,7 @@ const (
 	AgentLog        = api.AgentLog
 	AgentJSONL      = "agent.jsonl"
 	NotesFile       = "notes.json"
+	ReviewedFile    = "review.json"
 	legacyNotesFile = "plan-notes.md"
 	HintFile        = "hint.md"
 	ToolsFile       = "tools.json"
@@ -36,7 +37,7 @@ const (
 var artifacts = []string{
 	StateFile, ConfigDir, TaskFile, PlanFile, LegacyPlanFile, CommentsFile, ProgressFile, ReviewFile,
 	HumanReviewFile, TestsLog, TestsTail, AgentLog, AgentJSONL,
-	NotesFile, legacyNotesFile, HintFile,
+	NotesFile, legacyNotesFile, ReviewedFile, HintFile,
 }
 
 const removingFile = "removing"

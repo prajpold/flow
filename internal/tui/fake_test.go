@@ -102,6 +102,8 @@ type fakeBackend struct {
 	over    api.Overview
 	notes   map[string][]api.Note
 	plans   map[string]api.PlanData
+	reviews map[string]api.Reviews
+	badKeep error
 	code    []api.RepoCode
 	info    api.MergeInfo
 	err     error
@@ -246,6 +248,24 @@ func (f *fakeBackend) SaveNote(_ context.Context, slug string, n api.Note) ([]ap
 	return slices.Clone(list), nil
 }
 
+func (f *fakeBackend) Reviews(_ context.Context, slug string) (api.Reviews, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.reviews[slug], f.badKeep
+}
+
+func (f *fakeBackend) SaveReview(_ context.Context, slug string, c api.ReviewChange) (api.Reviews, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.badKeep != nil {
+		return api.Reviews{}, f.badKeep
+	}
+	all := f.reviews[slug]
+	c.Apply(&all, clock)
+	f.reviews[slug] = all
+	return all, nil
+}
+
 func (f *fakeBackend) Code(context.Context, string) ([]api.RepoCode, error) { return f.code, nil }
 
 func (f *fakeBackend) Preview(_ context.Context, slug string) (api.MergeInfo, error) {
@@ -337,7 +357,7 @@ func newUI(t *testing.T, w, h int, items ...api.Item) *ui {
 		items = samples()
 	}
 	b := &fakeBackend{
-		notes: map[string][]api.Note{}, plans: map[string]api.PlanData{"reset": {View: sampleView()}}, started: make(chan string, 9),
+		reviews: map[string]api.Reviews{}, notes: map[string][]api.Note{}, plans: map[string]api.PlanData{"reset": {View: sampleView()}}, started: make(chan string, 9),
 		code: []api.RepoCode{
 			{Name: "aml-service", Head: "s1", Diff: diffText, Critical: []string{"migrations/002.sql"}},
 			{Name: "aml-panel", Head: "p1", Diff: strings.ReplaceAll(diffText[:strings.Index(diffText, "diff --git a/migr")], "send", "form")},
@@ -398,7 +418,10 @@ func (u *ui) run(cmd tea.Cmd) {
 	}
 }
 
-func (u *ui) sync() { u.run(u.m.apply(u.b.now())) }
+func (u *ui) sync() {
+	u.run(u.m.apply(u.b.now()))
+	u.send(nil)
+}
 
 func press(s string) tea.KeyPressMsg {
 	switch s {
@@ -460,6 +483,13 @@ func (u *ui) open(slug string) {
 	u.wait = true
 	u.keys("l")
 	u.wait = before
+}
+
+func (u *ui) comments() {
+	u.keys("G")
+	for u.text(); u.m.onPage(); u.text() {
+		u.keys("j")
+	}
 }
 
 func (u *ui) text() string {

@@ -1,30 +1,30 @@
   flow            blocked 3   working 1   idle 1   done 1
        Déjà vu crème brûlée 日本語 in message titles
-                         ●  ○  ○  ●
+                         ○  ○  ○  ●
                           Summary
 
                        3 files  +6 −2
                      ✓ tests  ✗ review
                       1 critical file
-                   not seen yet: 2 pages
+                   not seen yet: 3 pages
+
+
+     Not seen
+  ┃  Step 1  Add a table for reset tokens.
+     Step 2  Add POST /password/reset, answer the sa…
+     Outside the plan
 
 
      Steps without a page of their own
      3   Link to the form from the login page.
-
-  ┃  002.sql:1  CREATE TABLE reset_tokens (hash text
-  ┃  PRIMARY KEY);
-     │ use a uuid
-
-     General comment
-
+     ⋯ 6 more
 
      merge and send to GitHub: aml-service → master,
      aml-panel → main? y/n
      aml-service master moved since the task started
-     1 critical file   2 pages not seen
+     1 critical file   3 pages not seen
      1 comment not sent
 
       y  yes    n  no
 
-  1 comment
+  seen 0/3  comments 1

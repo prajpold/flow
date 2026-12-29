@@ -76,7 +76,7 @@ func TestPagesOfTheCode(t *testing.T) {
 	u.shows("The plan does not name", "aml-service/cmd", "aml-service/internal/web", "logo.png", "Binary files", "run.sh", "renamed from run.sh", "aml-panel")
 	u.keys("l", "l")
 	u.shows("9 files", "Steps without a page of their own", "3   Link to the form", "2 critical files", "General comment")
-	u.hides("not seen")
+	u.shows("not seen yet: 5 pages", "Step 1  Add a table", "Requirements", "seen 0/5", "enter  go to")
 }
 
 func TestCodeOfAPlanWithoutFiles(t *testing.T) {
@@ -138,7 +138,8 @@ func TestCodeComments(t *testing.T) {
 		u.keys("G", "h", "]", "c", "]", "c", "i")
 		u.typed("panel")
 		u.keys("enter", "l")
-		u.shows("send.go:6  return post(to)", "form.go:6", "3 comments", "send back (3)")
+		u.shows("send.go:6  return post(to)", "form.go:6", "comments 3", "send back (3)")
+		u.comments()
 		u.keys("j", "enter")
 		if s, _ := pointed[spot](&u.m.review); !u.m.review.right || s.line != 6 || s.old || s.file != "internal/mail/send.go" {
 			t.Fatalf("%d %+v", w, s)
@@ -167,11 +168,13 @@ func TestCommentOnAWholeFileAndTheTask(t *testing.T) {
 		if lines := strings.Split(u.text(), "\n"); !strings.Contains(lines[u.row("│ split it")-1], "002.sql") {
 			t.Fatal(u.text())
 		}
-		u.keys("G", "enter")
+		u.comments()
+		u.keys("enter")
 		if s, _ := pointed[spot](&u.m.review); s != (spot{repo: "aml-service", file: "migrations/002.sql"}) || u.m.review.right != (w == 80) {
 			t.Fatalf("%d %+v", w, s)
 		}
-		u.keys("G", "j")
+		u.comments()
+		u.keys("j")
 		u.shows("┃  General comment", "general comment")
 		u.keys("enter")
 		u.typed("all of it")
@@ -269,7 +272,9 @@ func TestCodeCommentDeletedElsewhereWhileItIsEdited(t *testing.T) {
 	u := bigReview(t, 120, 40)
 	u.keys("i")
 	u.typed("mine")
-	u.keys("enter", "G", "i")
+	u.keys("enter")
+	u.comments()
+	u.keys("i")
 	u.typed(" too")
 	u.b.mu.Lock()
 	u.b.notes["mail"] = nil
@@ -284,19 +289,22 @@ func TestCodeCommentDeletedElsewhereWhileItIsEdited(t *testing.T) {
 
 func TestReviewStartsAgainWithNewCode(t *testing.T) {
 	u := bigReview(t, 120, 40)
-	u.keys("l", "l")
-	u.keys("q")
+	u.keys("m", "m", "j", "q")
 	u.open("mail")
+	u.shows("✓  ✓  ●  ○  ○  ○", "Tests", "seen 2/5")
 	u.keys("G")
-	u.shows("not seen yet: 2 pages")
+	u.shows("not seen yet: 3 pages")
 	u.keys("a")
-	u.shows("2 pages not seen")
+	u.shows("3 pages not seen")
 	u.keys("n", "q")
-	u.b.code[0].Head = "s2"
+	u.b.code[0].Head, u.b.info.Repos[0].Commit = "s2", "s2"
+	u.b.code[0].Diff = strings.Replace(u.b.code[0].Diff, "-- expires", "-- it expires", 1)
 	u.open("mail")
-	u.shows("Step 1")
+	u.shows("●  ✓  ○  ○  ○  ○", "Step 1", "changed since you saw it", "seen 1/5")
 	u.keys("G")
-	u.shows("not seen yet: 4 pages")
+	u.shows("~  ✓  ○  ○  ○  ●", "not seen yet: 4 pages, 1 page changed")
+	u.keys("a")
+	u.shows("4 pages not seen, 1 page changed since you looked")
 }
 
 func TestReadOnlyAndHalfMergedCode(t *testing.T) {

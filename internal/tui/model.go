@@ -51,6 +51,12 @@ type field struct {
 	unsaved bool
 	inline  bool
 	ref     any
+
+	draft func(text string) api.Unfinished
+	took  []api.Unfinished
+	kept  string
+	mine  bool
+	loose bool
 }
 
 type saver func(ctx context.Context, version, text string) (saved, error)
@@ -113,7 +119,7 @@ type Model struct {
 
 	review      review
 	reviewOf    string
-	seen        map[string]map[string]bool
+	keep        progress
 	contentRows int
 
 	field  *field
@@ -141,6 +147,7 @@ type taskData struct {
 	loaded  bool
 	plan    api.PlanData
 	notes   []api.Note
+	reviews api.Reviews
 	code    *codeView
 	problem string
 
@@ -208,7 +215,7 @@ type (
 func New(ctx context.Context, b Backend) *Model {
 	m := &Model{
 		ctx: ctx, b: b, now: time.Now, w: 80, h: 24, dark: true,
-		jobs: map[string]job{}, wg: &sync.WaitGroup{}, seen: map[string]map[string]bool{},
+		jobs: map[string]job{}, wg: &sync.WaitGroup{}, keep: progress{window: rand.Text()},
 	}
 	m.p = newPalette(m.dark)
 	m.draft = m.newArea()
@@ -238,6 +245,11 @@ func (m *Model) background(run func() tea.Msg) tea.Cmd {
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	cmd := m.update(msg)
+	m.track()
+	if len(m.keep.queue) > 0 {
+		cmd = tea.Batch(append(m.keep.queue, cmd)...)
+		m.keep.queue = nil
+	}
 	if left := m.msg.until.Sub(m.now()); m.msg.text != "" && left > 0 && !m.fades {
 		m.fades = true
 		cmd = tea.Batch(cmd, m.later(left, fadeMsg{}))
@@ -272,6 +284,14 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		m.gotData(msg)
 	case logMsg:
 		return m.gotLog(msg)
+	case reviewMsg:
+		m.stored(msg)
+	case placeMsg:
+		m.keep.placing = false
+		m.keepPlace()
+	case typingMsg:
+		m.keep.typing = false
+		m.keepText()
 	case logAgainMsg:
 		if msg.seq == m.logSeq {
 			return m.readLog(msg.seen)
@@ -441,12 +461,14 @@ func (m *Model) apply(over api.Overview) tea.Cmd {
 			m.notice = lost
 		} else if m.phase != it.State.Phase {
 			lost := m.lostComment("The task moved on")
+			m.keepText()
 			m.phase, m.peek, m.field, m.ask, m.notice = it.State.Phase, false, nil, nil, lost
 		}
 	}
 	if m.screen() != was {
 		m.prev = ""
 	}
+	m.otherMarks()
 	return tea.Batch(m.spinner(), m.load(false), m.followLog())
 }
 
@@ -513,12 +535,14 @@ func (m *Model) load(force bool) tea.Cmd {
 	m.data = taskData{slug: st.Slug, stamp: it.Stamp, phase: st.Phase}
 	if keep {
 		m.data.plan, m.data.code, m.data.notes, m.data.loaded = old.plan, old.code, old.notes, old.loaded
-		m.data.about, m.data.aboutProblem = old.about, old.aboutProblem
+		m.data.about, m.data.aboutProblem, m.data.reviews = old.about, old.aboutProblem, old.reviews
 	} else {
 		m.reviewOf, m.review = "", review{}
+		m.keep.asked, m.keep.laid = "", ""
 	}
 	m.bodyKey = ""
 	m.dataSeq++
+	stored := m.keep.last
 	seq, b, ctx, data, colors := m.dataSeq, m.b, m.ctx, m.data, m.p
 	return func() tea.Msg {
 		data.loaded, data.problem = true, ""
@@ -539,6 +563,12 @@ func (m *Model) load(force bool) tea.Cmd {
 				}
 			}
 		}
+		if stored != nil {
+			<-stored
+		}
+		if all, err := b.Reviews(ctx, data.slug); err == nil {
+			data.reviews = all
+		}
 		if err != nil {
 			data.problem = err.Error()
 		}
@@ -549,6 +579,9 @@ func (m *Model) load(force bool) tea.Cmd {
 func (m *Model) gotData(msg dataMsg) {
 	if msg.seq != m.dataSeq || msg.data.slug != m.open {
 		return
+	}
+	if m.keep.sending > 0 {
+		msg.data.reviews = m.data.reviews
 	}
 	m.data, m.bodyKey = msg.data, ""
 }
@@ -785,7 +818,7 @@ func (m *Model) previewed(msg previewMsg) tea.Cmd {
 	if critical > 0 {
 		warnings = append(warnings, plural(critical, "critical file"))
 	}
-	warnings = append(warnings, m.unseenWarnings()...)
+	warnings = append(append(warnings, m.unseenWarnings()...), m.unfinishedWarnings()...)
 	if n := len(m.data.notes); n > 0 {
 		warnings = append(warnings, plural(n, "comment")+" not sent")
 	}
@@ -823,6 +856,8 @@ func (m *Model) merged(msg mergedMsg) {
 }
 
 func (m *Model) back() {
+	m.keepText()
+	m.keepPlace()
 	m.open, m.peek, m.log, m.logText = "", false, false, ""
 	m.field, m.ask, m.notice, m.prev = nil, nil, "", ""
 	m.data = taskData{}

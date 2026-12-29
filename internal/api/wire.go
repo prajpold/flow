@@ -52,6 +52,9 @@ type Item struct {
 	Done    int    `json:"done"`
 	All     int    `json:"all"`
 	Stamp   string `json:"stamp"`
+	Seen    int    `json:"seen,omitempty"`
+	Pages   int    `json:"pages,omitempty"`
+	Marks   string `json:"marks,omitempty"`
 }
 
 type Group string
@@ -307,6 +310,8 @@ const (
 	CallNotes       = "notes"
 	CallSaveNote    = "save-note"
 	CallDraft       = "draft"
+	CallReviews     = "reviews"
+	CallSaveReview  = "save-review"
 	CallLog         = "log"
 	CallCancel      = "cancel"
 	CallRepos       = "repos"

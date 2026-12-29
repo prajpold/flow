@@ -18,13 +18,16 @@ func (m *Model) buildCode() {
 	for _, r := range c.repos {
 		of += "\x00" + r.Name + "\x00" + r.Head
 	}
-	r := m.freshReview(of, codeColumn)
+	r, fresh := m.freshReview(of, codeColumn)
 	it, _ := m.item(m.data.slug)
-	x := &codePages{c: c, plan: m.data.about, problem: m.data.aboutProblem, checks: m.checks(it.State), notes: m.data.notes, cols: m.w, p: m.p}
+	x := &codePages{c: c, plan: m.data.about, problem: m.data.aboutProblem, checks: m.checks(it.State), notes: m.data.notes, loose: m.kept().Unfinished, cols: m.w, p: m.p}
 	if m.field != nil {
 		x.editing = m.field.ref
 	}
 	r.set(x.build())
+	if fresh {
+		m.land()
+	}
 	if x.editing != nil {
 		r.active().aim(x.editing)
 	}
@@ -42,6 +45,16 @@ func (m *Model) noteAt(at spot) (api.Note, bool) {
 			return n, true
 		}
 	}
+	for _, u := range m.kept().Unfinished {
+		if u.Note == nil {
+			continue
+		}
+		if one, _ := m.data.code.anchorOf(u); at.note != "" && u.Note.ID == at.note || at.note == "" && one == at {
+			n := *u.Note
+			n.Text, n.Version = "", ""
+			return n, false
+		}
+	}
 	n := api.Note{ID: plan.General}
 	if at.note == "" {
 		n = api.Note{Repo: at.repo, File: at.file, Old: at.old, Line: at.line, Quote: at.quote}
@@ -55,8 +68,18 @@ func (m *Model) editNote(at spot) tea.Cmd {
 	if at.note == "" {
 		note.Line, note.Quote, note.Old = at.line, at.quote, at.old
 	}
-	cmd := m.comment(note.Version, note.Text, m.noteSaver(note))
-	m.field.inline, m.field.ref = true, at
+	version, text, left := note.Version, note.Text, m.leftNote(note.ID)
+	if len(left) > 0 {
+		version, text, left = left[0].Note.Version, left[0].Text(), left[:1]
+	}
+	cmd := m.comment(version, text, m.noteSaver(note))
+	f := m.field
+	f.inline, f.ref, f.took, f.kept = true, at, left, f.area.Value()
+	f.draft = func(text string) api.Unfinished {
+		one := note
+		one.Version, one.Text = f.version, text
+		return api.Unfinished{Window: m.keep.window, Note: &one}
+	}
 	m.noteRev++
 	return cmd
 }
@@ -105,11 +128,13 @@ func (m *Model) codeKey(it api.Item, k, double string) tea.Cmd {
 			return nil
 		}
 		if len(m.data.notes) > 0 {
-			return m.start(it, api.ActRework, "")
+			return m.sendBack(it, api.ActRework)
 		}
 		return m.editNote(spot{note: plan.General})
+	case "m":
+		m.markPage()
 	case "enter":
-		if !last || !on {
+		if !last || m.goToPage() || !on {
 			return nil
 		}
 		place := at
@@ -124,8 +149,16 @@ func (m *Model) codeKey(it api.Item, k, double string) tea.Cmd {
 			return m.editNote(at)
 		}
 	case "d":
-		if note, known := m.noteAt(at); double == "dd" && on && comments && known {
-			m.prev = ""
+		note, known := m.noteAt(at)
+		if double != "dd" || !on || !comments {
+			return nil
+		}
+		m.prev = ""
+		if left := m.leftNote(note.ID); len(left) > 0 {
+			m.dropLoose(left[0])
+			return nil
+		}
+		if known {
 			return m.save(&field{version: note.Version, save: m.noteSaver(note)}, "")
 		}
 	}
@@ -157,7 +190,7 @@ func (m *Model) codeHints(it api.Item) (out []hint) {
 		switch {
 		case at.note == plan.General && comments:
 			out = append(out, hint{"i", "general comment"})
-		case at.file != "":
+		case at.file != "" || m.onPage():
 			out = append(out, hint{"enter", "go to"})
 		}
 		if len(r.pages) > 1 {
@@ -168,30 +201,38 @@ func (m *Model) codeHints(it api.Item) (out []hint) {
 	out = r.moves("file", "code", "files")
 	if comments && on {
 		out = append(out, hint{"i", "comment"})
-		if _, known := m.noteAt(at); known {
+		if note, known := m.noteAt(at); known || len(m.leftNote(note.ID)) > 0 {
 			out = append(out, hint{"dd", "delete"})
 		}
 	}
-	return append(out, back)
+	return append(append(out, m.markHint()...), back)
 }
 
 func (m *Model) unseenWarnings() []string {
-	if n := m.review.unseen(); n > 0 {
-		return []string{plural(n, "page") + " not seen"}
+	left, changed := m.review.unseen(), 0
+	for _, one := range left {
+		if one.changed {
+			changed++
+		}
 	}
-	return nil
+	if len(left) == 0 {
+		return nil
+	}
+	text := plural(len(left), "page") + " not seen"
+	if changed > 0 {
+		text += ", " + plural(changed, "page") + " changed since you looked"
+	}
+	return []string{text}
 }
 
-func (m *Model) freshReview(of string, column int) *review {
-	if of != m.reviewOf {
+func (m *Model) freshReview(of string, column int) (*review, bool) {
+	fresh := of != m.reviewOf
+	if fresh {
 		m.reviewOf, m.review = of, review{column: column}
 	}
-	if m.seen[of] == nil {
-		m.seen[of] = map[string]bool{}
-	}
 	r := &m.review
-	r.seen, r.cols, r.rows, r.p = m.seen[of], m.w, m.h, m.p
-	return r
+	r.seen, r.cols, r.rows, r.p = m.kept().Seen, m.w, m.h, m.p
+	return r, fresh
 }
 
 func pointed[T any](r *review) (T, bool) {

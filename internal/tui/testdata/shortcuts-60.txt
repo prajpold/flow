@@ -22,8 +22,8 @@
   s         send back with comments
   i         add or change comment
   dd        delete comment
+  m         mark the page as seen, or not seen
   [c ]c     previous, next change
-  r         resume, retry
 
    esc  back
 

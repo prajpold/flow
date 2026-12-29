@@ -11,17 +11,18 @@ import (
 	"github.com/prajpold/flow/internal/plan"
 )
 
-func newReview() review { return review{column: planColumn, seen: map[string]bool{}} }
-
 func (m *Model) buildPlan() {
 	d := m.data.plan
 	of := fmt.Sprint(m.data.slug, "\x00", d.View.Plan.Revision, "\x00", d.View.SHA)
-	r := m.freshReview(of, planColumn)
+	r, fresh := m.freshReview(of, planColumn)
 	editing := target{}
 	if m.field != nil {
 		editing, _ = m.field.ref.(target)
 	}
-	r.set(pagesOf(d, m.w, editing, m.p))
+	r.set(pagesOf(d, m.kept().Unfinished, m.w, editing, m.p))
+	if fresh {
+		m.land()
+	}
 	if editing.id != "" {
 		r.active().aim(editing)
 	}
@@ -57,8 +58,17 @@ func (m *Model) editComment(t target) tea.Cmd {
 		return nil
 	}
 	d := m.draftOf(t)
-	cmd := m.comment(d.Version, d.Text, m.draftSaver(t))
-	m.field.inline, m.field.ref = true, t
+	version, text, left := d.Version, d.Text, m.leftComment(t)
+	if len(left) > 0 {
+		version, text, left = left[0].Comment.Version, left[0].Text(), left[:1]
+	}
+	cmd := m.comment(version, text, m.draftSaver(t))
+	f, now := m.field, m.data.plan.View.Plan
+	f.inline, f.ref, f.took, f.kept = true, t, left, f.area.Value()
+	f.draft = func(text string) api.Unfinished {
+		quote, _ := now.At(t.id, t.place)
+		return api.Unfinished{Window: m.keep.window, Comment: &plan.Comment{ID: t.id, Place: t.place, Version: f.version, Revision: now.Revision, Quote: quote, Text: text}}
+	}
 	m.noteRev++
 	return cmd
 }
@@ -103,7 +113,7 @@ func (m *Model) planKey(it api.Item, k, double string) tea.Cmd {
 		if !m.can(it, api.ActApprove) {
 			return nil
 		}
-		warnings := m.unseenWarnings()
+		warnings := append(m.unseenWarnings(), m.unfinishedWarnings()...)
 		if n := m.commentCount(); n > 0 {
 			warnings = append(warnings, plural(n, "comment")+" not sent")
 		}
@@ -113,11 +123,13 @@ func (m *Model) planKey(it api.Item, k, double string) tea.Cmd {
 			return nil
 		}
 		if m.commentCount() > 0 {
-			return m.start(it, api.ActReplan, "")
+			return m.sendBack(it, api.ActReplan)
 		}
 		return m.editComment(target{id: plan.General})
+	case "m":
+		m.markPage()
 	case "enter":
-		if last && at.id != "" && !r.jump(at.id, at) && comments {
+		if last && !m.goToPage() && at.id != "" && !r.jump(at.id, at) && comments {
 			return m.editComment(at)
 		}
 	case "i":
@@ -125,8 +137,13 @@ func (m *Model) planKey(it api.Item, k, double string) tea.Cmd {
 			return m.editComment(at)
 		}
 	case "d":
-		if double == "dd" && at.id != "" && comments && m.draftOf(at).Text != "" {
-			return m.dropDraft(at)
+		if double == "dd" && at.id != "" && comments {
+			if left := m.leftComment(at); len(left) > 0 {
+				m.prev = ""
+				m.dropLoose(left[0])
+			} else if m.draftOf(at).Text != "" {
+				return m.dropDraft(at)
+			}
 		}
 	}
 	return nil
@@ -154,7 +171,7 @@ func (m *Model) planHints(it api.Item) (out []hint) {
 		switch {
 		case at.id == plan.General && comments:
 			out = append(out, hint{"i", "general comment"})
-		case n > 0:
+		case at.id != "" || m.onPage():
 			out = append(out, hint{"enter", "go to"})
 		}
 		return append(out, hint{"h", "back"}, back)
@@ -166,9 +183,9 @@ func (m *Model) planHints(it api.Item) (out []hint) {
 	out = r.moves("point", side, "plan")
 	if comments && at.id != "" {
 		out = append(out, hint{"i", "comment"})
-		if m.draftOf(at).Text != "" {
+		if m.draftOf(at).Text != "" || len(m.leftComment(at)) > 0 {
 			out = append(out, hint{"dd", "delete"})
 		}
 	}
-	return append(out, back)
+	return append(append(out, m.markHint()...), back)
 }

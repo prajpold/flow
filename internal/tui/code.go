@@ -20,6 +20,7 @@ type codePages struct {
 	problem string
 	checks  line
 	notes   []api.Note
+	loose   []api.Unfinished
 	f       frame
 	cols    int
 	p       palette
@@ -49,12 +50,17 @@ func (x *codePages) build() (out []page) {
 		if g.step >= 0 && len(x.c.repos) > 1 {
 			one.sub = clean(x.plan.Steps[g.step].Repo)
 		}
+		if g.step >= 0 {
+			one.about = clean(x.plan.Steps[g.step].Text)
+		}
+		one.parts = map[string]string{}
 		for _, i := range g.files {
+			one.parts[x.c.fileID(i)] = x.c.files[i].digest
 			one.holds = append(one.holds, x.c.fileID(i))
 		}
 		out = append(out, one)
 	}
-	return append(out, page{id: "summary", title: summaryTitle, solo: soloWidth, live: func(unseen int) []part { return x.summary(idle, unseen) }})
+	return append(out, page{id: summaryID, title: summaryTitle, solo: soloWidth, live: func(left []unseenPage) []part { return x.summary(idle, left) }})
 }
 
 func (c *codeView) fileID(i int) string { return c.repo(c.files[i]) + "\x00" + c.files[i].name }
@@ -137,6 +143,16 @@ func (x *codePages) comments(to *part, at spot, width int) {
 			to.notes = append(to.notes, strips...)
 		}
 	}
+	to.notes = append(to.notes, x.unfinished(at, to.inset, width)...)
+}
+
+func (x *codePages) unfinished(at spot, from, width int) (out []strip) {
+	for _, u := range x.loose {
+		if one, _ := x.c.anchorOf(u); u.Note != nil && one == at && x.editing != any(at) {
+			out = append(out, noteStrips(u.Text(), unfinishedTag, x.p.peach, x.p.grey, from, width)...)
+		}
+	}
+	return out
 }
 
 func (x *codePages) left(g codeGroup) (out []part) {
@@ -185,6 +201,11 @@ func (x *codePages) left(g codeGroup) (out []part) {
 		for at, list := range x.at {
 			if at.line > 0 && at.file == f.name && at.repo == x.c.repo(f) {
 				n += len(list)
+			}
+		}
+		for _, u := range x.loose {
+			if at, _ := x.c.anchorOf(u); at.line > 0 && at.file == f.name && at.repo == x.c.repo(f) {
+				n++
 			}
 		}
 		if n > 0 {
@@ -317,8 +338,8 @@ func (x *codePages) diff(g codeGroup) (out []part) {
 	return out
 }
 
-func (x *codePages) order(n int) int {
-	at, _ := x.c.anchor(x.notes[n])
+func (x *codePages) order(n api.Note) int {
+	at, _ := x.c.anchor(n)
 	groups, _ := x.groups()
 	pos := 0
 	for _, g := range groups {
@@ -332,7 +353,7 @@ func (x *codePages) order(n int) int {
 	return pos
 }
 
-func (x *codePages) summary(idle []int, unseen int) (out []part) {
+func (x *codePages) summary(idle []int, left []unseenPage) (out []part) {
 	f, p := newSolo(x.cols, soloWidth), x.p
 	center := func(gap int, l line) {
 		out = append(out, part{gap: gap, rows: []strip{{line: l.cut(f.left), center: true}}})
@@ -354,12 +375,10 @@ func (x *codePages) summary(idle []int, unseen int) (out []part) {
 	if critical > 0 {
 		center(0, line{{text: plural(critical, "critical file"), fg: p.peach}})
 	}
-	if unseen > 0 {
-		center(0, line{{text: "not seen yet: " + plural(unseen, "page"), fg: p.peach}})
-	}
 	if x.problem != "" {
 		center(1, line{{text: "The plan cannot be read, so the files are on one page.", fg: p.peach}})
 	}
+	out = append(out, unseenParts(left, f.left, p)...)
 	for i, at := range idle {
 		if i == 0 {
 			out = append(out, part{gap: 2, rows: strips([]line{{{text: "Steps without a page of their own", fg: p.purple}}})})
@@ -374,17 +393,24 @@ func (x *codePages) summary(idle []int, unseen int) (out []part) {
 		}
 		out = append(out, part{rows: strips(lines)})
 	}
-	if len(x.notes) == 0 {
+	if len(x.notes)+len(x.loose) == 0 {
 		center(2, line{{text: "no comments", fg: p.grey}})
 	}
 	type entry struct {
-		note  int
+		note  api.Note
 		order int
 		line  int
 	}
 	var list []entry
-	for i, n := range x.notes {
-		list = append(list, entry{i, x.order(i), n.Line})
+	for _, n := range x.notes {
+		list = append(list, entry{n, x.order(n), n.Line})
+	}
+	for _, u := range x.loose {
+		if u.Note != nil && !slices.ContainsFunc(list, func(e entry) bool { return e.note.ID == u.Note.ID }) {
+			n := *u.Note
+			n.Text = ""
+			list = append(list, entry{n, x.order(n), n.Line})
+		}
 	}
 	slices.SortStableFunc(list, func(a, b entry) int {
 		if a.order != b.order {
@@ -394,14 +420,19 @@ func (x *codePages) summary(idle []int, unseen int) (out []part) {
 	})
 	row := func(ref spot, label line, text string) {
 		one := part{id: "note\x00" + ref.note, ref: ref, pick: true, gap: 1, rows: strips(wrap(label, f.left, 0)), draft: noteStrips(text, "", p.peach, p.grey, 0, f.left)}
+		for _, u := range x.loose {
+			if u.Note != nil && u.Note.ID == ref.note && x.editing != any(ref) {
+				one.notes = append(one.notes, noteStrips(u.Text(), unfinishedTag, p.peach, p.grey, 0, f.left)...)
+			}
+		}
 		out = append(out, one)
 	}
 	general := false
-	if at, ok := x.editing.(spot); ok && at.note != plan.General && !slices.ContainsFunc(x.notes, func(n api.Note) bool { return n.ID == at.note }) {
+	if at, ok := x.editing.(spot); ok && at.note != plan.General && !slices.ContainsFunc(list, func(e entry) bool { return e.note.ID == at.note }) {
 		row(at, line{{text: clean(path.Base(at.file)), fg: p.turquoise}, {text: "  deleted in another window", fg: p.peach}}, "")
 	}
 	for _, e := range list {
-		n := x.notes[e.note]
+		n := e.note
 		ref, exact := x.c.anchor(n)
 		ref.note = n.ID
 		label := line{{text: "General comment", fg: p.turquoise}}

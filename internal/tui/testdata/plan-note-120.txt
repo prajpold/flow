@@ -2,7 +2,7 @@
 
                                           Reset a forgotten password by email
 
-                                                     ●  ●  ○  ○  ○
+                                                     ○  ●  ○  ○  ○
 
                                                          Steps
                                                       aml-service
@@ -27,4 +27,4 @@
 
           enter  save    esc  cancel
 
-  ~/tasks/reset/aml-service
+  seen 0/4
