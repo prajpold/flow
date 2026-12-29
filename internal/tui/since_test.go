@@ -69,7 +69,7 @@ func TestWholeDiffWhenTheBaseMoved(t *testing.T) {
 	for _, since := range []api.Since{{Full: true}, {Diff: ""}} {
 		u := reworked(t, 120, 50, since)
 		u.shows("6 −     return post(to)", "log(to)")
-		if got := strings.Contains(u.text(), "whole diff, base moved"); got != since.Full {
+		if got := strings.Contains(u.text(), "whole diff"); got != since.Full {
 			t.Fatal(u.text())
 		}
 	}
@@ -154,4 +154,19 @@ func TestOnlyChangedPagesOfThePlan(t *testing.T) {
 	u.shows("✓  ●  ✓  ○  ○  ○", "f  only changes")
 	u.keys("f", "G")
 	u.shows("~  ○  ○  ●")
+}
+
+func TestPointsRemovedFromThePlan(t *testing.T) {
+	u := newUI(t, 120, 50)
+	u.b.plans["reset"] = behaviorPlan()
+	u.open("reset")
+	u.keys("m", "m", "q")
+	d := behaviorPlan()
+	d.View.Plan.Revision++
+	d.View.SHA = "new"
+	d.View.Plan.Steps = d.View.Plan.Steps[1:]
+	u.b.plans["reset"] = d
+	u.open("reset")
+	u.shows("Steps", "1 point removed since you saw it", "Add POST /password/reset")
+	u.hides("Add a table for reset tokens")
 }

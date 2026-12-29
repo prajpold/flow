@@ -175,5 +175,15 @@ func (m *Model) tagChanged(pages []page) {
 			}
 			x.rows = append(slices.Clone(x.rows), strip{line: line{{text: tag + " since you saw it", fg: m.p.peach}}.cut(width)})
 		}
+		gone := 0
+		for id := range was.Parts {
+			if _, kept := pages[i].parts[id]; !kept {
+				gone++
+			}
+		}
+		if gone > 0 {
+			text := plural(gone, "point") + " removed since you saw it"
+			pages[i].left = append(pages[i].left, part{gap: 1, rows: strips(wrap(line{{text: text, fg: m.p.peach}}, width, 0))})
+		}
 	}
 }

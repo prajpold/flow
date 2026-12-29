@@ -285,7 +285,7 @@ func (x *codePages) heading(shown shownFile, width int) line {
 		out = append(out, span{text: "  " + clean(f.tag), fg: p.green})
 	}
 	if shown.moved {
-		out = append(out, span{text: "  whole diff, base moved", fg: p.grey})
+		out = append(out, span{text: "  whole diff", fg: p.grey})
 	}
 	return both(out, right, width)
 }
