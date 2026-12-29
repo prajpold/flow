@@ -22,6 +22,7 @@ const (
 	CommentsFile    = "plan-comments.json"
 	ProgressFile    = "progress.txt"
 	ReviewFile      = "review.md"
+	RemarksFile     = "remarks.json"
 	HumanReviewFile = "human-review.md"
 	TestsLog        = api.TestsLog
 	TestsTail       = "tests-tail.txt"
@@ -35,7 +36,7 @@ const (
 )
 
 var artifacts = []string{
-	StateFile, ConfigDir, TaskFile, PlanFile, LegacyPlanFile, CommentsFile, ProgressFile, ReviewFile,
+	StateFile, ConfigDir, TaskFile, PlanFile, LegacyPlanFile, CommentsFile, ProgressFile, ReviewFile, RemarksFile,
 	HumanReviewFile, TestsLog, TestsTail, AgentLog, AgentJSONL,
 	NotesFile, legacyNotesFile, ReviewedFile, HintFile,
 }

@@ -45,5 +45,6 @@ func (e *Engine) Code(ctx context.Context) ([]RepoCode, error) {
 		out = append(out, c)
 		return nil
 	})
+	placeRemarks(out, s.task.Remarks())
 	return out, err
 }

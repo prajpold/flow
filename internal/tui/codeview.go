@@ -134,7 +134,7 @@ func (m *Model) codeKey(it api.Item, k, double string) tea.Cmd {
 	case "m":
 		m.markPage()
 	case "enter":
-		if !last || m.goToPage() || !on {
+		if !last || m.goToPage() || m.goToRemark() || !on {
 			return nil
 		}
 		place := at
@@ -190,7 +190,7 @@ func (m *Model) codeHints(it api.Item) (out []hint) {
 		switch {
 		case at.note == plan.General && comments:
 			out = append(out, hint{"i", "general comment"})
-		case at.file != "" || m.onPage():
+		case at.file != "" || m.onPage() || m.onRemark():
 			out = append(out, hint{"enter", "go to"})
 		}
 		if len(r.pages) > 1 {
