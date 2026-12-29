@@ -76,6 +76,7 @@ type Repo interface {
 	Diff(ctx context.Context, from, to, prefix string) (Diff, error)
 	Files(ctx context.Context, commit, dir string) (map[string]string, error)
 	File(ctx context.Context, commit, name string) (content string, found bool, err error)
+	Exists(ctx context.Context, commit, name string) (bool, error)
 	Changed(ctx context.Context, from, to string) ([]string, error)
 	CountCommits(ctx context.Context, from, to string) (int, error)
 	CheckMerge(ctx context.Context, baseHead, commit string) error

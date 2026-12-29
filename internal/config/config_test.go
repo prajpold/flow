@@ -11,7 +11,7 @@ func TestParseUser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if time.Duration(u.Timeouts.Tests) != 5*time.Minute || time.Duration(u.Timeouts.Implement) != time.Hour || u.AuthMode != Subscription || u.MaxParallelTasks != 2 {
+	if time.Duration(u.Timeouts.Tests) != 5*time.Minute || time.Duration(u.Timeouts.Plan) != 30*time.Minute || time.Duration(u.Timeouts.Implement) != time.Hour || u.AuthMode != Subscription || u.MaxParallelTasks != 2 {
 		t.Fatalf("%+v", u)
 	}
 	for _, bad := range []string{

@@ -147,7 +147,7 @@ The system SHALL lock an account after ten failures.
 
 func lockAfter(count string) string {
 	return "Lock accounts after " + count + " failures\nBEHAVIOR=" +
-		`[{"ref":null,"repo":"api","capability":"login","purpose":null,"operation":"modified","name":"Account lock","text":"The system SHALL lock an account after ` + count + ` failures.","reason":null,"migration":null,"scenarios":[{"name":"Last failure","when":"login number ` + count + ` fails","then":"the account is locked"}]}]`
+		`[{"ref":null,"repo":"api","step":1,"capability":"login","purpose":null,"operation":"modified","name":"Account lock","text":"The system SHALL lock an account after ` + count + ` failures.","reason":null,"migration":null,"scenarios":[{"name":"Last failure","when":"login number ` + count + ` fails","then":"the account is locked"}]}]`
 }
 
 func TestRealSpecConflict(t *testing.T) {

@@ -440,6 +440,10 @@ func (f fakeRepo) File(_ context.Context, commit, name string) (string, bool, er
 	}
 	return text, found, nil
 }
+func (f fakeRepo) Exists(ctx context.Context, commit, name string) (bool, error) {
+	_, found, err := f.File(ctx, commit, name)
+	return found, err
+}
 func (f fakeRepo) Changed(_ context.Context, from, to string) (out []string, err error) {
 	tree := func(name string) string {
 		if t := f.w.trees[name]; t != "" {
@@ -503,7 +507,7 @@ type fakeClaude struct{ w *world }
 func (w *world) answer(edit ...string) string {
 	var steps, tests []string
 	for i, g := range w.all()[:min(2, len(w.all()))] {
-		steps = append(steps, fmt.Sprintf(`{"ref":null,"repo":%q,"change":"modify","text":"Change %s.","new_files":[],"evidence":[{"file":"main.go","start":1,"end":3,"focus_start":3,"focus_end":3,"focus_text":"func main() {}","reason":"It starts here."}]}`, g.repo.Name, g.repo.Name))
+		steps = append(steps, fmt.Sprintf(`{"ref":null,"repo":%q,"change":"modify","text":"Change %s.","track":"work","files":["main.go"],"new_files":[],"needs":[],"evidence":[{"file":"main.go","start":1,"end":3,"focus_start":3,"focus_end":3,"focus_text":"func main() {}","reason":"It starts here."}]}`, g.repo.Name, g.repo.Name))
 		tests = append(tests, fmt.Sprintf(`{"ref":null,"repo":%q,"step":%d,"text":"it runs"}`, g.repo.Name, i+1))
 	}
 	text := `{"goal":"Make it work.","questions":[],"decisions":[],"steps":[` + strings.Join(steps, ",") + `],"api_db":[],"tests":[` + strings.Join(tests, ",") + `],"out_of_scope":[],"behavior":[]}`

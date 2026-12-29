@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -52,12 +53,16 @@ type Question struct {
 }
 
 type Step struct {
-	ID       string     `json:"id"`
-	Repo     string     `json:"repo"`
-	Change   string     `json:"change"`
-	Text     string     `json:"text"`
-	NewFiles []string   `json:"new_files"`
-	Evidence []Evidence `json:"evidence"`
+	ID           string     `json:"id"`
+	Repo         string     `json:"repo"`
+	Change       string     `json:"change"`
+	Text         string     `json:"text"`
+	Track        string     `json:"track"`
+	Files        []string   `json:"files"`
+	MissingFiles []string   `json:"missing_files"`
+	NewFiles     []string   `json:"new_files"`
+	Needs        []string   `json:"needs"`
+	Evidence     []Evidence `json:"evidence"`
 }
 
 type Evidence struct {
@@ -82,6 +87,7 @@ type Test struct {
 type Requirement struct {
 	ID         string     `json:"id"`
 	Repo       string     `json:"repo"`
+	Step       string     `json:"step"`
 	Capability string     `json:"capability"`
 	Purpose    string     `json:"purpose"`
 	Operation  string     `json:"operation"`
@@ -139,6 +145,10 @@ func (p Plan) HasRepo(repo string) bool {
 	return false
 }
 
+func (p Plan) Creates(repo, file string) bool {
+	return slices.ContainsFunc(p.Steps, func(s Step) bool { return s.Repo == repo && slices.Contains(s.NewFiles, file) })
+}
+
 func (p Plan) RequirementsOf(repo string) (out []Requirement) {
 	for _, r := range p.Behavior {
 		if r.Repo == repo {
@@ -161,6 +171,9 @@ func (p Plan) Doubts() (out []string) {
 	for _, s := range p.Steps {
 		if len(p.TestsOf(s.ID)) == 0 {
 			out = append(out, fmt.Sprintf("no test says how to check the step %q", s.Text))
+		}
+		for _, f := range s.MissingFiles {
+			out = append(out, fmt.Sprintf("files of the step %q: %s is not in the repository before the change", s.Text, f))
 		}
 		for _, e := range s.Evidence {
 			if !e.Confirmed {

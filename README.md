@@ -170,7 +170,7 @@ Closing the window does not stop the work. When the connection to the daemon bre
 | `max_parallel_tasks` | how many tasks may work at once, 2 by default; the others wait in a queue |
 | `sandbox` | size of the sandbox, `{"memory": "8g", "cpus": 6, "disk": "30g", "docker_disk": "15g"}` by default; a change needs `flow sandbox reset` |
 | `claude_extra_args` | extra arguments for Claude Code |
-| `timeouts` | time limits: `setup`, `plan`, `implement`, `tests`, `review`, `fix` |
+| `timeouts` | time limits: `setup`, `plan`, `implement`, `tests`, `review`, `fix`, for example `{"plan": "45m"}`; planning has 30 minutes by default |
 
 Exit codes: 0 success, 1 error or stopped work, 2 wrong usage, 3 another flow process is already working on the task, 130 the task was stopped or interrupted, or `Ctrl+C` ended only the view.
 

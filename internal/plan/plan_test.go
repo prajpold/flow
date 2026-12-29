@@ -3,6 +3,8 @@ package plan
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -11,10 +13,11 @@ import (
 const valid = `{"goal":"Lock\n# accounts","questions":[{"ref":null,"text":"Notify?","assumption":"No."}],
 "decisions":[{"ref":null,"text":"Count in Redis."}],
 "steps":[
- {"ref":null,"repo":"web","change":"add","text":"Show a message.","new_files":["src/Lock.tsx"],"evidence":[]},
- {"ref":null,"repo":"api","change":"modify","text":"Count\nfailures.","new_files":[],"evidence":[{"file":"a.go","start":1,"end":3,"focus_start":2,"focus_end":2,"focus_text":"two","reason":"here"}]}],
+ {"ref":null,"repo":"web","change":"add","text":"Show a message.","track":"Lock page","files":["src/Login.tsx","./src/Login.tsx"],"new_files":["src/Lock.tsx"],"needs":[2,3,2],"evidence":[]},
+ {"ref":null,"repo":"api","change":"modify","text":"Count\nfailures.","track":"login-api","files":["a.go"],"new_files":[],"needs":[3],"evidence":[{"file":"a.go","start":1,"end":3,"focus_start":2,"focus_end":2,"focus_text":"two","reason":"here"}]},
+ {"ref":null,"repo":"api","change":"add","text":"Add the column.","track":"login-api","files":[],"new_files":["b.sql"],"needs":[],"evidence":[]}],
 "api_db":[],"tests":[{"ref":null,"repo":"api","step":2,"text":"Test it."}],"out_of_scope":[],
-"behavior":[{"ref":null,"repo":"api","capability":"login-limit","purpose":"Limits.","operation":"added","name":"Lockout","text":"The system SHALL lock.","reason":null,"migration":null,"scenarios":[{"name":"Last","when":"it fails","then":"it locks"}]}]}`
+"behavior":[{"ref":null,"repo":"api","step":2,"capability":"login-limit","purpose":"Limits.","operation":"added","name":"Lockout","text":"The system SHALL lock.","reason":null,"migration":null,"scenarios":[{"name":"Last","when":"it fails","then":"it locks"}]}]}`
 
 var both = []string{"api", "web"}
 
@@ -48,6 +51,60 @@ func TestBuildCleansAndOrders(t *testing.T) {
 	}
 }
 
+func TestTracksAndNeeds(t *testing.T) {
+	p := build(t, valid, nil)
+	count, column, show := p.Steps[0], p.Steps[1], p.Steps[2]
+	if count.ID != "step-2" || column.ID != "step-3" || show.ID != "step-1" {
+		t.Fatalf("%+v", p.Steps)
+	}
+	if show.Track != "lock-page" || !slices.Equal(show.Files, []string{"src/Login.tsx"}) || !slices.Equal(show.Needs, []string{"step-2", "step-3"}) {
+		t.Errorf("%+v", show)
+	}
+	if count.Track != "login-api" || !slices.Equal(count.Needs, []string{"step-3"}) || len(column.Needs) != 0 || p.Behavior[0].Step != "step-2" {
+		t.Errorf("%+v %+v", count, p.Behavior)
+	}
+	var a answer
+	if err := json.Unmarshal([]byte(p.Answer()), &a); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(a.Steps[2].Needs, []int{1, 2}) || !slices.Equal(a.Steps[0].Needs, []int{2}) || *a.Behavior[0].Step != 1 {
+		t.Errorf("%+v", a)
+	}
+	if again := build(t, p.Answer(), &p); !reflect.DeepEqual(again, p) {
+		t.Errorf("the plan changed:\n%+v\n%+v", p, again)
+	}
+	if name := trackName(" API: Login/Limit "); name != "api-login-limit" {
+		t.Error(name)
+	}
+}
+
+func TestPlanBeforeTracks(t *testing.T) {
+	data, err := os.ReadFile("testdata/before-tracks.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var a answer
+	if err := json.Unmarshal([]byte(old.Answer()), &a); err != nil {
+		t.Fatal(err)
+	}
+	if a.Steps[0].Files == nil || a.Steps[0].Needs == nil || a.Steps[0].Track != "" || a.Behavior[0].Step != nil {
+		t.Fatalf("%+v", a)
+	}
+	for i := range a.Steps {
+		a.Steps[i].Track = "work"
+	}
+	a.Behavior[0].Step = a.Tests[0].Step
+	filled, _ := json.Marshal(a)
+	next := build(t, string(filled), &old)
+	if next.Steps[0].ID != old.Steps[0].ID || next.Behavior[0].ID != old.Behavior[0].ID || next.Behavior[0].Step != old.Tests[0].Step {
+		t.Errorf("%+v", next)
+	}
+}
+
 func TestSchemaIsStrict(t *testing.T) {
 	var s map[string]any
 	if err := json.Unmarshal([]byte(Schema()), &s); err != nil {
@@ -74,23 +131,32 @@ func TestSchemaIsStrict(t *testing.T) {
 func TestProblems(t *testing.T) {
 	long := strings.Repeat("x", 601)
 	for want, change := range map[string]func(a *answer){
-		"goal has 601":          func(a *answer) { a.Goal = long },
-		"step-1 has 601":        func(a *answer) { a.Steps[0].Text = long },
-		"goal is empty":         func(a *answer) { a.Goal = " \n" },
-		"no steps":              func(a *answer) { a.Steps = nil; a.Tests = nil; a.Behavior = nil },
-		"unknown repository":    func(a *answer) { a.Steps[0].Repo = "other" },
-		"needs evidence":        func(a *answer) { a.Steps[1].Evidence = nil },
-		"steps has 31":          func(a *answer) { a.Steps = slices.Repeat(a.Steps[:1], 31); a.Tests = nil; a.Behavior = nil },
-		"tests has 21":          func(a *answer) { a.Tests = slices.Repeat(a.Tests, 21) },
-		"not a path inside":     func(a *answer) { a.Steps[0].NewFiles = []string{"../../etc/passwd"} },
-		"capability must be":    func(a *answer) { a.Behavior[0].Capability = "../x" },
-		"at least one scenario": func(a *answer) { a.Behavior[0].Scenarios = nil },
-		"operation must be":     func(a *answer) { a.Behavior[0].Operation = "renamed" },
-		"reason is empty":       func(a *answer) { a.Behavior[0].Operation = Removed },
-		"but no steps":          func(a *answer) { a.Tests[0].Repo = "web"; a.Steps = a.Steps[1:] },
-		"there is no step 3":    func(a *answer) { *a.Tests[0].Step = 3 },
-		"its step 1 is in web":  func(a *answer) { *a.Tests[0].Step = 1 },
-		"evidence reason has":   func(a *answer) { a.Steps[1].Evidence[0].Reason = long },
+		"goal has 601":                              func(a *answer) { a.Goal = long },
+		"step-1 has 601":                            func(a *answer) { a.Steps[0].Text = long },
+		"goal is empty":                             func(a *answer) { a.Goal = " \n" },
+		"no steps":                                  func(a *answer) { a.Steps = nil; a.Tests = nil; a.Behavior = nil },
+		"unknown repository":                        func(a *answer) { a.Steps[0].Repo = "other" },
+		"needs evidence":                            func(a *answer) { a.Steps[1].Evidence = nil },
+		"steps has 61":                              func(a *answer) { a.Steps = slices.Repeat(a.Steps[:1], 61); a.Tests = nil; a.Behavior = nil },
+		"tests has 61":                              func(a *answer) { a.Tests = slices.Repeat(a.Tests, 61) },
+		"not a path inside":                         func(a *answer) { a.Steps[0].NewFiles = []string{"../../etc/passwd"} },
+		"capability must be":                        func(a *answer) { a.Behavior[0].Capability = "../x" },
+		"at least one scenario":                     func(a *answer) { a.Behavior[0].Scenarios = nil },
+		"operation must be":                         func(a *answer) { a.Behavior[0].Operation = "renamed" },
+		"reason is empty":                           func(a *answer) { a.Behavior[0].Operation = Removed },
+		"but no steps":                              func(a *answer) { a.Tests[0].Repo = "web"; a.Steps = a.Steps[1:]; a.Steps[0].Needs = nil },
+		"there is no step 4":                        func(a *answer) { *a.Tests[0].Step = 4 },
+		"its step 1 is in web":                      func(a *answer) { *a.Tests[0].Step = 1 },
+		"step-1 track is empty":                     func(a *answer) { a.Steps[0].Track = " /: " },
+		"step-1 track has 41":                       func(a *answer) { a.Steps[0].Track = long[:41] },
+		"step-1 files: \"../x\" is not a path":      func(a *answer) { a.Steps[0].Files = []string{"../x"} },
+		"step-1 needs: there is no step 0":          func(a *answer) { a.Steps[0].Needs = []int{0} },
+		"step-1 needs: there is no step 4":          func(a *answer) { a.Steps[0].Needs = []int{4} },
+		"step-2 needs itself":                       func(a *answer) { a.Steps[1].Needs = []int{2} },
+		"req-1 has no step":                         func(a *answer) { a.Behavior[0].Step = nil },
+		"req-1: there is no step 9":                 func(a *answer) { *a.Behavior[0].Step = 9 },
+		"req-1 is in api, but its step 1 is in web": func(a *answer) { *a.Behavior[0].Step = 1 },
+		"evidence reason has":                       func(a *answer) { a.Steps[1].Evidence[0].Reason = long },
 	} {
 		_, problems := Build([]byte(edit(t, change)), nil, 1, "2026-01-01", both)
 		if !strings.Contains(strings.Join(problems, "\n"), want) {
@@ -113,7 +179,7 @@ func TestRefs(t *testing.T) {
 		a.Questions[0].Ref = s("question-99")
 		a.Decisions[0].Ref = s("decision-1")
 	}), &first)
-	if next.Steps[1].ID != "step-1" || next.Steps[0].ID != "step-3" || next.Tests[0].ID != "test-2" || next.Questions[0].ID != "question-2" || next.Decisions[0].ID != "decision-1" {
+	if next.Steps[2].ID != "step-1" || next.Steps[0].ID != "step-4" || next.Tests[0].ID != "test-2" || next.Questions[0].ID != "question-2" || next.Decisions[0].ID != "decision-1" {
 		t.Errorf("%+v", next)
 	}
 	empty := build(t, edit(t, func(a *answer) { a.Decisions = nil }), &next)
@@ -127,6 +193,11 @@ func TestRefs(t *testing.T) {
 
 func TestDoubts(t *testing.T) {
 	doubts := strings.Join(build(t, valid, nil).Doubts(), "\n")
+	missing := build(t, valid, nil)
+	missing.Steps[0].MissingFiles = []string{"gone.go"}
+	if !strings.Contains(strings.Join(missing.Doubts(), "\n"), "gone.go is not in the repository") {
+		t.Error("a missing file is not a doubt")
+	}
 	if !strings.Contains(doubts, `no test says how to check the step "Show a message."`) || !strings.Contains(doubts, "a.go does not have this text") || strings.Contains(doubts, `check the step "Count failures."`) {
 		t.Error(doubts)
 	}

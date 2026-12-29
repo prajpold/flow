@@ -106,6 +106,58 @@ func TestPlanIsCorrectedOnce(t *testing.T) {
 	w.planned(e)
 }
 
+func TestMissingFileIsCorrectedOnce(t *testing.T) {
+	w, e := newWorld(t)
+	w.onPlan = func(context.Context) (string, error) {
+		return w.answer(`"files":["main.go"]`, `"files":["gone.go"]`), nil
+	}
+	w.planned(e)
+	w.wantCalls("plan", "plan")
+	if p, _, _, err := e.Store.Task(slug).Plan(); err != nil || !slices.Equal(p.Steps[0].MissingFiles, []string{"gone.go"}) || !strings.Contains(w.plans[1].Problems[0], "gone.go") {
+		t.Fatal(p, err)
+	}
+}
+
+func TestStepChangesAFileOfAnotherStep(t *testing.T) {
+	w, e := newWorld(t)
+	w.onPlan = func(context.Context) (string, error) {
+		return w.answer(`"files":["main.go"],"new_files":[]`, `"files":["main.go","new.go"],"new_files":["new.go"]`), nil
+	}
+	w.planned(e)
+	w.wantCalls("plan")
+	if p, _, _, err := e.Store.Task(slug).Plan(); err != nil || len(p.Steps[0].MissingFiles) != 0 {
+		t.Fatal(p, err)
+	}
+}
+
+func TestReplanOfAPlanBeforeTracks(t *testing.T) {
+	w, e := newWorld(t)
+	w.planned(e)
+	task := e.Store.Task(slug)
+	text, err := task.Read(state.PlanFile)
+	must(t, err)
+	var saved map[string]any
+	must(t, json.Unmarshal([]byte(text), &saved))
+	step := saved["steps"].([]any)[0].(map[string]any)
+	for _, name := range []string{"track", "files", "missing_files", "needs"} {
+		if _, known := step[name]; !known {
+			t.Fatal("the plan has no", name)
+		}
+		delete(step, name)
+	}
+	data, err := json.Marshal(saved)
+	must(t, err)
+	must(t, task.Write(state.PlanFile, data))
+	must(t, e.Replan(t.Context(), "shorter", nil))
+	w.wantPhase(e, state.PlanReview)
+	if p, _, _, err := task.Plan(); err != nil || p.Revision != 2 || p.Steps[0].Track != "work" {
+		t.Fatal(p, err)
+	}
+	if last := w.plans[len(w.plans)-1].Previous; !strings.Contains(last, `"track": ""`) || !strings.Contains(last, `"files": []`) {
+		t.Fatal(last)
+	}
+}
+
 func TestApprovedPlanIsProtected(t *testing.T) {
 	w, e := newWorld(t)
 	w.planned(e)

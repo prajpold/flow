@@ -67,7 +67,7 @@ func DefaultUser() User {
 		MaxParallelTasks: 2,
 		Sandbox:          Sandbox{Memory: "8g", CPUs: 6, Disk: "30g", DockerDisk: "15g"},
 		Timeouts: Timeouts{
-			Setup: min(15), Plan: min(15), Implement: min(60),
+			Setup: min(15), Plan: min(30), Implement: min(60),
 			Tests: min(20), Review: min(20), Fix: min(30),
 		},
 	}

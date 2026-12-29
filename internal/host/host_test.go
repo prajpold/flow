@@ -44,7 +44,7 @@ case "$*" in
 	steps= tests= n=0 behavior=$(sed -n "s/^BEHAVIOR=//p" "$seen/plan" | head -1)
 	for d in ../*/; do
 		repo=$(basename "$d") n=$((n + 1)) first=$(head -1 "$d/file")
-		steps="$steps${steps:+,}"'{"ref":null,"repo":"'$repo'","change":"modify","text":"Add the change to '$repo'","new_files":[],"evidence":[{"file":"file","start":1,"end":1,"focus_start":1,"focus_end":1,"focus_text":"'$first'","reason":"It starts here"}]}'
+		steps="$steps${steps:+,}"'{"ref":null,"repo":"'$repo'","change":"modify","text":"Add the change to '$repo'","track":"work","files":["file"],"new_files":[],"needs":[],"evidence":[{"file":"file","start":1,"end":1,"focus_start":1,"focus_end":1,"focus_text":"'$first'","reason":"It starts here"}]}'
 		tests="$tests${tests:+,}"'{"ref":null,"repo":"'$repo'","step":'$n',"text":"the file has the change"}'
 	done
 	result ',"structured_output":{"goal":"Add the change.","questions":[],"decisions":[],"steps":['"$steps"'],"api_db":[],"tests":['"$tests"'],"out_of_scope":[],"behavior":'"${behavior:-[]}"'}' ;;

@@ -46,7 +46,7 @@ case "$*" in
 *out_of_scope*)
 	hold plan
 	repo=$(basename "$PWD")
-	result ',"structured_output":{"goal":"Add the change.","questions":[],"decisions":[],"steps":[{"ref":null,"repo":"'$repo'","change":"modify","text":"Say hello","new_files":[],"evidence":[{"file":"file","start":1,"end":1,"focus_start":1,"focus_end":1,"focus_text":"start","reason":"It is silent"}]}],"api_db":[],"tests":[{"ref":null,"repo":"'$repo'","step":1,"text":"It says hello"}],"out_of_scope":[],"behavior":[]}' ;;
+	result ',"structured_output":{"goal":"Add the change.","questions":[],"decisions":[],"steps":[{"ref":null,"repo":"'$repo'","change":"modify","text":"Say hello","track":"work","files":["file"],"new_files":[],"needs":[],"evidence":[{"file":"file","start":1,"end":1,"focus_start":1,"focus_end":1,"focus_text":"start","reason":"It is silent"}]}],"api_db":[],"tests":[{"ref":null,"repo":"'$repo'","step":1,"text":"It says hello"}],"out_of_scope":[],"behavior":[]}' ;;
 *verdict*)
 	hold review
 	result ',"structured_output":{"verdict":"PASS","summary":"good","findings":[]}' ;;

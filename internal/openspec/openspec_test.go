@@ -15,13 +15,13 @@ func example() plan.Plan {
 		Questions: []plan.Question{{ID: "question-1", Text: "Notify the user?", Assumption: "No."}},
 		Decisions: []plan.Item{{ID: "decision-1", Text: "Count in Redis."}},
 		Steps: []plan.Step{
-			{ID: "step-1", Repo: "api", Text: "Count failures.", Evidence: []plan.Evidence{{File: "secret/Evidence.java", Reason: "why"}}},
+			{ID: "step-1", Repo: "api", Text: "Count failures.", Track: "quiet-track", Files: []string{"quiet/file.go"}, MissingFiles: []string{"quiet/gone.go"}, Needs: []string{"step-7"}, Evidence: []plan.Evidence{{File: "secret/Evidence.java", Reason: "why"}}},
 			{ID: "step-7", Repo: "api", Text: "Lock."}, {ID: "step-3", Repo: "web", Text: "Show it."},
 		},
 		APIDB: []plan.Item{{ID: "api-1", Text: "New column."}},
 		Tests: []plan.Test{{ID: "test-1", Repo: "api", Step: "step-7", Text: "the lock test passes"}, {ID: "test-2", Repo: "api", Step: "step-7", Text: "It unlocks."}, {ID: "test-3", Repo: "api", Text: "Test it all."}},
 		Behavior: []plan.Requirement{
-			{ID: "req-1", Repo: "api", Capability: "login", Purpose: "Protects accounts.", Operation: plan.Added, Name: "Lockout", Text: "The system SHALL lock.",
+			{ID: "req-1", Repo: "api", Step: "step-7", Capability: "login", Purpose: "Protects accounts.", Operation: plan.Added, Name: "Lockout", Text: "The system SHALL lock.",
 				Scenarios: []plan.Scenario{{Name: "Last failure", When: "it fails", Then: "it locks"}}},
 			{ID: "req-2", Repo: "api", Capability: "login", Operation: plan.Removed, Name: "Old", Reason: "Unused.", Migration: "None."},
 		},
@@ -53,7 +53,7 @@ func TestFiles(t *testing.T) {
 		t.Error("a repository has steps of another one")
 	}
 	for _, text := range files {
-		for _, own := range []string{"step-1", "step-7", "req-1", "Evidence.java", "why"} {
+		for _, own := range []string{"step-1", "step-7", "req-1", "Evidence.java", "why", "quiet"} {
 			if strings.Contains(text, own) {
 				t.Errorf("%q reached the repository", own)
 			}

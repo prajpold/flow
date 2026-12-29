@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 )
 
@@ -102,6 +103,11 @@ func (r Repo) File(ctx context.Context, commit, name string) (content string, fo
 	}
 	content, err = r.run(ctx, "cat-file", "blob", list[0].hash)
 	return content, err == nil, err
+}
+
+func (r Repo) Exists(ctx context.Context, commit, name string) (bool, error) {
+	list, err := r.entries(ctx, commit, name)
+	return slices.ContainsFunc(list, func(e entry) bool { return e.name == name }), err
 }
 
 func (r Repo) Changed(ctx context.Context, from, to string) ([]string, error) {
